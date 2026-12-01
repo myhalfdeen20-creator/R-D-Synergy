@@ -1,0 +1,8 @@
+{
+  "name": "R\u0026D Synergy 2.0",
+  "description": "Professional Project Manager \u0026 Performance Tracker Software for R\u0026D Department.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
