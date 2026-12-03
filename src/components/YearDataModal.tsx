@@ -1,0 +1,852 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  Database,
+  Download,
+  FileJson,
+  HardDrive,
+  Plus,
+  ShieldAlert,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  EmployeeSupportData,
+  Project,
+  RestoreMode,
+  Role,
+  Section,
+  YearlyBackupPayload,
+} from '../types';
+import {
+  buildYearlyBackup,
+  calculateStorageEstimate,
+  countKPIEntriesForYear,
+  estimateYearStorageBytes,
+  filterProjectsByYear,
+  formatBytes,
+  parseYearlyBackup,
+} from '../utils';
+
+interface YearDataModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  currentRole: Role;
+  sectionScope?: Section;
+  selectedYear: string;
+  availableYears: string[];
+  customYears: string[];
+  projects: Project[];
+  manualKPIs: Record<string, EmployeeSupportData>;
+  backupHistory: Record<string, string>;
+  onSelectYear: (year: string) => void;
+  onAddYear: (year: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDeleteYear: (
+    year: string
+  ) =>
+    | Promise<{ removedProjects: number; removedKPIEntries: number }>
+    | { removedProjects: number; removedKPIEntries: number };
+  onDownloadYearlyJSON: (year: string) => Promise<string> | string;
+  onRestoreBackup: (payload: YearlyBackupPayload, mode: RestoreMode) => Promise<void> | void;
+}
+
+function formatBackupTimestamp(iso?: string): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return dt.toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function YearDataModal({
+  isOpen,
+  onClose,
+  currentRole,
+  sectionScope = 'All',
+  selectedYear,
+  availableYears,
+  customYears,
+  projects,
+  manualKPIs,
+  backupHistory,
+  onSelectYear,
+  onAddYear,
+  onDeleteYear,
+  onDownloadYearlyJSON,
+  onRestoreBackup,
+}: YearDataModalProps) {
+  const canDeletePopulatedYear = currentRole === 'Manager R&D';
+  const isSectionScoped = sectionScope !== 'All';
+
+  const nextSuggestedYear = useMemo(() => {
+    const numericYears = availableYears
+      .map((y) => parseInt(y, 10))
+      .filter((n) => !Number.isNaN(n));
+    const maxYr = numericYears.length > 0 ? Math.max(...numericYears) : new Date().getFullYear();
+    return String(maxYr + 1);
+  }, [availableYears]);
+
+  const [newYearInput, setNewYearInput] = useState(nextSuggestedYear);
+  const [yearError, setYearError] = useState('');
+  const [yearSuccess, setYearSuccess] = useState('');
+
+  const [pendingDeleteYear, setPendingDeleteYear] = useState<string | null>(null);
+  const [confirmDeleteInput, setConfirmDeleteInput] = useState('');
+
+  const [exportTargetYear, setExportTargetYear] = useState<string>(
+    selectedYear === 'All' ? availableYears[availableYears.length - 1] || '2026' : selectedYear
+  );
+  const [exportNotice, setExportNotice] = useState('');
+
+  const [parsedBackup, setParsedBackup] = useState<YearlyBackupPayload | null>(null);
+  const [selectedFileName, setSelectedFileName] = useState('');
+  const [restoreMode, setRestoreMode] = useState<RestoreMode>('replace');
+  const [restoreError, setRestoreError] = useState('');
+  const [restoreSuccess, setRestoreSuccess] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const deleteConfirmRef = useRef<HTMLDivElement>(null);
+  const confirmInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setNewYearInput(nextSuggestedYear);
+      setYearError('');
+      setYearSuccess('');
+      setPendingDeleteYear(null);
+      setConfirmDeleteInput('');
+      setExportNotice('');
+      setRestoreError('');
+      setRestoreSuccess('');
+      setExportTargetYear(
+        selectedYear === 'All' ? availableYears[availableYears.length - 1] || '2026' : selectedYear
+      );
+    }
+  }, [isOpen, nextSuggestedYear, selectedYear, availableYears]);
+
+  useEffect(() => {
+    if (parsedBackup && previewRef.current) {
+      previewRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [parsedBackup]);
+
+  useEffect(() => {
+    if (pendingDeleteYear && deleteConfirmRef.current) {
+      deleteConfirmRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const timer = window.setTimeout(() => {
+        confirmInputRef.current?.focus({ preventScroll: true });
+      }, 150);
+      return () => window.clearTimeout(timer);
+    }
+  }, [pendingDeleteYear]);
+
+  const storageEstimate = useMemo(
+    () => calculateStorageEstimate(projects, manualKPIs),
+    [projects, manualKPIs]
+  );
+
+  const yearStats = useMemo(() => {
+    return availableYears.map((yr) => {
+      const projectCount = filterProjectsByYear(projects, yr).length;
+      const kpiCount = countKPIEntriesForYear(manualKPIs, yr);
+      const isEmpty = projectCount === 0 && kpiCount === 0;
+      const isCustom = customYears.includes(yr);
+      const bytesInfo = estimateYearStorageBytes(yr, projects, manualKPIs);
+      const lastBackup = backupHistory[yr];
+      const canDelete =
+        availableYears.length > 1 &&
+        ((isEmpty && isCustom) || (!isEmpty && canDeletePopulatedYear));
+      return {
+        year: yr,
+        projectCount,
+        kpiCount,
+        isEmpty,
+        estimatedBytes: bytesInfo.estimatedFirestoreBytes,
+        lastBackup,
+        canDelete,
+      };
+    });
+  }, [availableYears, projects, manualKPIs, customYears, backupHistory, canDeletePopulatedYear]);
+
+  const pendingDeleteStats = useMemo(() => {
+    if (!pendingDeleteYear) return null;
+    return yearStats.find((y) => y.year === pendingDeleteYear) || null;
+  }, [pendingDeleteYear, yearStats]);
+
+  const exportPreview = useMemo(() => {
+    const backup = buildYearlyBackup(exportTargetYear, projects, manualKPIs);
+    return backup.summary;
+  }, [exportTargetYear, projects, manualKPIs]);
+
+  if (!isOpen) return null;
+
+  const statusMeta =
+    storageEstimate.status === 'critical'
+      ? {
+          label: 'Kritis — Segera Backup & Hapus',
+          badgeClass: 'bg-rose-100 text-rose-700 border-rose-200',
+          barClass: 'bg-rose-500',
+        }
+      : storageEstimate.status === 'warning'
+      ? {
+          label: 'Waspada — Mulai Arsipkan',
+          badgeClass: 'bg-amber-100 text-amber-700 border-amber-200',
+          barClass: 'bg-amber-500',
+        }
+      : {
+          label: 'Aman',
+          badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+          barClass: 'bg-emerald-500',
+        };
+
+  const formattedPercent =
+    storageEstimate.percentUsed === 0
+      ? '0%'
+      : storageEstimate.percentUsed < 0.01
+      ? '<0.01%'
+      : `${storageEstimate.percentUsed.toFixed(2)}%`;
+
+  const remainingBytes = Math.max(
+    0,
+    storageEstimate.limitBytes - storageEstimate.estimatedFirestoreBytes
+  );
+
+  const handleAddYearSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setYearError('');
+    setYearSuccess('');
+    const result = await onAddYear(newYearInput.trim());
+    if (!result.ok) {
+      setYearError(result.error || 'Gagal menambahkan tahun.');
+      return;
+    }
+    setYearSuccess(`Tahun ${newYearInput.trim()} berhasil ditambahkan dan dipilih.`);
+  };
+
+  const handleRequestDeleteYear = async (yr: string, isEmpty: boolean) => {
+    setYearError('');
+    setYearSuccess('');
+    if (isEmpty) {
+      await onDeleteYear(yr);
+      setYearSuccess(`Tahun kosong ${yr} berhasil dihapus.`);
+      return;
+    }
+    setPendingDeleteYear(yr);
+    setConfirmDeleteInput('');
+  };
+
+  const handleConfirmDeleteYear = async () => {
+    if (!pendingDeleteYear || confirmDeleteInput.trim() !== pendingDeleteYear) return;
+    const targetYr = pendingDeleteYear;
+    const { removedProjects, removedKPIEntries } = await onDeleteYear(targetYr);
+    setYearSuccess(
+      `Tahun ${targetYr} berhasil dihapus (${removedProjects} proyek, ${removedKPIEntries} record KPI).`
+    );
+    setPendingDeleteYear(null);
+    setConfirmDeleteInput('');
+  };
+
+  const handleDownloadClick = async (targetYr: string = exportTargetYear) => {
+    const filename = await onDownloadYearlyJSON(targetYr);
+    setExportNotice(`File ${filename} berhasil diunduh.`);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setRestoreError('');
+    setRestoreSuccess('');
+    setParsedBackup(null);
+    const file = e.target.files?.[0];
+    if (!file) {
+      setSelectedFileName('');
+      return;
+    }
+    setSelectedFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const result = parseYearlyBackup(text);
+      if ('error' in result) {
+        setRestoreError(result.error);
+        return;
+      }
+      setParsedBackup(result.data);
+    };
+    reader.onerror = () => {
+      setRestoreError('Gagal membaca file JSON yang dipilih.');
+    };
+    reader.readAsText(file);
+  };
+
+  const handleApplyRestore = async () => {
+    if (!parsedBackup) return;
+    const backupToApply = parsedBackup;
+    await onRestoreBackup(backupToApply, restoreMode);
+    setRestoreSuccess(
+      `Data tahun ${backupToApply.year} berhasil dipulihkan (${backupToApply.summary.projectCount} proyek, ${backupToApply.summary.kpiMonthEntryCount} record KPI).`
+    );
+    setParsedBackup(null);
+    setSelectedFileName('');
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="year-data-modal-title"
+    >
+      <div className="bg-white rounded-xl shadow-xl border border-slate-200 w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-slate-200/80 flex items-center justify-between bg-[#FBFBFD] shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-[#EEF0FF] text-[#4338CA] flex items-center justify-center">
+              <Database className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 id="year-data-modal-title" className="text-base font-bold text-slate-900 tracking-tight">
+                Manajemen Tahun &amp; Backup JSON
+              </h2>
+              <p className="text-xs text-slate-500">
+                Pantau estimasi kapasitas storage, kelola periode tahun, dan arsip JSON per tahun.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup modal manajemen tahun"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-6 overflow-y-auto space-y-6">
+          {isSectionScoped && (
+            <div
+              data-testid="year-modal-scope-notice"
+              className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-800"
+            >
+              <strong>Scope Akses Section {sectionScope}:</strong> Estimasi storage dan arsip JSON
+              hanya menampilkan data proyek dan KPI milik Section {sectionScope}.
+            </div>
+          )}
+
+          {/* Section 0: Estimasi Storage Firestore */}
+          <section
+            data-testid="storage-estimate-card"
+            className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <HardDrive className="w-4 h-4 text-indigo-600 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-800">
+                    Estimasi Storage Firestore (Spark 1 GB)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Dihitung langsung dari payload data + estimasi overhead index (~2&times;) &bull; 0 kuota read
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md border ${statusMeta.badgeClass}`}
+              >
+                {statusMeta.label}
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-baseline justify-between text-xs">
+                <span className="font-semibold text-slate-800">
+                  ~{formatBytes(storageEstimate.estimatedFirestoreBytes)}{' '}
+                  <span className="font-normal text-slate-500">
+                    dari {formatBytes(storageEstimate.limitBytes)} ({formattedPercent})
+                  </span>
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Sisa: ~{formatBytes(remainingBytes)}
+                </span>
+              </div>
+              <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${statusMeta.barClass}`}
+                  style={{
+                    width: `${
+                      storageEstimate.estimatedFirestoreBytes > 0
+                        ? Math.max(1.5, Math.min(100, storageEstimate.percentUsed))
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+              <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Ukuran JSON Mentah</p>
+                <p className="font-bold text-slate-800 mt-0.5">
+                  {formatBytes(storageEstimate.rawBytes)}
+                </p>
+              </div>
+              <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Total Dokumen</p>
+                <p className="font-bold text-slate-800 mt-0.5">
+                  {storageEstimate.totalDocuments}{' '}
+                  <span className="text-[11px] font-normal text-slate-500">dok</span>
+                </p>
+              </div>
+              <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Rincian (1 dok/PIC/thn)</p>
+                <p className="font-semibold text-slate-700 mt-0.5 truncate">
+                  {storageEstimate.projectDocuments} Proyek &bull; {storageEstimate.kpiDocuments} KPI
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Section 1: Manajemen Tahun */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-indigo-600" />
+                <h3 className="text-sm font-bold text-slate-800">Periode Tahun Tersimpan</h3>
+              </div>
+              {!canDeletePopulatedYear && (
+                <span className="text-[11px] text-slate-400">
+                  Hapus tahun berisi data khusus Manager R&amp;D
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {yearStats.map(
+                ({ year, projectCount, kpiCount, isEmpty, estimatedBytes, lastBackup, canDelete }) => {
+                  const isActive = selectedYear === year;
+                  const isPendingDelete = pendingDeleteYear === year;
+                  const formattedBackup = formatBackupTimestamp(lastBackup);
+                  return (
+                    <div
+                      key={year}
+                      data-testid={`year-card-${year}`}
+                      className={`flex items-start justify-between gap-2 px-3.5 py-3 rounded-lg border transition-all ${
+                        isPendingDelete
+                          ? 'bg-rose-50/70 border-rose-400 ring-2 ring-rose-200'
+                          : isActive
+                          ? 'bg-[#EEF0FF]/70 border-[#5B52F0]/40'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-bold text-slate-800 tabular-nums">Tahun {year}</span>
+                          {isActive && (
+                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#5B52F0] text-white">
+                              Aktif
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          {projectCount} Proyek &bull; {kpiCount} KPI &bull;{' '}
+                          <span className="font-semibold text-slate-700">
+                            ~{formatBytes(estimatedBytes)}
+                          </span>
+                        </p>
+                        <p className="text-[10px] mt-1">
+                          {formattedBackup ? (
+                            <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                              <CheckCircle2 className="w-3 h-3" /> Backup terakhir: {formattedBackup}
+                            </span>
+                          ) : isEmpty ? (
+                            <span className="text-slate-400">Periode kosong</span>
+                          ) : (
+                            <span className="text-amber-700 font-medium">
+                              Belum di-backup JSON
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {!isActive && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectYear(year)}
+                            className="px-2.5 py-1 text-xs font-semibold text-indigo-700 bg-white border border-indigo-200 hover:bg-indigo-50 rounded-md transition-colors"
+                          >
+                            Pilih
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDeleteYear(year, isEmpty)}
+                            aria-label={`Hapus tahun ${year}`}
+                            title={
+                              isEmpty
+                                ? `Hapus tahun kosong ${year}`
+                                : `Hapus seluruh data tahun ${year}`
+                            }
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+              )}
+            </div>
+
+            {/* 2-Step Safe Delete Confirmation Panel */}
+            {pendingDeleteStats && (
+              <div
+                ref={deleteConfirmRef}
+                data-testid="delete-year-confirm"
+                className="rounded-xl border-2 border-rose-300 bg-rose-50/90 p-4 space-y-3 shadow-sm"
+              >
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <h4 className="text-xs font-bold text-rose-900">
+                      Konfirmasi Hapus Data Tahun {pendingDeleteStats.year}
+                    </h4>
+                    <p className="text-xs text-rose-800 mt-1">
+                      Tindakan ini akan menghapus permanen{' '}
+                      <strong>{pendingDeleteStats.projectCount} proyek</strong> dan{' '}
+                      <strong>{pendingDeleteStats.kpiCount} record KPI</strong> (~
+                      {formatBytes(pendingDeleteStats.estimatedBytes)}) pada tahun{' '}
+                      <strong>{pendingDeleteStats.year}</strong>. Data tahun lain tidak terpengaruh.
+                    </p>
+                  </div>
+                </div>
+
+                {!pendingDeleteStats.lastBackup && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200 rounded-lg px-3 py-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-800">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      Tahun {pendingDeleteStats.year} belum di-backup ke JSON. Disarankan backup dulu.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadClick(pendingDeleteStats.year)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold rounded-md transition-colors"
+                    >
+                      <Download className="w-3 h-3" /> Save JSON Dulu
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <label htmlFor="confirm-delete-year-input" className="sr-only">
+                    Ketik tahun untuk konfirmasi hapus
+                  </label>
+                  <input
+                    ref={confirmInputRef}
+                    id="confirm-delete-year-input"
+                    type="text"
+                    inputMode="numeric"
+                    value={confirmDeleteInput}
+                    onChange={(e) => setConfirmDeleteInput(e.target.value)}
+                    placeholder={`Ketik ${pendingDeleteStats.year} untuk konfirmasi...`}
+                    className="flex-1 px-3 py-1.5 border border-rose-300 bg-white rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-500/30 focus:border-rose-500"
+                  />
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingDeleteYear(null);
+                        setConfirmDeleteInput('');
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={confirmDeleteInput.trim() !== pendingDeleteStats.year}
+                      onClick={handleConfirmDeleteYear}
+                      className="px-3.5 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors"
+                    >
+                      Hapus Permanen Tahun {pendingDeleteStats.year}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {canDeletePopulatedYear ? (
+              <form onSubmit={handleAddYearSubmit} className="flex flex-col sm:flex-row gap-2 pt-1">
+                <div className="flex-1">
+                  <label htmlFor="add-year-input" className="sr-only">
+                    Tambah Tahun Baru (4 digit)
+                  </label>
+                  <input
+                    id="add-year-input"
+                    type="number"
+                    min={2020}
+                    max={2100}
+                    step={1}
+                    value={newYearInput}
+                    onChange={(e) => {
+                      setNewYearInput(e.target.value);
+                      setYearError('');
+                      setYearSuccess('');
+                    }}
+                    placeholder="Contoh: 2028"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold rounded-lg transition-colors shrink-0"
+                >
+                  <Plus className="w-4 h-4" /> Tambah Tahun
+                </button>
+              </form>
+            ) : (
+              <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                Penambahan dan penghapusan tahun hanya dapat dilakukan oleh <strong>Manager R&amp;D</strong>.
+              </p>
+            )}
+
+            {yearError && (
+              <div className="flex items-center gap-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{yearError}</span>
+              </div>
+            )}
+            {yearSuccess && (
+              <div className="flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{yearSuccess}</span>
+              </div>
+            )}
+          </section>
+
+          <hr className="border-slate-100" />
+
+          {/* Section 2: Save Data JSON per Tahun */}
+          <section className="space-y-3">
+            <div className="flex items-center gap-2">
+              <FileJson className="w-4 h-4 text-emerald-600" />
+              <h3 className="text-sm font-bold text-slate-800">Save Data JSON per Tahun</h3>
+            </div>
+            <p className="text-xs text-slate-500">
+              Unduh arsip lengkap (daftar proyek + Support Data KPI) khusus untuk tahun yang dipilih
+              sebagai file JSON.
+            </p>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <div>
+                  <label
+                    htmlFor="export-json-year"
+                    className="block text-[10px] font-bold text-slate-500 uppercase mb-1"
+                  >
+                    Pilih Tahun Backup
+                  </label>
+                  <select
+                    id="export-json-year"
+                    aria-label="Pilih Tahun Backup JSON"
+                    value={exportTargetYear}
+                    onChange={(e) => {
+                      setExportTargetYear(e.target.value);
+                      setExportNotice('');
+                    }}
+                    className="px-3 py-1.5 border border-slate-200 rounded-md text-xs font-semibold text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  >
+                    {availableYears.map((yr) => (
+                      <option key={yr} value={yr}>
+                        Tahun {yr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="text-xs text-slate-600 sm:border-l sm:border-slate-200 sm:pl-3">
+                  <p className="font-semibold text-slate-800">
+                    {exportPreview.projectCount} Proyek &bull; {exportPreview.kpiMonthEntryCount} Record KPI
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    File: RD_Synergy_{exportTargetYear}
+                    {isSectionScoped ? `_${sectionScope}` : ''}_Backup.json
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleDownloadClick(exportTargetYear)}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" /> Save JSON
+              </button>
+            </div>
+
+            {exportNotice && (
+              <div className="flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{exportNotice}</span>
+              </div>
+            )}
+          </section>
+
+          <hr className="border-slate-100" />
+
+          {/* Section 3: Import / Restore JSON per Tahun */}
+          <section className="space-y-3">
+            <div className="flex items-center gap-2">
+              <Upload className="w-4 h-4 text-amber-600" />
+              <h3 className="text-sm font-bold text-slate-800">Restore / Import JSON per Tahun</h3>
+            </div>
+            <p className="text-xs text-slate-500">
+              Muat kembali file backup JSON. Mode <strong>Ganti Tahun Ini</strong> hanya memengaruhi
+              tahun pada file JSON, sehingga data tahun lain tetap aman.
+            </p>
+
+            <div className="space-y-3">
+              {!canDeletePopulatedYear ? (
+                <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
+                  Fitur Restore / Import JSON hanya tersedia untuk <strong>Manager R&amp;D</strong> agar data seluruh section tetap terjaga.
+                </div>
+              ) : (
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <label
+                    htmlFor="restore-json-input"
+                    className="flex-1 flex items-center justify-between px-3 py-2 border border-dashed border-slate-300 rounded-lg bg-slate-50 hover:bg-slate-100/70 cursor-pointer text-xs text-slate-600 transition-colors"
+                  >
+                    <span className="truncate">
+                      {selectedFileName || 'Pilih file backup (.json)...'}
+                    </span>
+                    <span className="px-2 py-0.5 bg-white border border-slate-200 rounded text-[11px] font-semibold text-slate-700 ml-2 shrink-0">
+                      Browse
+                    </span>
+                    <input
+                      ref={fileInputRef}
+                      id="restore-json-input"
+                      aria-label="Pilih file backup JSON"
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={handleFileChange}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {restoreError && (
+                <div className="flex items-center gap-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{restoreError}</span>
+                </div>
+              )}
+
+              {parsedBackup && (
+                <div
+                  ref={previewRef}
+                  data-testid="restore-preview"
+                  className="bg-amber-50/70 border border-amber-200 rounded-lg p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-slate-800">
+                        Preview Backup: Tahun {parsedBackup.year}
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        {parsedBackup.summary.projectCount} Proyek &bull;{' '}
+                        {parsedBackup.summary.kpiMonthEntryCount} Record KPI (
+                        {parsedBackup.summary.kpiEmployeeCount} PIC)
+                      </p>
+                    </div>
+                    <span className="text-[10px] font-medium text-slate-500">
+                      Diekspor: {new Date(parsedBackup.exportedAt).toLocaleString('id-ID')}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-4 text-xs">
+                    <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                      <input
+                        type="radio"
+                        name="restore-mode"
+                        value="replace"
+                        checked={restoreMode === 'replace'}
+                        onChange={() => setRestoreMode('replace')}
+                        className="text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>
+                        <strong>Ganti Tahun {parsedBackup.year} Saja</strong> (tahun lain tetap aman)
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                      <input
+                        type="radio"
+                        name="restore-mode"
+                        value="merge"
+                        checked={restoreMode === 'merge'}
+                        onChange={() => setRestoreMode('merge')}
+                        className="text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>
+                        <strong>Gabungkan (Merge)</strong>
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setParsedBackup(null);
+                        setSelectedFileName('');
+                        if (fileInputRef.current) fileInputRef.current.value = '';
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200/60 rounded-md"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleApplyRestore}
+                      className="px-4 py-1.5 text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] rounded-md transition-colors"
+                    >
+                      Terapkan Restore
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {restoreSuccess && (
+                <div className="flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{restoreSuccess}</span>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+
+        {/* Footer */}
+        <div className="px-6 py-3 border-t border-slate-100 bg-slate-50/70 flex justify-end shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md transition-colors"
+          >
+            Selesai
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

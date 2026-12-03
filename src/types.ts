@@ -1,7 +1,41 @@
-export type Role = 'Manager R&D' | 'Section Head R&D' | 'Sr. Staff R&D' | 'Admin Staff & Lab Staff';
-export type Section = 'All' | 'NPL' | 'RTL' | 'IMP' | 'MTPP';
+export type Role = 'Manager R&D' | 'Admin R&D' | 'Section Head' | 'PIC / Staff';
+export type Section = 'All' | 'NPL' | 'RTL' | 'IMP' | 'MTPP' | 'LAB' | 'ADM';
+export type WorkSection = Exclude<Section, 'All'>;
 export type Complexity = 'Heavy' | 'Medium' | 'Easy';
 export type Status = 'Completed' | 'On-Going' | 'Hold/Cancel' | 'Overdue';
+export type AccountStatus = 'active' | 'inactive';
+export type AppView = 'dashboard' | 'tracker' | 'kpi' | 'support' | 'team';
+
+export interface UserAccount {
+  id: string;
+  fullName: string;
+  picKey: string;
+  role: Role;
+  section: Section;
+  title: string;
+  initials: string;
+  email?: string;
+  status?: AccountStatus;
+  resignedAt?: string;
+  joinedAt?: string;
+}
+
+export interface UserPermissions {
+  canViewAllSections: boolean;
+  canCreateProject: boolean;
+  canDeleteProject: boolean;
+  canEditSupportData: boolean;
+  canEditBehaviorScore: boolean;
+  canManageYears: boolean;
+  canManageTeam: boolean;
+  canExportBackupJSON: boolean;
+}
+
+export interface HandoverResult {
+  updatedCount: number;
+  skippedClosedCount: number;
+  updatedProjects: Project[];
+}
 
 export const SLA_STEPS = [
   "Brief PRF & Timeline Planning",
@@ -20,6 +54,16 @@ export const SLA_STEPS = [
   "Koordinasi dengan LDC"
 ];
 
+export interface ProjectExtendRecord {
+  rev: string;
+  targetDate?: string;
+  targetDates?: Record<number, string>;
+  pt2TargetDate?: string;
+  initialTarget?: string;
+  revisedTarget?: string;
+  delayDays?: number;
+}
+
 export interface Project {
   id: string;
   kodeProject: string;
@@ -28,17 +72,110 @@ export interface Project {
   kategori: Complexity;
   requestBy: string;
   pic: string;
+  /** Indexed uppercase PIC keys for Firestore array-contains queries */
+  picKeys?: string[];
   targetPenyelesaian: string;
+  /** Optional initial planned target before Extend/revision (Excel col H/X) */
+  initialTargetDate?: string;
+  /** Optional text note when target date is empty (e.g. 'Planning 2027', 'Inisiasi Trial in 2026') */
+  targetNote?: string;
+  /** Optional sheet classification for official 2-sheet Excel export */
+  sheetGroup?: 'MAIN' | 'ADDITIONAL';
+  /** Optional project sub-group code (e.g. MTP, PACK, MTADD, PACKADD, NUTFACTS) */
+  projectGroup?: string;
+  /** Indexed 4-digit year derived from targetPenyelesaian or explicit project year */
+  year?: string;
   progress: number;
   status: Status;
   delayDays: number;
   notes: string;
   steps: boolean[];
-  actualDates?: Record<number, string>;
+  actualDates?: Record<number, string> | string[];
   targetDates?: Record<number, string>;
+  /** Optional pre-extend planned stage target dates (0..13) preserved for Excel Rencana row & Extend history */
+  initialTargetDates?: Record<number, string>;
+  /** Optional Stage 6 PT2 date alongside targetDates[5] (PT1) */
+  pt2TargetDate?: string;
   skippedSteps?: Record<number, boolean>;
   extendedSteps?: Record<number, boolean>;
+  /** Optional revision rows for Extend Process (Excel rows directly beneath Rencana) */
+  extendHistory?: ProjectExtendRecord[];
+  /** Optional cell comments or shelf-life milestone text per stage index (0..13) */
+  stageComments?: Record<number, string>;
   benefitResult?: string;
   sensoricResult?: string;
   documentRevisions?: number;
+  updatedAt?: string;
 }
+
+export interface BehaviorScores {
+  resp: number;
+  pos: number;
+  exc: number;
+  compas: number;
+  team: number;
+}
+
+export interface KaizenEntry {
+  id: string;
+  desc: string;
+  impact: string;
+}
+
+export interface SLAEntry {
+  id: string;
+  desc: string;
+}
+
+export interface MonthData {
+  kaizenEntries: KaizenEntry[];
+  slaEntries: SLAEntry[];
+  docScore: number;
+  behavior?: BehaviorScores;
+}
+
+export type EmployeeSupportData = Record<string, MonthData>;
+
+/**
+ * Firestore-optimized KPI document: 1 document per employee per year
+ * Document ID format: `${picKey}__${year}` (e.g. `YUDI__2026`).
+ * Cuts Firestore KPI read quota by ~92% compared to 1 document per month.
+ */
+export interface EmployeeYearKPIDoc {
+  id: string;
+  picKey: string;
+  year: string;
+  months: Record<string, MonthData>;
+  updatedAt: string;
+}
+
+export type RestoreMode = 'replace' | 'merge';
+
+export interface YearlyBackupPayload {
+  schemaVersion: 1;
+  app: 'R&D Synergy 2.0';
+  year: string;
+  sectionScope?: Section;
+  exportedAt: string;
+  summary: {
+    projectCount: number;
+    kpiEmployeeCount: number;
+    kpiMonthEntryCount: number;
+  };
+  projects: Project[];
+  manualKPIs: Record<string, EmployeeSupportData>;
+}
+
+export interface StorageEstimate {
+  rawBytes: number;
+  estimatedFirestoreBytes: number;
+  limitBytes: number;
+  percentUsed: number;
+  totalDocuments: number;
+  projectDocuments: number;
+  kpiDocuments: number;
+  status: 'safe' | 'warning' | 'critical';
+}
+
+
+

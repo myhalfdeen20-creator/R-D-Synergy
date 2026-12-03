@@ -1,0 +1,516 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mockProjects } from './data';
+import { buildTimelineWorkbook } from './exportUtils';
+import {
+  applyExcelImport,
+  buildTemplateWorkbook,
+  parseExcelWorkbook,
+  parseFlexibleDate,
+  stripCommentAuthor,
+} from './excelImport';
+import {
+  calculateDashboardStats,
+  calculateEmployeeKPI,
+  filterProjectsByYear,
+  getAvailableYears,
+  normalizeProject,
+} from './utils';
+import { createLocalDataStore, StorageBackend } from './services/dataStore';
+import { Project, SLA_STEPS } from './types';
+
+function createMemoryStorage(): StorageBackend {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => {
+      map.set(k, v);
+    },
+    removeItem: (k) => {
+      map.delete(k);
+    },
+  };
+}
+
+test('MTPP 2026 dataset has exact 142 projects matching all confirmed user choices', () => {
+  assert.equal(mockProjects.length, 142);
+
+  // 1. Option B: all codes start with MTPP26- (none left with IMP26-)
+  for (const p of mockProjects) {
+    assert.equal(p.section, 'MTPP');
+    assert.ok(p.kodeProject.startsWith('MTPP26-'), `Expected MTPP26- prefix, got ${p.kodeProject}`);
+    assert.equal(p.kodeProject.includes('IMP26-'), false, `Unexpected IMP26- in ${p.kodeProject}`);
+  }
+
+  // 2. Option A: PACK-01 to PACK-10 kept as 1 project
+  const packMain = mockProjects.filter((p) => p.projectGroup === 'PACK');
+  assert.equal(packMain.length, 1);
+  assert.equal(packMain[0].kodeProject, 'MTPP26-PACK-01 to MTPP26-PACK-10');
+
+  // 3. Option B: MTADD-56, -57, -62, -63 forced to Hold/Cancel
+  for (const code of ['MTPP26-MTADD-56', 'MTPP26-MTADD-57', 'MTPP26-MTADD-62', 'MTPP26-MTADD-63']) {
+    const found = mockProjects.find((p) => p.kodeProject === code);
+    assert.ok(found, `Missing ${code}`);
+    assert.equal(found!.status, 'Hold/Cancel');
+  }
+
+  // Exact counts: 37 MAIN + 105 ADDITIONAL; 112 Completed, 10 On-Going, 2 Overdue (active extended), 18 Hold/Cancel
+  assert.equal(mockProjects.filter((p) => p.sheetGroup === 'MAIN').length, 37);
+  assert.equal(mockProjects.filter((p) => p.sheetGroup === 'ADDITIONAL').length, 105);
+  assert.equal(mockProjects.filter((p) => p.status === 'Completed').length, 112);
+  assert.equal(mockProjects.filter((p) => p.status === 'On-Going').length, 10);
+  assert.equal(mockProjects.filter((p) => p.status === 'Overdue').length, 2);
+  assert.equal(mockProjects.filter((p) => p.status === 'Hold/Cancel').length, 18);
+
+  const dashStats = calculateDashboardStats(mockProjects);
+  assert.equal(dashStats.overdueProjects, 2);
+  assert.equal(dashStats.overduePercentage, '1.4');
+  assert.equal(dashStats.totalDelay, 592);
+  assert.equal(dashStats.closedDelay, 425);
+  assert.equal(dashStats.activeDelay, 167);
+
+  // 4. Option A: Completed stages have actualDates populated (both Table D comments & target fallback)
+  const mtp07 = mockProjects.find((p) => p.kodeProject === 'MTPP26-MTP-07')!;
+  const mtp07Actuals = mtp07.actualDates as Record<number, string>;
+  assert.equal(mtp07Actuals[1], '2026-06-08'); // from Table D comment "actual : 8 Jun 26"
+  assert.equal(mtp07Actuals[7], '2026-06-29'); // from Table D comment "actual 29 Jun 26"
+  assert.ok(mtp07Actuals[0], 'S1 actualDate filled from target date');
+
+  // 5. Option B: 8 obvious 2025->2026 year typos fixed; PACKADD-13/14 S5 2026-02-06 preserved
+  assert.equal(mockProjects.find((p) => p.kodeProject === 'MTPP26-MTP-01')!.targetDates?.[6], '2026-01-28');
+  assert.equal(mockProjects.find((p) => p.kodeProject === 'MTPP26-MTP-05')!.targetDates?.[8], '2026-05-22');
+  assert.equal(mockProjects.find((p) => p.kodeProject === 'MTPP26-MTP-34')!.targetDates?.[2], '2026-08-25');
+  assert.equal(mockProjects.find((p) => p.kodeProject === 'MTPP26-PACKADD-13')!.targetDates?.[4], '2026-02-06');
+
+  // 6 Hold projects without target date still appear inside Year 2026 filter
+  const year2026 = filterProjectsByYear(mockProjects, '2026');
+  assert.equal(year2026.length, 142);
+  const mtp09 = mockProjects.find((p) => p.kodeProject === 'MTPP26-MTP-09')!;
+  assert.equal(mtp09.targetPenyelesaian, '');
+  assert.equal(mtp09.targetNote, 'Planning 2027');
+  assert.deepEqual(getAvailableYears(mockProjects), ['2026']);
+
+  // KPI sanity check for YUDI, NAUFAL, MELIA
+  for (const emp of ['YUDI', 'NAUFAL', 'MELIA']) {
+    const kpi = calculateEmployeeKPI(mockProjects, emp, undefined, undefined, '2026');
+    assert.ok(Number.isFinite(kpi.totalScore) && kpi.totalScore > 0, `KPI finite & positive for ${emp}`);
+  }
+});
+
+test('buildTimelineWorkbook produces Section 10 2-sheet workbook and round-trips through parseExcelWorkbook', async () => {
+  const wb = buildTimelineWorkbook(mockProjects, '2026', 'MTPP');
+
+  assert.equal(wb.worksheets.length, 2);
+  const mainSheet = wb.getWorksheet('MAIN PROJECT 2026');
+  const addSheet = wb.getWorksheet('ADDITIONAL PROJECT');
+  assert.ok(mainSheet, 'MAIN PROJECT 2026 sheet exists');
+  assert.ok(addSheet, 'ADDITIONAL PROJECT sheet exists');
+
+  // Tab colors per Section 10.1
+  assert.equal(mainSheet!.properties.tabColor?.argb, 'FFFF0000');
+  assert.equal(addSheet!.properties.tabColor?.argb, 'FF002060');
+
+  // Freeze pane I12 (xSplit=8, ySplit=11)
+  assert.equal((mainSheet!.views[0] as any).xSplit, 8);
+  assert.equal((mainSheet!.views[0] as any).ySplit, 11);
+
+  // Merged PT1/PT2 header N9:O9
+  assert.equal(mainSheet!.getCell('N9').value, '6');
+  assert.ok(String(mainSheet!.getCell('N10').value).includes('PT1'));
+  assert.ok(String(mainSheet!.getCell('O10').value).includes('PT2'));
+
+  // Write to buffer and parse back via parseExcelWorkbook
+  const rawBuffer = await wb.xlsx.writeBuffer();
+  const parsed = await parseExcelWorkbook(rawBuffer as ArrayBuffer, {
+    targetSection: 'MTPP',
+    defaultYear: '2026',
+    normalizeCodePrefix: true,
+    treatHoldNotesAsHold: true,
+    fillCompletedActualDates: true,
+    fixObviousYearTypos: true,
+  });
+
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.detectedFormat, 'timeline_sla');
+    assert.equal(parsed.summary.total, 142);
+    assert.equal(parsed.summary.mainCount, 37);
+    assert.equal(parsed.summary.additionalCount, 105);
+    assert.equal(parsed.summary.completedCount, 112);
+    assert.equal(parsed.summary.onGoingCount, 10);
+    assert.equal(parsed.summary.overdueCount, 2);
+    assert.equal(parsed.summary.holdCount, 18);
+    assert.equal(parsed.summary.extendRowCount, 11);
+
+    const mtadd39 = parsed.projects.find((p) => p.kodeProject === 'MTPP26-MTADD-39');
+    assert.ok(mtadd39);
+    assert.equal(mtadd39!.extendHistory?.length, 4);
+    assert.equal(mtadd39!.delayDays, 122);
+    assert.equal(mtadd39!.status, 'Overdue');
+
+    const packadd33 = parsed.projects.find((p) => p.kodeProject === 'MTPP26-PACKADD-33');
+    assert.ok(packadd33);
+    assert.equal(packadd33!.delayDays, 45);
+    assert.equal(packadd33!.status, 'Overdue');
+
+    const mtp09 = parsed.projects.find((p) => p.kodeProject === 'MTPP26-MTP-09');
+    assert.ok(mtp09);
+    assert.equal(mtp09!.targetNote, 'Planning 2027');
+    assert.equal(mtp09!.year, '2026');
+  }
+});
+
+test('parseExcelWorkbook normalizes IMP26- prefix, fixes year typos, and detects Hold notes', async () => {
+  const wb = buildTemplateWorkbook('LAB', '2026');
+  const mainSheet = wb.getWorksheet('MAIN PROJECT 2026')!;
+  // Modify sample row to simulate IMP26- code, 2025 year typo on S4, and "Hold on" note
+  mainSheet.getCell('D12').value = 'IMP26-LAB-01';
+  mainSheet.getCell('I12').value = new Date(Date.UTC(2026, 2, 1)); // S1 = 2026-03-01
+  mainSheet.getCell('L12').value = new Date(Date.UTC(2025, 3, 15)); // S4 typo = 2025-04-15 -> should fix to 2026-04-15
+  mainSheet.getCell('AF12').value = '1. Sample ready\nHold on, menunggu alat baru';
+
+  const buf = await wb.xlsx.writeBuffer();
+  const res = await parseExcelWorkbook(buf as ArrayBuffer, {
+    targetSection: 'LAB',
+    defaultYear: '2026',
+    normalizeCodePrefix: true,
+    treatHoldNotesAsHold: true,
+    fillCompletedActualDates: true,
+    fixObviousYearTypos: true,
+  });
+
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.projects.length, 2);
+    const labMain = res.projects.find((p) => p.sheetGroup === 'MAIN')!;
+    assert.equal(labMain.kodeProject, 'LAB26-LAB-01');
+    assert.equal(labMain.section, 'LAB');
+    assert.equal(labMain.status, 'Hold/Cancel');
+    assert.equal(labMain.targetDates?.[3], '2026-04-15');
+    assert.equal(res.fixedTypos.length, 1);
+    assert.equal(res.fixedTypos[0].from, '2025-04-15');
+    assert.equal(res.fixedTypos[0].to, '2026-04-15');
+  }
+});
+
+test('applyExcelImport merge preserves KPI quality fields & other sections; replace scopes strictly to section+year', () => {
+  const existing: Project[] = [
+    normalizeProject({
+      id: 'OLD-ID-1',
+      kodeProject: 'LAB26-01',
+      namaProject: 'Old Lab Name',
+      section: 'LAB',
+      kategori: 'Medium',
+      requestBy: 'QA',
+      pic: 'MUTIA',
+      targetPenyelesaian: '2026-05-01',
+      progress: 50,
+      status: 'On-Going',
+      delayDays: 0,
+      notes: '',
+      steps: Array(SLA_STEPS.length).fill(false),
+      benefitResult: 'Accepted',
+      sensoricResult: 'Accepted',
+      documentRevisions: 1,
+    }),
+    normalizeProject({
+      id: 'ADM26-01',
+      kodeProject: 'ADM26-01',
+      namaProject: 'Admin Project',
+      section: 'ADM',
+      kategori: 'Easy',
+      requestBy: 'R&D',
+      pic: 'RADIT',
+      targetPenyelesaian: '2026-06-01',
+      progress: 100,
+      status: 'Completed',
+      delayDays: 0,
+      notes: '',
+      steps: Array(SLA_STEPS.length).fill(true),
+    }),
+  ];
+
+  const incoming: Project[] = [
+    normalizeProject({
+      id: 'LAB26-01',
+      kodeProject: 'LAB26-01',
+      namaProject: 'Updated Lab Name',
+      section: 'LAB',
+      kategori: 'Heavy',
+      requestBy: 'QA',
+      pic: 'MUTIA, NANDA',
+      targetPenyelesaian: '2026-05-15',
+      progress: 100,
+      status: 'Completed',
+      delayDays: 0,
+      notes: 'Done',
+      steps: Array(SLA_STEPS.length).fill(true),
+    }),
+    normalizeProject({
+      id: 'LAB26-02',
+      kodeProject: 'LAB26-02',
+      namaProject: 'New Lab Project',
+      section: 'LAB',
+      kategori: 'Easy',
+      requestBy: 'QA',
+      pic: 'NANDA',
+      targetPenyelesaian: '2026-07-01',
+      progress: 0,
+      status: 'On-Going',
+      delayDays: 0,
+      notes: '',
+      steps: Array(SLA_STEPS.length).fill(false),
+    }),
+  ];
+
+  const merged = applyExcelImport(existing, incoming, { mode: 'merge', section: 'LAB', year: '2026' });
+  assert.equal(merged.updated, 1);
+  assert.equal(merged.added, 1);
+  assert.equal(merged.projects.length, 3);
+  const updatedLab = merged.projects.find((p) => p.kodeProject === 'LAB26-01')!;
+  assert.equal(updatedLab.namaProject, 'Updated Lab Name');
+  assert.equal(updatedLab.benefitResult, 'Accepted'); // preserved
+  assert.equal(updatedLab.documentRevisions, 1); // preserved
+
+  const replaced = applyExcelImport(existing, [incoming[1]], { mode: 'replace', section: 'LAB', year: '2026' });
+  assert.equal(replaced.projects.length, 2);
+  assert.ok(replaced.projects.some((p) => p.kodeProject === 'ADM26-01'), 'ADM section untouched');
+  assert.ok(replaced.projects.some((p) => p.kodeProject === 'LAB26-02'));
+  assert.equal(replaced.projects.some((p) => p.kodeProject === 'LAB26-01'), false);
+});
+
+test('dataStore one-time MTPP 2026 migration upgrades old MTPP data while preserving LAB section & KPI quality fields', async () => {
+  const storage = createMemoryStorage();
+  const legacySeed: Record<string, Project> = {
+    'MTPP26-MTADD-01': normalizeProject({
+      id: 'MTPP26-MTADD-01',
+      kodeProject: 'MTPP26-MTADD-01',
+      namaProject: 'Legacy Name',
+      section: 'MTPP',
+      kategori: 'Medium',
+      requestBy: 'Management',
+      pic: 'YUDI',
+      targetPenyelesaian: '2026-01-15',
+      progress: 100,
+      status: 'Completed',
+      delayDays: 0,
+      notes: '',
+      steps: Array(SLA_STEPS.length).fill(true),
+      benefitResult: 'Accepted',
+    }),
+    'LAB26-01': normalizeProject({
+      id: 'LAB26-01',
+      kodeProject: 'LAB26-01',
+      namaProject: 'Preserved Lab Project',
+      section: 'LAB',
+      kategori: 'Easy',
+      requestBy: 'QA',
+      pic: 'MUTIA',
+      targetPenyelesaian: '2026-08-01',
+      progress: 40,
+      status: 'On-Going',
+      delayDays: 0,
+      notes: '',
+      steps: Array(SLA_STEPS.length).fill(false),
+    }),
+  };
+  storage.setItem('rd_synergy_projects_v3', JSON.stringify(legacySeed));
+
+  const store = createLocalDataStore(storage, mockProjects);
+  const all = await store.listProjects({ year: '2026' });
+  assert.equal(all.length, 143); // 142 upgraded MTPP + 1 preserved LAB
+  assert.ok(all.some((p) => p.kodeProject === 'LAB26-01'));
+  const upgraded01 = all.find((p) => p.kodeProject === 'MTPP26-MTADD-01')!;
+  assert.equal(upgraded01.requestBy, 'ERIK - PROC'); // upgraded from MD
+  assert.equal(upgraded01.benefitResult, 'Accepted'); // preserved from existing browser data
+});
+
+test('parseFlexibleDate parses Indonesian/English comment dates accurately and rejects multi-entry shelf-life text', () => {
+  assert.equal(parseFlexibleDate('actual : 8 Jun 26'), '2026-06-08');
+  assert.equal(parseFlexibleDate('Actual 10 Agustus 26'), '2026-08-10');
+  assert.equal(parseFlexibleDate('21 Okt 26'), '2026-10-21');
+  assert.equal(parseFlexibleDate('21 Apr  26'), '2026-04-21');
+  assert.equal(parseFlexibleDate('2026-11-30'), '2026-11-30');
+  assert.equal(
+    parseFlexibleDate(
+      '1. Shelflife B+1 : 24 Feb 26 — 2. Shelfife B+2 : 26 Mar 26 — 3. Shelflife B+6 : 24 July 26'
+    ),
+    ''
+  );
+  assert.equal(stripCommentAuthor('melia.ningtyas:\nactual : 8 Jun 26'), 'actual : 8 Jun 26');
+  assert.equal(stripCommentAuthor('actual : 8 Jun 26'), 'actual : 8 Jun 26');
+  assert.equal(stripCommentAuthor('melia.ningtyas:\n20 Feb 26'), '20 Feb 26');
+});
+
+test('all 142 projects round-trip losslessly across every field and match Section 10 layout spec', async () => {
+  const wb = buildTimelineWorkbook(mockProjects, '2026', 'MTPP');
+  const mainSheet = wb.getWorksheet('MAIN PROJECT 2026')!;
+  const addSheet = wb.getWorksheet('ADDITIONAL PROJECT')!;
+
+  // Section 10.1 & 10.5 header row heights and full verbatim header texts
+  assert.equal(mainSheet.getRow(9).height, 40);
+  assert.equal(mainSheet.getRow(10).height, 143);
+  assert.equal(addSheet.getRow(9).height, 77);
+  assert.equal(addSheet.getRow(10).height, 80);
+  assert.ok(String(mainSheet.getCell('N10').value).includes('Production Trial dilakukan jika diperlukan'));
+
+  // Section 10.13 exact row heights (MTP-06 = row 17 -> 409 pt, PACKADD-33 = row 117 -> 193 pt)
+  assert.equal(mainSheet.getRow(17).height, 409);
+  assert.equal(addSheet.getRow(117).height, 193);
+  assert.equal(addSheet.getRow(118).height, 193);
+
+  // Section 10.11 newline restoration from ' — ' on project name
+  assert.ok(String(addSheet.getCell('E15').value).includes('\nPrevious project tim PPR'));
+
+  // Section 10.7 & 10.8 Rencana vs Extend row formulas & colors
+  // MTADD-04: row 15 (Rencana) has AB=AA15-Z15 (0); row 16 (Extend-1) has AB formula AA16-Z15 = 30
+  assert.equal((addSheet.getCell('AB15').value as any).formula, 'AA15-Z15');
+  assert.equal((addSheet.getCell('AB15').value as any).result ?? 0, 0);
+  assert.equal((addSheet.getCell('AB16').value as any).formula, 'AA16-Z15');
+  assert.equal((addSheet.getCell('AB16').value as any).result, 30);
+
+  // MTADD-39 (Overdue, rows 53–57): completed stages I..N have #FBE5D6; incomplete stages P/S/V & Extend rows have NO orange fill; Z53:Z57 merged
+  assert.equal((addSheet.getCell('I53').fill as any)?.fgColor?.argb, 'FFFBE5D6');
+  assert.equal((addSheet.getCell('N53').fill as any)?.fgColor?.argb, 'FFFBE5D6');
+  assert.equal((addSheet.getCell('P53').fill as any)?.fgColor?.argb, undefined);
+  assert.equal((addSheet.getCell('S53').fill as any)?.fgColor?.argb, undefined);
+  assert.equal((addSheet.getCell('X53').fill as any)?.fgColor?.argb, undefined);
+  assert.equal((addSheet.getCell('S57').fill as any)?.fgColor?.argb, undefined);
+  assert.equal(addSheet.getCell('Z57').isMerged, true);
+  assert.equal(addSheet.getCell('Z57').master.address, 'Z53');
+  assert.equal((addSheet.getCell('AB53').value as any).formula, 'AA53-Z53');
+  assert.equal((addSheet.getCell('AB53').value as any).result ?? 0, 0);
+  assert.equal((addSheet.getCell('AB57').value as any).formula, 'AA57-Z53');
+  assert.equal((addSheet.getCell('AB57').value as any).result, 122);
+
+  // Section 10.10 comments have melia.ningtyas: author prefix & MTADD-15 comments live on Extend-1 row (row 28)
+  assert.equal(addSheet.getCell('S27').note, undefined);
+  assert.equal(String(addSheet.getCell('S28').note), 'melia.ningtyas:\n20 Apr 26');
+  assert.equal(String(addSheet.getCell('V28').note), 'melia.ningtyas:\n21 Apr  26');
+
+  // Section 10.7 cross-project AF merges: MTADD-45/46 (AF63:AF64), PACKADD-24/25 (AF108:AF109), PACKADD-28/29 (AF112:AF113)
+  assert.equal(addSheet.getCell('AF64').isMerged, true);
+  assert.equal(addSheet.getCell('AF64').master.address, 'AF63');
+  assert.equal(addSheet.getCell('AF109').isMerged, true);
+  assert.equal(addSheet.getCell('AF109').master.address, 'AF108');
+  assert.equal(addSheet.getCell('AF113').isMerged, true);
+  assert.equal(addSheet.getCell('AF113').master.address, 'AF112');
+
+  // Item 3: Row 7 yellow highlight across B7:E7 on both sheets
+  for (const col of ['B', 'C', 'D', 'E']) {
+    assert.equal((mainSheet.getCell(`${col}7`).fill as any)?.fgColor?.argb, 'FFFFFF00');
+    assert.equal((addSheet.getCell(`${col}7`).fill as any)?.fgColor?.argb, 'FFFFFF00');
+  }
+
+  // Item 2: Pre-extend dates on Rencana row vs revised dates on Extend row (MTADD-04 rows 15–16, PACKADD-33 rows 117–118)
+  const isoOf = (val: unknown) => (val instanceof Date ? val.toISOString().slice(0, 10) : String(val || ''));
+  assert.equal(isoOf(addSheet.getCell('M15').value), '2026-02-13'); // MTADD-04 Rencana S5
+  assert.equal(isoOf(addSheet.getCell('M16').value), '2026-04-07'); // MTADD-04 Extend-1 S5
+  assert.equal(isoOf(addSheet.getCell('V15').value), '2026-03-31'); // MTADD-04 Rencana S13
+  assert.equal(isoOf(addSheet.getCell('V16').value), '2026-04-30'); // MTADD-04 Extend-1 S13
+  assert.equal(isoOf(addSheet.getCell('L117').value), '2026-09-25'); // PACKADD-33 Rencana S4
+  assert.equal(isoOf(addSheet.getCell('L118').value), '2026-11-13'); // PACKADD-33 Extend-1 S4
+  assert.equal(isoOf(addSheet.getCell('V117').value), '2026-10-16'); // PACKADD-33 Rencana S13
+  assert.equal(isoOf(addSheet.getCell('V118').value), '2026-11-30'); // PACKADD-33 Extend-1 S13
+
+  // Item 4: Recap Block 1 helper cells (MAIN C51=37, H62=F54+F58; ADDITIONAL C132=105, H140=F141-F140)
+  const mainProjects = mockProjects.filter((p) => p.sheetGroup === 'MAIN');
+  const addProjects = mockProjects.filter((p) => p.sheetGroup === 'ADDITIONAL');
+  const mainActiveClosed = mainProjects.filter((p) => p.status !== 'Hold/Cancel').length;
+  const addActiveClosed = addProjects.filter((p) => p.status !== 'Hold/Cancel').length;
+  assert.equal(mainSheet.getCell('C51').value, 37);
+  assert.equal(mainSheet.getCell('E53').value, 'PENCAPAIAN PER');
+  assert.equal((mainSheet.getCell('F55').fill as any)?.fgColor?.argb, 'FFCCFFCC');
+  assert.equal((mainSheet.getCell('H62').value as any).formula, 'F54+F58');
+  assert.equal((mainSheet.getCell('H62').value as any).result, mainActiveClosed);
+
+  assert.equal(addSheet.getCell('C132').value, 105);
+  assert.equal(addSheet.getCell('E131').value, 'PENCAPAIAN PER');
+  assert.equal((addSheet.getCell('F133').fill as any)?.fgColor?.argb, undefined);
+  assert.equal((addSheet.getCell('H140').value as any).formula, 'F141-F140');
+  assert.equal((addSheet.getCell('H140').value as any).result, addActiveClosed);
+
+  // Item 1: Recap Block 2 category/status fills & medium outer border on both sheets
+  assert.equal((addSheet.getCell('E144').fill as any)?.fgColor?.argb, undefined);
+  assert.equal(addSheet.getCell('E144').border?.top?.style, 'medium');
+  assert.equal(addSheet.getCell('E144').border?.left?.style, 'medium');
+  assert.equal(addSheet.getCell('I144').border?.right?.style, 'medium');
+  assert.equal((addSheet.getCell('E145').fill as any)?.fgColor?.argb, 'FF1BFF20');
+  assert.equal((addSheet.getCell('E146').fill as any)?.fgColor?.argb, 'FFFF0000');
+  assert.equal((addSheet.getCell('E147').fill as any)?.fgColor?.argb, 'FF002060');
+  assert.equal(addSheet.getCell('E147').font?.color?.argb, 'FFFFFFFF');
+  assert.equal((addSheet.getCell('E148').fill as any)?.fgColor?.argb, 'FFF24FBD');
+  assert.equal((addSheet.getCell('E153').fill as any)?.fgColor?.argb, 'FF7F7F7F');
+  assert.equal(addSheet.getCell('E153').font?.color?.argb, 'FFFFFFFF');
+  assert.equal(addSheet.getCell('I154').border?.bottom?.style, 'medium');
+  assert.equal(addSheet.getCell('I154').border?.right?.style, 'medium');
+
+  assert.equal((mainSheet.getCell('E66').fill as any)?.fgColor?.argb, 'FF1BFF20');
+  assert.equal((mainSheet.getCell('E68').fill as any)?.fgColor?.argb, 'FF031DBD');
+  assert.equal((mainSheet.getCell('E69').fill as any)?.fgColor?.argb, 'FFF24ABD');
+  assert.equal(mainSheet.getCell('E65').border?.top?.style, 'medium');
+  assert.equal(mainSheet.getCell('I75').border?.bottom?.style, 'medium');
+
+  // Round-trip all 142 projects and assert ZERO diffs across all 21 data fields (including initialTargetDates)
+  const buf = await wb.xlsx.writeBuffer();
+  const parsed = await parseExcelWorkbook(buf as ArrayBuffer, {
+    targetSection: 'MTPP',
+    defaultYear: '2026',
+    normalizeCodePrefix: true,
+    treatHoldNotesAsHold: true,
+    fillCompletedActualDates: true,
+    fixObviousYearTypos: true,
+  });
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const byCode = new Map(parsed.projects.map((p) => [p.kodeProject, p]));
+  assert.equal(parsed.projects.length, mockProjects.length);
+
+  for (const orig of mockProjects) {
+    const p = byCode.get(orig.kodeProject);
+    assert.ok(p, `Missing ${orig.kodeProject} after round-trip`);
+    assert.equal(p!.namaProject, orig.namaProject, `${orig.kodeProject} namaProject`);
+    assert.equal(p!.sheetGroup, orig.sheetGroup, `${orig.kodeProject} sheetGroup`);
+    assert.equal(p!.projectGroup, orig.projectGroup, `${orig.kodeProject} projectGroup`);
+    assert.equal(p!.kategori, orig.kategori, `${orig.kodeProject} kategori`);
+    assert.equal(p!.requestBy, orig.requestBy, `${orig.kodeProject} requestBy`);
+    assert.equal(p!.pic, orig.pic, `${orig.kodeProject} pic`);
+    assert.equal(p!.status, orig.status, `${orig.kodeProject} status`);
+    assert.equal(p!.targetPenyelesaian, orig.targetPenyelesaian, `${orig.kodeProject} targetPenyelesaian`);
+    assert.equal(p!.initialTargetDate || '', orig.initialTargetDate || '', `${orig.kodeProject} initialTargetDate`);
+    assert.equal(p!.targetNote || '', orig.targetNote || '', `${orig.kodeProject} targetNote`);
+    assert.equal(p!.delayDays, orig.delayDays, `${orig.kodeProject} delayDays`);
+    assert.equal(p!.progress, orig.progress, `${orig.kodeProject} progress`);
+    assert.equal(p!.notes, orig.notes, `${orig.kodeProject} notes`);
+    assert.deepEqual(p!.steps, orig.steps, `${orig.kodeProject} steps`);
+    assert.deepEqual(p!.targetDates || {}, orig.targetDates || {}, `${orig.kodeProject} targetDates`);
+    assert.deepEqual(
+      p!.initialTargetDates || {},
+      orig.initialTargetDates || {},
+      `${orig.kodeProject} initialTargetDates`
+    );
+    assert.equal(p!.pt2TargetDate || '', orig.pt2TargetDate || '', `${orig.kodeProject} pt2TargetDate`);
+    assert.deepEqual(p!.skippedSteps || {}, orig.skippedSteps || {}, `${orig.kodeProject} skippedSteps`);
+    assert.deepEqual(p!.stageComments || {}, orig.stageComments || {}, `${orig.kodeProject} stageComments`);
+    assert.deepEqual(p!.actualDates || {}, orig.actualDates || {}, `${orig.kodeProject} actualDates`);
+    assert.deepEqual(p!.extendHistory || [], orig.extendHistory || [], `${orig.kodeProject} extendHistory`);
+  }
+});
+
+test('dataStore non-destructively hydrates initialTargetDates onto already-migrated browser storage', async () => {
+  const storage = createMemoryStorage();
+  const mtadd04 = mockProjects.find((p) => p.kodeProject === 'MTPP26-MTADD-04')!;
+  const { initialTargetDates: _stripped, ...withoutInit } = mtadd04;
+  const existingMap: Record<string, Project> = {
+    [mtadd04.id]: { ...withoutInit, notes: 'Custom user edit preserved' },
+  };
+  storage.setItem('rd_synergy_projects_v3', JSON.stringify(existingMap));
+  storage.setItem('rd_synergy_mtpp_2026_v2_migrated', '1');
+
+  const store = createLocalDataStore(storage, mockProjects);
+  const loaded = await store.listProjects({ year: '2026' });
+  const found = loaded.find((p) => p.kodeProject === 'MTPP26-MTADD-04')!;
+  assert.equal(found.notes, 'Custom user edit preserved');
+  assert.deepEqual(found.initialTargetDates, mtadd04.initialTargetDates);
+});

@@ -1,113 +1,267 @@
 import React from 'react';
 import { cn } from '../utils';
-import { Section } from '../types';
-import { LayoutDashboard, ListTodo, TestTube, Package, Settings, Beaker, PieChart, UserCheck, Database } from 'lucide-react';
+import { AppView, Section } from '../types';
+import {
+  LayoutDashboard,
+  ListTodo,
+  TestTube,
+  Package,
+  Settings,
+  Beaker,
+  FlaskConical,
+  ClipboardList,
+  Layers,
+  UserCheck,
+  Database,
+  Users,
+  X,
+} from 'lucide-react';
 
 interface SidebarProps {
   currentSection: Section;
+  accessibleSections: Section[];
+  scopeLabel?: string;
   onSectionChange: (section: Section) => void;
-  activeView: 'dashboard' | 'tracker' | 'kpi' | 'support';
-  onViewChange: (view: 'dashboard' | 'tracker' | 'kpi' | 'support') => void;
+  activeView: AppView;
+  onViewChange: (view: AppView) => void;
+  canManageTeam?: boolean;
   isOpen: boolean;
   onClose: () => void;
+  slaCompliance: number;
 }
 
-const SECTIONS: { id: Section; label: string; icon: React.ElementType, color: string }[] = [
-  { id: 'All', label: 'All Projects', icon: ListTodo, color: 'bg-slate-400' },
-  { id: 'NPL', label: 'Section NPL', icon: Package, color: 'bg-blue-400' },
-  { id: 'RTL', label: 'Section RTL', icon: Settings, color: 'bg-emerald-400' },
-  { id: 'IMP', label: 'Section IMP', icon: TestTube, color: 'bg-orange-400' },
-  { id: 'MTPP', label: 'Section MTPP', icon: Beaker, color: 'bg-purple-400' },
+const SECTIONS: {
+  id: Section;
+  label: string;
+  shortCode: string;
+  icon: React.ElementType;
+  badgeBg: string;
+  badgeText: string;
+}[] = [
+  {
+    id: 'All',
+    label: 'All Projects',
+    shortCode: 'ALL',
+    icon: ListTodo,
+    badgeBg: 'bg-slate-200/90',
+    badgeText: 'text-slate-700',
+  },
+  {
+    id: 'NPL',
+    label: 'Section NPL',
+    shortCode: 'NPL',
+    icon: Package,
+    badgeBg: 'bg-blue-100',
+    badgeText: 'text-blue-700',
+  },
+  {
+    id: 'RTL',
+    label: 'Section RTL',
+    shortCode: 'RTL',
+    icon: Settings,
+    badgeBg: 'bg-emerald-100',
+    badgeText: 'text-emerald-700',
+  },
+  {
+    id: 'IMP',
+    label: 'Section IMP',
+    shortCode: 'IMP',
+    icon: TestTube,
+    badgeBg: 'bg-amber-100',
+    badgeText: 'text-amber-700',
+  },
+  {
+    id: 'MTPP',
+    label: 'Section MTPP',
+    shortCode: 'MTP',
+    icon: Beaker,
+    badgeBg: 'bg-violet-100',
+    badgeText: 'text-violet-700',
+  },
+  {
+    id: 'LAB',
+    label: 'Section LAB',
+    shortCode: 'LAB',
+    icon: FlaskConical,
+    badgeBg: 'bg-cyan-100',
+    badgeText: 'text-cyan-700',
+  },
+  {
+    id: 'ADM',
+    label: 'Section ADM',
+    shortCode: 'ADM',
+    icon: ClipboardList,
+    badgeBg: 'bg-rose-100',
+    badgeText: 'text-rose-700',
+  },
 ];
 
-export function Sidebar({ currentSection, onSectionChange, activeView, onViewChange, isOpen, onClose }: SidebarProps) {
+export function Sidebar({
+  currentSection,
+  accessibleSections,
+  scopeLabel,
+  onSectionChange,
+  activeView,
+  onViewChange,
+  canManageTeam = false,
+  isOpen,
+  onClose,
+  slaCompliance,
+}: SidebarProps) {
+  const visibleSections = SECTIONS.filter((s) => accessibleSections.includes(s.id));
+
+  const navItems: {
+    id: AppView;
+    label: string;
+    icon: React.ElementType;
+  }[] = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'tracker', label: 'Projects Hub', icon: ListTodo },
+    { id: 'kpi', label: 'Performance KPI', icon: UserCheck },
+    { id: 'support', label: 'Support Data KPI', icon: Database },
+    ...(canManageTeam ? [{ id: 'team' as const, label: 'Tim & Akun', icon: Users }] : []),
+  ];
+
+  const slaBarColor =
+    slaCompliance >= 85
+      ? 'bg-emerald-500'
+      : slaCompliance >= 70
+      ? 'bg-amber-500'
+      : 'bg-rose-500';
+
+  const slaTextColor =
+    slaCompliance >= 85
+      ? 'text-emerald-700'
+      : slaCompliance >= 70
+      ? 'text-amber-700'
+      : 'text-rose-700';
+
   return (
     <>
       {isOpen && (
-        <div className="fixed inset-0 bg-slate-900/50 z-40 lg:hidden" onClick={onClose} />
+        <div
+          className="fixed inset-0 bg-slate-900/30 backdrop-blur-[1px] z-40 lg:hidden"
+          onClick={onClose}
+        />
       )}
-      <aside className={cn(
-        "fixed inset-y-0 left-0 z-50 w-64 lg:w-56 bg-slate-900 text-white flex flex-col shrink-0 transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 shadow-2xl lg:shadow-none",
-        isOpen ? "translate-x-0" : "-translate-x-full"
-      )}>
-        <div className="p-6 font-bold text-xl tracking-tight border-b border-slate-700 flex items-center gap-2">
-          <div className="w-8 h-8 bg-emerald-500 rounded-lg flex items-center justify-center">
-            <PieChart className="w-5 h-5 text-white" />
+      <aside
+        className={cn(
+          'fixed inset-y-0 left-0 z-50 w-64 lg:w-60 bg-[#FBFBFD] border-r border-slate-200/90 text-slate-700 flex flex-col shrink-0 transition-transform duration-200 ease-out lg:static lg:translate-x-0 shadow-xl lg:shadow-none',
+          isOpen ? 'translate-x-0' : '-translate-x-full'
+        )}
+      >
+        {/* Brand Workspace Header */}
+        <div className="h-14 px-4 border-b border-slate-200/80 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-[#5B52F0] text-white flex items-center justify-center shadow-xs shrink-0">
+              <Layers className="w-4 h-4" />
+            </div>
+            <span className="font-bold text-sm tracking-tight text-slate-900 truncate">
+              R&amp;D Synergy
+            </span>
           </div>
-          <span>R&D Core</span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup menu navigasi"
+            className="p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-md lg:hidden"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
-          <div className="text-[10px] uppercase text-slate-500 font-bold mb-2 px-2 mt-2">Navigation</div>
-          <button
-            onClick={() => onViewChange('dashboard')}
-            className={cn(
-              "w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
-              activeView === 'dashboard' ? "bg-slate-800 text-white" : "hover:bg-slate-800 text-slate-400"
-            )}
-          >
-            <LayoutDashboard className="w-4 h-4" />
-            Dashboard
-          </button>
-          <button
-            onClick={() => onViewChange('tracker')}
-            className={cn(
-              "w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
-              activeView === 'tracker' ? "bg-slate-800 text-white" : "hover:bg-slate-800 text-slate-400"
-            )}
-          >
-            <ListTodo className="w-4 h-4" />
-            Projects Hub
-          </button>
-          
-          <button
-            onClick={() => onViewChange('kpi')}
-            className={cn(
-              "w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
-              activeView === 'kpi' ? "bg-slate-800 text-white" : "hover:bg-slate-800 text-slate-400"
-            )}
-          >
-            <UserCheck className="w-4 h-4" />
-            Performance KPI
-          </button>
+        {/* Navigation Links */}
+        <nav className="flex-1 px-3 py-4 space-y-6 overflow-y-auto">
+          <div>
+            <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-slate-400">
+              Workspace
+            </div>
+            <div className="space-y-0.5">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onViewChange(item.id)}
+                    className={cn(
+                      'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap',
+                      isActive
+                        ? 'bg-[#EEF0FF] text-[#4338CA] font-semibold'
+                        : 'text-slate-600 hover:bg-slate-100/90 hover:text-slate-900'
+                    )}
+                  >
+                    <Icon
+                      className={cn(
+                        'w-4 h-4 shrink-0',
+                        isActive ? 'text-[#5B52F0]' : 'text-slate-400'
+                      )}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-          <button
-            onClick={() => onViewChange('support')}
-            className={cn(
-              "w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
-              activeView === 'support' ? "bg-slate-800 text-white" : "hover:bg-slate-800 text-slate-400"
-            )}
-          >
-            <Database className="w-4 h-4" />
-            Support Data KPI
-          </button>
-
-          <div className="mt-6 text-[10px] uppercase text-slate-500 font-bold mb-2 px-2 pt-4">R&D Sections</div>
-          {SECTIONS.map((section) => (
-            <button
-              key={section.id}
-              onClick={() => {
-                onSectionChange(section.id);
-                if (activeView === 'dashboard' || activeView === 'kpi') onViewChange('tracker');
-                if (window.innerWidth < 1024) onClose();
-              }}
-              className={cn(
-                "w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
-                currentSection === section.id && activeView === 'tracker'
-                  ? "bg-slate-800 text-white" 
-                  : "hover:bg-slate-800 text-slate-400"
-              )}
-            >
-              <span className={cn("w-2 h-2 rounded-full", section.color)}></span>
-              {section.label}
-            </button>
-          ))}
+          {/* ClickUp-style Spaces / Sections */}
+          <div>
+            <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-slate-400">
+              {scopeLabel || 'R&D Sections'}
+            </div>
+            <div className="space-y-0.5">
+              {visibleSections.map((section) => {
+                const isActive = currentSection === section.id && activeView === 'tracker';
+                return (
+                  <button
+                    key={section.id}
+                    type="button"
+                    onClick={() => {
+                      onSectionChange(section.id);
+                      if (activeView !== 'tracker') onViewChange('tracker');
+                      if (window.innerWidth < 1024) onClose();
+                    }}
+                    className={cn(
+                      'w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap',
+                      isActive
+                        ? 'bg-[#EEF0FF] text-[#4338CA] font-semibold'
+                        : 'text-slate-600 hover:bg-slate-100/90 hover:text-slate-900'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'w-5 h-5 rounded-md text-[9px] font-bold flex items-center justify-center shrink-0 tracking-tight',
+                        isActive
+                          ? 'bg-[#5B52F0] text-white'
+                          : cn(section.badgeBg, section.badgeText)
+                      )}
+                    >
+                      {section.shortCode.slice(0, 2)}
+                    </span>
+                    <span className="truncate">{section.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </nav>
-        
-        <div className="p-4 border-t border-slate-700">
-          <div className="bg-slate-800 rounded-lg p-3 text-center">
-            <p className="text-xs text-slate-400">SLA Compliance</p>
-            <p className="text-lg font-bold text-emerald-400">94.2%</p>
+
+        {/* Quiet SLA Rate Summary */}
+        <div className="p-3 border-t border-slate-200/80 shrink-0">
+          <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="text-[11px] font-medium text-slate-500">On-Time SLA Rate</span>
+              <span className={cn('text-sm font-bold tabular-nums', slaTextColor)}>
+                {slaCompliance.toFixed(1)}%
+              </span>
+            </div>
+            <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className={cn('h-full rounded-full transition-all duration-300', slaBarColor)}
+                style={{ width: `${Math.min(100, Math.max(0, slaCompliance))}%` }}
+              />
+            </div>
           </div>
         </div>
       </aside>

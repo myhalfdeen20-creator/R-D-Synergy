@@ -1,194 +1,382 @@
-import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, LayoutList, BarChartHorizontal } from 'lucide-react';
-import { Project, Role, SLA_STEPS } from '../types';
-import { cn } from '../utils';
+import React, { useState, useMemo, useEffect } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  LayoutList,
+  BarChartHorizontal,
+  PauseCircle,
+  RotateCcw,
+  Plus,
+  X,
+  Calendar,
+  FileSpreadsheet,
+  CheckCircle2,
+} from 'lucide-react';
+import { Project, Section, Status, UserAccount, UserPermissions, WorkSection } from '../types';
+import { cn, extractPICs, recalculateProjectMetrics } from '../utils';
+import { getInitialsForPicKey, getUserByPicKey, hasAllSectionAccess } from '../auth/users';
 import { ProjectModal } from './ProjectModal';
 import { NewProjectModal } from './NewProjectModal';
+import { ExcelImportModal } from './ExcelImportModal';
 import { GanttChart } from './GanttChart';
+import { ExcelImportMode } from '../excelImport';
 
 interface ProjectTrackerProps {
   projects: Project[];
+  allProjects: Project[];
+  availablePICs: string[];
   onAddProject: (project: Project) => void;
   onUpdateProject: (project: Project) => void;
   onDeleteProject?: (projectId: string) => void;
-  currentRole: Role;
+  onImportExcelProjects?: (
+    projects: Project[],
+    options: { mode: ExcelImportMode; section: WorkSection; year: string }
+  ) => Promise<{ added: number; updated: number; total: number }>;
+  currentUser: UserAccount;
+  permissions: UserPermissions;
+  currentSection: Section;
+  accessibleSections: Section[];
+  selectedYear: string;
   dashboardFilter?: string | null;
   onClearFilter?: () => void;
+  initialPicFilter?: string;
+  teamUsers?: UserAccount[];
 }
 
-export function ProjectTracker({ projects, onAddProject, onUpdateProject, onDeleteProject, currentRole, dashboardFilter, onClearFilter }: ProjectTrackerProps) {
-  const [selectedProject, setSelectedProject] = useState<Project | null>(null);
-  const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<'list' | 'gantt'>('list');
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    'MACHINE TOOLS - MAIN': true,
-    'MACHINE TOOLS - ADDITIONAL': true,
-    'PACKAGING - ADDITIONAL': true,
-    'NUTRITION FACTS - ADDITIONAL': true,
+interface ProjectGroup {
+  name: string;
+  projects: Project[];
+}
+
+function groupProjectsDynamically(projects: Project[]): ProjectGroup[] {
+  const mtppMain: Project[] = [];
+  const mtppPackMain: Project[] = [];
+  const mtppMtAdd: Project[] = [];
+  const mtppPackAdd: Project[] = [];
+  const mtppNutFacts: Project[] = [];
+  const otherSections = new Map<string, Project[]>();
+
+  projects.forEach((p) => {
+    if (p.section === 'MTPP') {
+      const code = p.kodeProject.toUpperCase();
+      if (code.includes('MTADD') || p.projectGroup === 'MTADD') mtppMtAdd.push(p);
+      else if (code.includes('PACKADD') || p.projectGroup === 'PACKADD') mtppPackAdd.push(p);
+      else if (code.includes('NUTFACTS') || p.projectGroup === 'NUTFACTS') mtppNutFacts.push(p);
+      else if ((code.includes('-PACK-') && !code.includes('PACKADD')) || p.projectGroup === 'PACK')
+        mtppPackMain.push(p);
+      else mtppMain.push(p);
+    } else {
+      const groupName = `Section ${p.section}`;
+      const existing = otherSections.get(groupName) || [];
+      existing.push(p);
+      otherSections.set(groupName, existing);
+    }
   });
 
+  const groups: ProjectGroup[] = [];
+  Array.from(otherSections.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .forEach(([name, list]) => {
+      if (list.length > 0) groups.push({ name, projects: list });
+    });
+
+  if (mtppMain.length > 0) groups.push({ name: 'MTPP — Machine Tools Main', projects: mtppMain });
+  if (mtppPackMain.length > 0)
+    groups.push({ name: 'MTPP — Packaging Main', projects: mtppPackMain });
+  if (mtppMtAdd.length > 0)
+    groups.push({ name: 'MTPP — Machine Tools Additional', projects: mtppMtAdd });
+  if (mtppPackAdd.length > 0)
+    groups.push({ name: 'MTPP — Packaging Additional', projects: mtppPackAdd });
+  if (mtppNutFacts.length > 0)
+    groups.push({ name: 'MTPP — Nutrition Facts Additional', projects: mtppNutFacts });
+
+  return groups;
+}
+
+export function ProjectTracker({
+  projects,
+  allProjects,
+  availablePICs,
+  onAddProject,
+  onUpdateProject,
+  onDeleteProject,
+  onImportExcelProjects,
+  currentUser,
+  permissions,
+  currentSection,
+  accessibleSections,
+  selectedYear,
+  dashboardFilter,
+  onClearFilter,
+  initialPicFilter = '',
+  teamUsers,
+}: ProjectTrackerProps) {
+  const [selectedProject, setSelectedProject] = useState<Project | null>(null);
+  const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
+  const [isExcelImportModalOpen, setIsExcelImportModalOpen] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'list' | 'gantt'>('list');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+
   const [statusFilter, setStatusFilter] = useState('');
-  const [picFilter, setPicFilter] = useState('');
+  const [picFilter, setPicFilter] = useState(initialPicFilter);
   const [kategoriFilter, setKategoriFilter] = useState('');
 
-  const uniquePics = React.useMemo(() => {
+  useEffect(() => {
+    setPicFilter(initialPicFilter);
+  }, [initialPicFilter]);
+
+  const uniquePics = useMemo(() => {
     const pics = new Set<string>();
-    projects.forEach(p => {
-      if (p.pic) {
-        p.pic.split(',').forEach(picName => pics.add(picName.trim()));
-      }
+    projects.forEach((p) => {
+      extractPICs(p.pic).forEach((picName) => pics.add(picName));
     });
     return Array.from(pics).sort();
   }, [projects]);
 
   const toggleGroup = (groupName: string) => {
-    setExpandedGroups(prev => ({ ...prev, [groupName]: !prev[groupName] }));
+    setExpandedGroups((prev) => ({ ...prev, [groupName]: !(prev[groupName] ?? true) }));
   };
 
-  const filteredProjects = React.useMemo(() => {
-    return projects.filter(p => {
+  const filteredProjects = useMemo(() => {
+    return projects.filter((p) => {
       if (statusFilter && p.status !== statusFilter) return false;
-      if (picFilter && (!p.pic || !p.pic.includes(picFilter))) return false;
+      if (picFilter && !extractPICs(p.pic).includes(picFilter)) return false;
       if (kategoriFilter && p.kategori !== kategoriFilter) return false;
       return true;
     });
   }, [projects, statusFilter, picFilter, kategoriFilter]);
 
-  const projectGroups = [
-    { name: 'MACHINE TOOLS - MAIN', filterFn: (p: Project) => !p.kodeProject.includes('MTADD') && !p.kodeProject.includes('PACKADD') && !p.kodeProject.includes('NUTFACTS') },
-    { name: 'MACHINE TOOLS - ADDITIONAL', filterFn: (p: Project) => p.kodeProject.includes('MTADD') },
-    { name: 'PACKAGING - ADDITIONAL', filterFn: (p: Project) => p.kodeProject.includes('PACKADD') },
-    { name: 'NUTRITION FACTS - ADDITIONAL', filterFn: (p: Project) => p.kodeProject.includes('NUTFACTS') }
-  ];
+  const projectGroups = useMemo(
+    () => groupProjectsDynamically(filteredProjects),
+    [filteredProjects]
+  );
 
-  // Update selectedProject reference if it changes in the main list
-  React.useEffect(() => {
+  // Sync selectedProject reference if it changes in main list
+  useEffect(() => {
     if (selectedProject) {
-      const updated = projects.find(p => p.id === selectedProject.id);
+      const updated = projects.find((p) => p.id === selectedProject.id);
       if (updated) {
         setSelectedProject(updated);
+      } else {
+        setSelectedProject(null);
       }
     }
   }, [projects]);
 
-  const getStatusColor = (status: Project['status']) => {
-    switch(status) {
-      case 'Completed': return 'bg-emerald-500';
-      case 'On-Going': return 'bg-amber-500';
-      case 'Overdue': return 'bg-rose-500';
-      case 'Hold/Cancel': return 'bg-slate-400';
-      default: return 'bg-slate-200';
-    }
-  };
-
-  const getCategoryBorderColor = (kategori: Project['kategori']) => {
-    switch(kategori) {
-      case 'Heavy': return 'border-l-red-500';
-      case 'Medium': return 'border-l-blue-500';
-      case 'Easy': return 'border-l-pink-500';
-      default: return 'border-l-slate-300';
+  // Preserved left-edge complexity indicator colors per user preference
+  const getCategoryBarColor = (kategori: Project['kategori']) => {
+    switch (kategori) {
+      case 'Heavy':
+        return 'bg-red-500';
+      case 'Medium':
+        return 'bg-blue-500';
+      case 'Easy':
+        return 'bg-pink-500';
+      default:
+        return 'bg-slate-300';
     }
   };
 
   const getStatusDropdownStyle = (status: Project['status']) => {
-    switch(status) {
-      case 'Completed': return 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100';
-      case 'On-Going': return 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100';
-      case 'Overdue': return 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100';
-      case 'Hold/Cancel': return 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100';
-      default: return 'border-slate-200 bg-slate-50 text-slate-700';
+    switch (status) {
+      case 'Completed':
+        return 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100';
+      case 'On-Going':
+        return 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100';
+      case 'Overdue':
+        return 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100';
+      case 'Hold/Cancel':
+        return 'border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200/80';
+      default:
+        return 'border-slate-200 bg-slate-50 text-slate-700';
     }
   };
 
-  const formatDateSplit = (dateString: string) => {
-    if (!dateString) return null;
+  const formatTargetDate = (dateString: string) => {
+    if (!dateString) return '—';
     try {
       const date = new Date(dateString);
-      if (Number.isNaN(date.getTime())) return <div><div className="font-semibold text-slate-800">{dateString}</div></div>;
-      const formatter = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-      const parts = formatter.format(date).split(', ');
-      if (parts.length === 2) {
-        return (
-          <>
-            <span className="block text-slate-500">{parts[0]},</span>
-            <span className="block text-slate-500">{parts[1]}</span>
-          </>
-        );
-      }
-    } catch(e) { }
-    return dateString;
+      if (Number.isNaN(date.getTime())) return dateString;
+      return new Intl.DateTimeFormat('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      }).format(date);
+    } catch {
+      return dateString;
+    }
   };
 
   return (
-    <div className="flex-1 p-4 md:p-6 flex flex-col min-h-0 w-full">
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col flex-1 h-full shadow-sm w-full relative">
-        <div className="p-3 md:p-4 border-b border-slate-100 bg-slate-50/50 flex flex-wrap gap-2 justify-between items-center shrink-0">
-          <div className="flex items-center gap-3">
-            <h3 className="text-xs md:text-sm font-bold">Active Workflow Tracking</h3>
+    <div className="flex-1 p-4 md:p-5 flex flex-col min-h-0 w-full bg-[#F7F8FA]">
+      <div className="bg-white border border-slate-200/90 rounded-xl overflow-hidden flex flex-col flex-1 h-full w-full relative">
+        {/* ClickUp View Switcher + Primary Action Bar */}
+        <div className="px-4 py-2.5 border-b border-slate-200/80 bg-white flex flex-wrap gap-2 justify-between items-center shrink-0">
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-1 bg-[#F3F4F8] p-0.5 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className={cn(
+                  'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all whitespace-nowrap',
+                  viewMode === 'list'
+                    ? 'bg-white text-[#4338CA] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                )}
+              >
+                <LayoutList className="w-3.5 h-3.5" />
+                List View
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('gantt')}
+                className={cn(
+                  'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all whitespace-nowrap',
+                  viewMode === 'gantt'
+                    ? 'bg-white text-[#4338CA] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                )}
+              >
+                <BarChartHorizontal className="w-3.5 h-3.5" />
+                Gantt
+              </button>
+            </div>
+
             {dashboardFilter && (
-              <div className="flex items-center gap-1.5 bg-indigo-100 text-indigo-700 px-2.5 py-1 rounded-full text-xs font-bold border border-indigo-200">
-                Filtered by: {dashboardFilter}
+              <div
+                className={cn(
+                  'flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border',
+                  dashboardFilter === 'On-Going'
+                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                    : dashboardFilter === 'Completed'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : dashboardFilter === 'Overdue' || dashboardFilter === 'Critical Delays'
+                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                    : dashboardFilter === 'Hold/Cancel'
+                    ? 'bg-slate-100 text-slate-700 border-slate-200'
+                    : 'bg-[#EEF0FF] text-[#4338CA] border-indigo-200/60'
+                )}
+              >
+                <span>Filter: {dashboardFilter}</span>
                 {onClearFilter && (
-                  <button onClick={(e) => { e.stopPropagation(); onClearFilter(); }} className="ml-1 hover:text-indigo-900 focus:outline-none">
-                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" /></svg>
+                  <button
+                    type="button"
+                    aria-label="Clear dashboard filter"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClearFilter();
+                    }}
+                    className={cn(
+                      'ml-0.5 p-0.5 rounded focus:outline-none',
+                      dashboardFilter === 'On-Going'
+                        ? 'hover:bg-amber-200/60'
+                        : dashboardFilter === 'Completed'
+                        ? 'hover:bg-emerald-200/60'
+                        : dashboardFilter === 'Overdue' || dashboardFilter === 'Critical Delays'
+                        ? 'hover:bg-rose-200/60'
+                        : dashboardFilter === 'Hold/Cancel'
+                        ? 'hover:bg-slate-200/80'
+                        : 'hover:bg-indigo-200/60'
+                    )}
+                  >
+                    <X className="w-3 h-3" />
                   </button>
                 )}
               </div>
             )}
           </div>
-          
+
           <div className="flex items-center gap-3">
-            <div className="flex bg-slate-200 p-0.5 rounded-md">
-              <button
-                onClick={() => setViewMode('list')}
-                className={cn(
-                  "flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold transition-all",
-                  viewMode === 'list' ? "bg-white text-slate-800 shadow-sm" : "text-slate-500 hover:text-slate-700"
-                )}
-              >
-                <LayoutList className="w-3 h-3" /> List
-              </button>
-              <button
-                onClick={() => setViewMode('gantt')}
-                className={cn(
-                  "flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold transition-all",
-                  viewMode === 'gantt' ? "bg-white text-slate-800 shadow-sm" : "text-slate-500 hover:text-slate-700"
-                )}
-              >
-                <BarChartHorizontal className="w-3 h-3" /> Gantt
-              </button>
+            {/* Compact Legend for Left Complexity Bar */}
+            <div className="hidden xl:flex items-center gap-3 text-[11px] text-slate-500 mr-1">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-1.5 h-3 rounded-xs bg-red-500 inline-block" />
+                Heavy
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-1.5 h-3 rounded-xs bg-blue-500 inline-block" />
+                Medium
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-1.5 h-3 rounded-xs bg-pink-500 inline-block" />
+                Easy
+              </span>
             </div>
-            <button 
-              onClick={() => setIsNewProjectModalOpen(true)}
-              className="px-3 py-1.5 bg-slate-900 text-white text-xs rounded shadow-sm hover:bg-slate-800 transition-colors"
-            >
-              + Add Project
-            </button>
+
+            {permissions.canCreateProject && onImportExcelProjects && (
+              <button
+                type="button"
+                onClick={() => setIsExcelImportModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/70 text-slate-700 hover:text-emerald-700 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                Import Excel
+              </button>
+            )}
+
+            {permissions.canCreateProject && (
+              <button
+                type="button"
+                onClick={() => setIsNewProjectModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#5B52F0] text-white text-xs font-semibold rounded-lg hover:bg-[#4C43DB] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Project
+              </button>
+            )}
           </div>
         </div>
-        
-        <div className="p-3 md:p-4 border-b border-slate-100 bg-white flex flex-wrap gap-3 items-center shrink-0">
+
+        {importNotice && (
+          <div className="px-4 py-2 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-2 text-xs text-emerald-800 shrink-0">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              {importNotice}
+            </span>
+            <button
+              type="button"
+              aria-label="Tutup notifikasi import"
+              onClick={() => setImportNotice(null)}
+              className="p-0.5 rounded hover:bg-emerald-200/60"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Inline Filter Toolbar */}
+        <div className="px-4 py-2.5 border-b border-slate-100 bg-[#FBFBFD] flex flex-wrap gap-2.5 items-center shrink-0">
           <select
-            className="px-3 py-1.5 border border-slate-200 rounded text-xs text-slate-600 bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            aria-label="Filter by Status"
+            className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
           >
             <option value="">All Status</option>
             <option value="On-Going">On-Going</option>
             <option value="Completed">Completed</option>
-            <option value="Hold/Cancel">Hold/Cancel</option>
             <option value="Overdue">Overdue</option>
+            <option value="Hold/Cancel">Hold/Cancel</option>
           </select>
+          {currentUser.role !== 'PIC / Staff' && (
+            <select
+              aria-label="Filter by PIC"
+              className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+              value={picFilter}
+              onChange={(e) => setPicFilter(e.target.value)}
+            >
+              <option value="">All PIC</option>
+              {uniquePics.map((pic) => (
+                <option key={pic} value={pic}>
+                  {pic}
+                </option>
+              ))}
+            </select>
+          )}
           <select
-            className="px-3 py-1.5 border border-slate-200 rounded text-xs text-slate-600 bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            value={picFilter}
-            onChange={(e) => setPicFilter(e.target.value)}
-          >
-            <option value="">All PIC</option>
-            {uniquePics.map(pic => <option key={pic} value={pic}>{pic}</option>)}
-          </select>
-          <select
-            className="px-3 py-1.5 border border-slate-200 rounded text-xs text-slate-600 bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            aria-label="Filter by Kategori"
+            className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
             value={kategoriFilter}
             onChange={(e) => setKategoriFilter(e.target.value)}
           >
@@ -197,151 +385,432 @@ export function ProjectTracker({ projects, onAddProject, onUpdateProject, onDele
             <option value="Medium">Medium</option>
             <option value="Easy">Easy</option>
           </select>
+          {(statusFilter || picFilter || kategoriFilter) && (
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('');
+                setPicFilter('');
+                setKategoriFilter('');
+              }}
+              className="text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] px-2 py-1"
+            >
+              Reset Filter
+            </button>
+          )}
+          <div className="ml-auto flex items-center gap-3">
+            <span className="text-xs text-slate-500 tabular-nums">
+              {filteredProjects.length} project
+            </span>
+            {viewMode === 'list' && projectGroups.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const allExpanded = projectGroups.every((g) => expandedGroups[g.name] ?? true);
+                  const next: Record<string, boolean> = {};
+                  projectGroups.forEach((g) => {
+                    next[g.name] = !allExpanded;
+                  });
+                  setExpandedGroups(next);
+                }}
+                className="text-xs font-semibold text-slate-600 hover:text-slate-900 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 transition-colors"
+              >
+                {projectGroups.every((g) => expandedGroups[g.name] ?? true)
+                  ? 'Collapse All'
+                  : 'Expand All'}
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className={cn("flex-1 w-full relative bg-slate-50 p-4 space-y-4", viewMode === 'gantt' ? "flex flex-col min-h-0 overflow-hidden" : "overflow-auto")}>
+        {/* Main Content Viewport */}
+        <div
+          className={cn(
+            'flex-1 w-full relative bg-[#F7F8FA] p-3 md:p-4 space-y-4',
+            viewMode === 'gantt' ? 'flex flex-col min-h-0 overflow-hidden' : 'overflow-auto'
+          )}
+        >
           {viewMode === 'gantt' ? (
-            <GanttChart projects={filteredProjects} />
+            <GanttChart projects={filteredProjects} onSelectProject={setSelectedProject} />
           ) : (
             <>
-              <div className="w-max min-w-full space-y-4">
-              {projectGroups.map(group => {
-                const groupProjects = filteredProjects.filter(group.filterFn);
-                if (groupProjects.length === 0) return null;
-            const isExpanded = expandedGroups[group.name];
+              <div className="w-full space-y-4">
+                {projectGroups.map((group) => {
+                  const isExpanded = expandedGroups[group.name] ?? true;
 
-            return (
-              <div key={group.name} className="bg-white border border-slate-200 rounded-lg shadow-sm flex flex-col min-w-full w-max">
-                {/* Accordion Header */}
-                <div 
-                  onClick={() => toggleGroup(group.name)}
-                  className="flex items-center gap-3 p-4 cursor-pointer hover:bg-slate-50 transition-colors sticky top-0 left-0 z-20 bg-white w-[calc(100vw-2rem)] md:w-full border-b border-slate-100"
-                >
-                  {isExpanded ? <ChevronDown className="w-4 h-4 text-slate-500" /> : <ChevronRight className="w-4 h-4 text-slate-500" />}
-                  <div className="w-1.5 h-5 rounded-full bg-indigo-600 shrink-0"></div>
-                  <h4 className="font-bold text-slate-800 text-xs sm:text-sm uppercase tracking-wider">{group.name}</h4>
-                  <span className="bg-slate-100 text-slate-600 px-2 py-0.5 rounded text-[10px] font-bold shrink-0">
-                    {groupProjects.length} Project
-                  </span>
-                </div>
+                  return (
+                    <div
+                      key={group.name}
+                      className="bg-white border border-slate-200/90 rounded-xl flex flex-col w-full overflow-hidden"
+                    >
+                      {/* ClickUp Group Accordion Header */}
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(group.name)}
+                        aria-expanded={isExpanded}
+                        className="flex items-center gap-2.5 px-4 py-3 cursor-pointer hover:bg-slate-50/80 transition-colors bg-white w-full border-b border-slate-100 text-left"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                        <h4 className="font-bold text-slate-800 text-[13px] tracking-tight">
+                          {group.name}
+                        </h4>
+                        <span className="text-xs font-medium text-slate-400 tabular-nums">
+                          · {group.projects.length} Project
+                        </span>
+                      </button>
 
-                {/* Accordion Body */}
-                {isExpanded && (
-                  <div className="w-full">
-                    <table className="w-full text-xs text-left whitespace-nowrap min-w-max border-collapse">
-                      <thead className="bg-slate-50 text-slate-500 border-b border-slate-100 uppercase text-[10px] tracking-wider sticky top-[53px] z-10 shadow-sm">
-                        <tr>
-                          <th className="px-3 py-3 font-bold text-center w-10">NO</th>
-                          <th className="px-3 py-3 font-bold w-20">KODE</th>
-                          <th className="px-3 py-3 font-bold max-w-[150px] sm:max-w-[200px] lg:max-w-[250px]">NAMA PROJECT</th>
-                          <th className="px-3 py-3 font-bold">REQUESTED BY</th>
-                          <th className="px-3 py-3 font-bold">PIC</th>
-                          <th className="px-3 py-3 font-bold">TARGET SELESAI</th>
-                          <th className="px-3 py-3 font-bold text-center">PROSES SELESAI</th>
-                          <th className="px-3 py-3 font-bold">PROGRESS</th>
-                          <th className="px-3 py-3 font-bold pr-4">STATUS</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {groupProjects.map((project, index) => (
-                          <tr key={project.id} className="hover:bg-slate-50 cursor-pointer group bg-white relative" onClick={() => setSelectedProject(project)}>
-                            <td className="px-3 py-4 text-center text-slate-500 w-10 relative">
-                              <div className={cn("absolute left-0 top-0 bottom-0 w-1", getCategoryBorderColor(project.kategori).replace('border-l-', 'bg-'))} />
-                              {index + 1}
-                            </td>
-                            <td className="px-3 py-4 text-slate-500 whitespace-pre-wrap leading-tight text-[10px] w-20 uppercase">
-                              {project.kodeProject.replace('-', '-\n')}
-                            </td>
-                            <td className="px-3 py-4 max-w-[150px] sm:max-w-[200px] lg:max-w-[250px]">
-                              <div className="flex flex-col gap-1.5 whitespace-normal">
-                                <span className="font-bold text-slate-800 uppercase leading-snug">{project.namaProject}</span>
-                                {(project.namaProject.toLowerCase().includes('extend') || (project.extendedSteps && Object.values(project.extendedSteps).some(v => v))) && (
-                                   <span className="bg-orange-50 text-orange-600 text-[9px] font-bold px-1.5 py-0.5 rounded w-fit border border-orange-100">Extend Process</span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-3 py-4 text-slate-500 text-[10px] uppercase whitespace-pre-wrap w-20 leading-tight">
-                              {project.requestBy || 'INTERNAL'}
-                            </td>
-                            <td className="px-3 py-4 font-bold text-slate-800 uppercase text-[10px]">
-                              {project.pic}
-                            </td>
-                            <td className="px-3 py-4 text-slate-500 text-[10px] leading-relaxed" onClick={(e) => e.stopPropagation()}>
-                              <div className="relative group cursor-pointer hover:bg-slate-50 p-1 -m-1 rounded">
-                                {formatDateSplit(project.targetPenyelesaian)}
-                                <input 
-                                  type="date"
-                                  value={project.targetPenyelesaian.split('T')[0]}
-                                  onChange={(e) => {
-                                    onUpdateProject({ ...project, targetPenyelesaian: e.target.value });
-                                  }}
-                                  className="absolute inset-0 opacity-0 cursor-pointer w-full"
-                                />
-                              </div>
-                            </td>
-                            <td className="px-3 py-4 text-slate-500 text-[10px] text-center leading-relaxed">
-                              {project.steps.filter(Boolean).length} / {project.steps.length}<br/>Tahap
-                            </td>
-                            <td className="px-3 py-4">
-                              <div className="flex items-center gap-2">
-                                <div className="w-8 h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                                  <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${project.progress}%` }} />
-                                </div>
-                                <span className="text-[10px] font-bold text-slate-700">{project.progress}%</span>
-                              </div>
-                            </td>
-                            <td className="px-3 py-4 pr-4">
-                              <div className={cn(
-                                "flex items-center justify-between px-2 py-1.5 rounded text-[9px] font-bold w-24 cursor-pointer border transition-colors",
-                                getStatusDropdownStyle(project.status)
-                              )}>
-                                {project.status === 'Completed' ? 'CLOSED' : project.status.toUpperCase()}
-                                <ChevronDown className="w-3 h-3 ml-1 opacity-70" />
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+                      {/* ClickUp Dense Table — Exact Column Order Preserved */}
+                      {isExpanded && (
+                        <div className="w-full overflow-x-auto">
+                          <table className="w-full min-w-[1020px] text-xs text-left whitespace-nowrap border-collapse">
+                            <thead className="bg-[#FBFBFD] text-slate-500 border-b border-slate-200/80 text-[11px] font-semibold">
+                              <tr>
+                                <th className="pl-3 pr-1.5 py-2.5 text-center w-10">No</th>
+                                <th className="px-2 py-2.5 w-[104px]">Kode</th>
+                                <th className="px-2 py-2.5 min-w-[200px]">Nama Project</th>
+                                <th className="px-2 py-2.5 w-[108px]">Request By</th>
+                                <th className="px-2 py-2.5 w-[108px]">PIC</th>
+                                <th className="px-2 py-2.5 w-[108px]">Target Selesai</th>
+                                <th className="px-2 py-2.5 text-center w-[92px]">
+                                  Progress Selesai
+                                </th>
+                                <th className="px-2 py-2.5 w-[104px]">Progress</th>
+                                <th className="pl-2 pr-3 py-2.5 w-[148px]">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {group.projects.map((project, index) => {
+                                const pics = extractPICs(project.pic);
+                                const skipped = project.skippedSteps || {};
+                                const activeIndices = project.steps
+                                  .map((_, i) => i)
+                                  .filter((i) => !skipped[i]);
+                                const activeStepsTotal =
+                                  activeIndices.length > 0 ? activeIndices.length : project.steps.length;
+                                const completedStepsCount =
+                                  activeIndices.length > 0
+                                    ? activeIndices.filter((i) => project.steps[i]).length
+                                    : project.steps.filter(Boolean).length;
+                                const isExtended =
+                                  project.namaProject.toLowerCase().includes('extend') ||
+                                  (project.extendedSteps &&
+                                    Object.values(project.extendedSteps).some(Boolean)) ||
+                                  (project.extendHistory && project.extendHistory.length > 0);
+
+                                return (
+                                  <tr
+                                    key={project.id}
+                                    className="hover:bg-[#F5F6FB] cursor-pointer group bg-white transition-colors"
+                                    onClick={() => setSelectedProject(project)}
+                                  >
+                                    {/* 1. No + Preserved Left Complexity Color Indicator */}
+                                    <td className="pl-3 pr-1.5 py-2.5 text-center text-slate-400 font-medium tabular-nums w-10 relative">
+                                      <div
+                                        title={`Kategori: ${project.kategori}`}
+                                        data-complexity={project.kategori}
+                                        className={cn(
+                                          'absolute left-0 top-0 bottom-0 w-1',
+                                          getCategoryBarColor(project.kategori)
+                                        )}
+                                      />
+                                      {index + 1}
+                                    </td>
+
+                                    {/* 2. Kode */}
+                                    <td className="px-2 py-2.5 font-mono text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                                      {project.kodeProject}
+                                    </td>
+
+                                    {/* 3. Nama Project */}
+                                    <td className="px-2 py-2.5 min-w-[200px] max-w-[340px]">
+                                      <div className="flex flex-col gap-0.5 whitespace-normal">
+                                        <span className="font-semibold text-[12px] text-slate-800 group-hover:text-[#5B52F0] transition-colors leading-snug line-clamp-2">
+                                          {project.namaProject}
+                                        </span>
+                                        {isExtended && (
+                                          <span className="text-[10px] font-semibold text-amber-600">
+                                            Extend Process
+                                          </span>
+                                        )}
+                                      </div>
+                                    </td>
+
+                                    {/* 4. Request By */}
+                                    <td
+                                      title={project.requestBy || 'INTERNAL'}
+                                      className="px-2 py-2.5 text-[11px] text-slate-500 max-w-[108px] truncate"
+                                    >
+                                      {project.requestBy || 'INTERNAL'}
+                                    </td>
+
+                                    {/* 5. PIC */}
+                                    <td className="px-2 py-2.5" title={project.pic}>
+                                      <div className="flex items-center gap-1.5">
+                                        <div className="flex -space-x-1.5 shrink-0">
+                                          {pics.slice(0, 2).map((picName) => {
+                                            const matchedMember = getUserByPicKey(
+                                              picName,
+                                              teamUsers
+                                            );
+                                            const tooltip = matchedMember
+                                              ? `${matchedMember.fullName} (${picName})`
+                                              : picName;
+                                            return (
+                                              <span
+                                                key={picName}
+                                                title={tooltip}
+                                                className="w-5 h-5 rounded-full bg-[#EEF0FF] border border-white text-[#4338CA] text-[9px] font-bold flex items-center justify-center"
+                                              >
+                                                {getInitialsForPicKey(picName, teamUsers)}
+                                              </span>
+                                            );
+                                          })}
+                                        </div>
+                                        <span className="text-[11px] font-medium text-slate-700 truncate max-w-[78px]">
+                                          {project.pic}
+                                        </span>
+                                      </div>
+                                    </td>
+
+                                    {/* 6. Target Selesai */}
+                                    <td className="px-2 py-2.5 text-[11px] text-slate-600 tabular-nums">
+                                      <div
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="relative inline-flex items-center gap-1 cursor-pointer hover:bg-slate-100 px-1.5 py-1 -mx-1.5 rounded-md transition-colors"
+                                      >
+                                        <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
+                                        <span className="font-medium">
+                                          {project.targetPenyelesaian
+                                            ? formatTargetDate(project.targetPenyelesaian)
+                                            : project.targetNote || '—'}
+                                        </span>
+                                        <input
+                                          type="date"
+                                          aria-label={`Target selesai ${project.kodeProject}`}
+                                          value={(project.targetPenyelesaian || '').split('T')[0]}
+                                          onChange={(e) => {
+                                            if (!e.target.value) return;
+                                            const recalculated = recalculateProjectMetrics({
+                                              ...project,
+                                              targetPenyelesaian: e.target.value,
+                                            });
+                                            onUpdateProject(recalculated);
+                                          }}
+                                          className="absolute inset-0 opacity-0 cursor-pointer w-full"
+                                        />
+                                      </div>
+                                    </td>
+
+                                    {/* 7. Progress Selesai */}
+                                    <td className="px-2 py-2.5 text-center text-[11px] text-slate-600 tabular-nums">
+                                      <span className="font-semibold text-slate-800">
+                                        {completedStepsCount}
+                                      </span>
+                                      <span className="text-slate-400">
+                                        /{activeStepsTotal}
+                                      </span>
+                                      <span className="text-[10px] text-slate-400 ml-1">tahap</span>
+                                    </td>
+
+                                    {/* 8. Progress */}
+                                    <td className="px-2 py-2.5">
+                                      <div className="flex items-center gap-1.5">
+                                        <div className="w-12 h-1.5 bg-slate-100 rounded-full overflow-hidden shrink-0">
+                                          <div
+                                            className={cn(
+                                              'h-full rounded-full transition-all',
+                                              project.status === 'Hold/Cancel'
+                                                ? 'bg-slate-400'
+                                                : project.status === 'Overdue'
+                                                ? 'bg-rose-500'
+                                                : project.status === 'Completed' ||
+                                                  project.progress === 100
+                                                ? 'bg-emerald-500'
+                                                : 'bg-amber-500'
+                                            )}
+                                            style={{
+                                              width: `${
+                                                project.status === 'Hold/Cancel'
+                                                  ? 100
+                                                  : project.progress
+                                              }%`,
+                                            }}
+                                          />
+                                        </div>
+                                        <span
+                                          className={cn(
+                                            'text-[11px] font-semibold tabular-nums min-w-[28px] text-right',
+                                            project.status === 'Hold/Cancel'
+                                              ? 'text-slate-500'
+                                              : 'text-slate-700'
+                                          )}
+                                        >
+                                          {project.status === 'Hold/Cancel'
+                                            ? 100
+                                            : project.progress}
+                                          %
+                                        </span>
+                                      </div>
+                                    </td>
+
+                                    {/* 9. Status */}
+                                    <td
+                                      className="pl-2 pr-3 py-2.5"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <div className="flex items-center gap-1">
+                                        <select
+                                          aria-label={`Status ${project.kodeProject}`}
+                                          value={project.status}
+                                          onChange={(e) => {
+                                            const nextStatus = e.target.value as Status;
+                                            const updated = recalculateProjectMetrics(
+                                              project,
+                                              nextStatus
+                                            );
+                                            onUpdateProject(updated);
+                                          }}
+                                          className={cn(
+                                            'px-1.5 py-1 rounded-md text-[10.5px] font-semibold w-[88px] cursor-pointer border transition-colors focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/20',
+                                            getStatusDropdownStyle(project.status)
+                                          )}
+                                        >
+                                          <option value="On-Going">On-Going</option>
+                                          <option value="Completed">Closed</option>
+                                          <option value="Overdue">Overdue</option>
+                                          <option value="Hold/Cancel">Hold/Cancel</option>
+                                        </select>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const updated = recalculateProjectMetrics(
+                                              project,
+                                              project.status === 'Hold/Cancel'
+                                                ? 'Recalculate'
+                                                : 'Hold/Cancel'
+                                            );
+                                            onUpdateProject(updated);
+                                          }}
+                                          aria-label={
+                                            project.status === 'Hold/Cancel'
+                                              ? `Aktifkan kembali ${project.kodeProject}`
+                                              : `Hold atau Cancel ${project.kodeProject}`
+                                          }
+                                          title={
+                                            project.status === 'Hold/Cancel'
+                                              ? 'Batalkan Hold/Cancel (kembalikan ke progress aktual)'
+                                              : 'Tandai proyek sebagai Hold/Cancel'
+                                          }
+                                          className={cn(
+                                            'inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-semibold border transition-colors whitespace-nowrap shrink-0',
+                                            project.status === 'Hold/Cancel'
+                                              ? 'bg-slate-200 border-slate-300 text-slate-700 hover:bg-slate-300'
+                                              : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                                          )}
+                                        >
+                                          {project.status === 'Hold/Cancel' ? (
+                                            <>
+                                              <RotateCcw className="w-3 h-3" />
+                                              <span>Aktifkan</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <PauseCircle className="w-3 h-3" />
+                                              <span>Hold</span>
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
-          </div>
-          
-          {filteredProjects.length === 0 && (
-            <div className="p-12 text-center text-slate-500 bg-white rounded-xl border border-slate-200">
-              No projects found for this view.
-            </div>
-          )}
-          </>
-          )}
-        </div>
 
-        <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-between items-center text-[10px] text-slate-400 font-bold uppercase shrink-0">
-          <div>Total 14 Stages • R&D Standard Flow v2.1</div>
-          <div className="flex gap-4">
-            <span>Total Projects: {filteredProjects.length}</span>
-          </div>
+              {filteredProjects.length === 0 && (
+                <div className="p-12 text-center bg-white rounded-xl border border-slate-200/90 space-y-3">
+                  <p className="text-sm font-semibold text-slate-800">
+                    Belum ada proyek pada tampilan ini
+                  </p>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    {currentUser.role === 'PIC / Staff'
+                      ? `Belum ada proyek terdaftar untuk ${currentUser.fullName} di Section ${currentUser.section} pada periode ini.`
+                      : currentUser.role === 'Section Head'
+                      ? `Belum ada proyek terdaftar pada Section ${currentUser.section} untuk filter saat ini.`
+                      : 'Tidak ada proyek yang sesuai dengan filter saat ini.'}
+                  </p>
+                  {permissions.canCreateProject && (
+                    <button
+                      type="button"
+                      onClick={() => setIsNewProjectModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold rounded-lg transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Tambah Project Baru
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
         </div>
       </div>
 
-      <ProjectModal 
-        project={selectedProject} 
-        onClose={() => setSelectedProject(null)} 
+      <ProjectModal
+        project={selectedProject}
+        onClose={() => setSelectedProject(null)}
         onUpdateProject={onUpdateProject}
-        onDeleteProject={onDeleteProject}
+        onDeleteProject={permissions.canDeleteProject ? onDeleteProject : undefined}
+        lockedSection={
+          !hasAllSectionAccess(currentUser.role) && currentUser.section !== 'All'
+            ? currentUser.section
+            : undefined
+        }
+        lockedPicKey={currentUser.role === 'PIC / Staff' ? currentUser.picKey : undefined}
+        teamUsers={teamUsers}
       />
-      
-      <NewProjectModal 
-        isOpen={isNewProjectModalOpen} 
+
+      <NewProjectModal
+        isOpen={isNewProjectModalOpen}
         onClose={() => setIsNewProjectModalOpen(false)}
+        availablePICs={availablePICs}
+        allProjects={allProjects}
+        currentUser={currentUser}
+        defaultSection={currentSection}
+        teamUsers={teamUsers}
         onSave={(newProject) => {
           onAddProject(newProject);
           setIsNewProjectModalOpen(false);
         }}
       />
+
+      {onImportExcelProjects && (
+        <ExcelImportModal
+          isOpen={isExcelImportModalOpen}
+          onClose={() => setIsExcelImportModalOpen(false)}
+          accessibleSections={accessibleSections}
+          currentSection={currentSection}
+          selectedYear={selectedYear}
+          onConfirmImport={async (importedProjects, options) => {
+            const res = await onImportExcelProjects(importedProjects, options);
+            setImportNotice(
+              `Import Excel berhasil untuk Section ${options.section} (${options.year}): ${res.added} baru, ${res.updated} diperbarui.`
+            );
+            return res;
+          }}
+        />
+      )}
     </div>
   );
 }

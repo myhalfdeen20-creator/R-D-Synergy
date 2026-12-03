@@ -1,208 +1,1225 @@
 import { type ClassValue, clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
+import {
+  Project,
+  SLA_STEPS,
+  BehaviorScores,
+  KaizenEntry,
+  SLAEntry,
+  MonthData,
+  EmployeeSupportData,
+  RestoreMode,
+  YearlyBackupPayload,
+  StorageEstimate,
+} from './types';
+
+export type {
+  BehaviorScores,
+  KaizenEntry,
+  SLAEntry,
+  MonthData,
+  EmployeeSupportData,
+  RestoreMode,
+  YearlyBackupPayload,
+  StorageEstimate,
+};
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-import { Project, SLA_STEPS } from './types';
+export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-export function getProjectKPI(project: Project) {
-  // Target Dates generation
-  const finalDate = new Date(project.targetPenyelesaian);
+export const DEFAULT_BEHAVIOR: BehaviorScores = {
+  resp: 0,
+  pos: 0,
+  exc: 0,
+  compas: 0,
+  team: 0,
+};
+
+export function getSupportMonthKey(year: string, month: string): string {
+  return `${year}-${month}`;
+}
+
+export function isValidISODate(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);
+  if (!match) return false;
+  const datePart = `${match[1]}-${match[2]}-${match[3]}`;
+  const parsed = new Date(`${datePart}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return parsed.toISOString().startsWith(datePart);
+}
+
+export function extractYearFromDate(dateStr?: string): string {
+  if (!dateStr || typeof dateStr !== 'string') return '';
+  const match = dateStr.trim().match(/^(\d{4})-/);
+  return match ? match[1] : '';
+}
+
+export function normalizeActualDates(
+  raw?: Record<number, string> | string[]
+): Record<number, string> {
+  if (!raw) return {};
+  const obj: Record<number, string> = {};
+  const assignIfValid = (idx: number, val: unknown) => {
+    if (!Number.isNaN(idx) && isValidISODate(val)) {
+      obj[idx] = val.trim().slice(0, 10);
+    }
+  };
+  if (Array.isArray(raw)) {
+    raw.forEach((val, idx) => assignIfValid(idx, val));
+    return obj;
+  }
+  Object.entries(raw).forEach(([k, val]) => assignIfValid(Number(k), val));
+  return obj;
+}
+
+export function getDefaultTargetDates(targetPenyelesaian: string): string[] {
+  const finalDate = new Date(targetPenyelesaian);
   const isValidDate = !Number.isNaN(finalDate.getTime());
   const targetDates: string[] = [];
-  for (let i = 13; i >= 0; i--) {
-      if (isValidDate) {
-        const d = new Date(finalDate);
-        d.setDate(d.getDate() - (13 - i) * 3);
-        targetDates[i] = d.toISOString().split('T')[0];
-      } else {
-        targetDates[i] = '';
+  for (let i = SLA_STEPS.length - 1; i >= 0; i--) {
+    if (isValidDate) {
+      const d = new Date(finalDate);
+      d.setDate(d.getDate() - (SLA_STEPS.length - 1 - i) * 3);
+      targetDates[i] = d.toISOString().split('T')[0];
+    } else {
+      targetDates[i] = '';
+    }
+  }
+  return targetDates;
+}
+
+export function getWorkingDaysDelayed(targetDateStr: string, actualDateStr: string): number {
+  if (!targetDateStr || !actualDateStr) return 0;
+  const target = new Date(targetDateStr);
+  const actual = new Date(actualDateStr);
+  if (Number.isNaN(target.getTime()) || Number.isNaN(actual.getTime())) return 0;
+
+  target.setHours(0, 0, 0, 0);
+  actual.setHours(0, 0, 0, 0);
+
+  if (actual <= target) return 0;
+
+  let count = 0;
+  const cur = new Date(target);
+  cur.setDate(cur.getDate() + 1);
+
+  while (cur <= actual) {
+    const day = cur.getDay();
+    if (day !== 0 && day !== 6) {
+      count++;
+    }
+    cur.setDate(cur.getDate() + 1);
+  }
+  return count;
+}
+
+export function resolveProjectStatusForActiveDelay(
+  status: Project['status'],
+  delayDays: number
+): Project['status'] {
+  if (status === 'On-Going' && delayDays > 0) {
+    return 'Overdue';
+  }
+  return status;
+}
+
+export function getExtendDelayDays(project: Project): number {
+  let maxHistoryDelay = 0;
+  if (Array.isArray(project.extendHistory)) {
+    project.extendHistory.forEach((ext) => {
+      if (ext && typeof ext.delayDays === 'number' && ext.delayDays > maxHistoryDelay) {
+        maxHistoryDelay = Math.round(ext.delayDays);
       }
+    });
+  }
+  let targetShiftDays = 0;
+  if (
+    project.initialTargetDate &&
+    project.targetPenyelesaian &&
+    isValidISODate(project.initialTargetDate) &&
+    isValidISODate(project.targetPenyelesaian)
+  ) {
+    const start = new Date(`${project.initialTargetDate.slice(0, 10)}T00:00:00Z`).getTime();
+    const end = new Date(`${project.targetPenyelesaian.slice(0, 10)}T00:00:00Z`).getTime();
+    if (end > start) {
+      targetShiftDays = Math.round((end - start) / (1000 * 60 * 60 * 24));
+    }
+  }
+  return Math.max(0, maxHistoryDelay, targetShiftDays);
+}
+
+export function normalizeProject(project: Project): Project {
+  const steps = Array.isArray(project.steps)
+    ? Array.from({ length: SLA_STEPS.length }, (_, i) => Boolean(project.steps[i]))
+    : Array(SLA_STEPS.length).fill(false);
+
+  const actualDates = normalizeActualDates(project.actualDates);
+  const delayDays = Math.max(0, Math.round(project.delayDays || 0));
+  const resolvedStatus = resolveProjectStatusForActiveDelay(project.status, delayDays);
+  const rawProgress = typeof project.progress === 'number' && !Number.isNaN(project.progress)
+    ? project.progress
+    : 0;
+  const clampedProgress =
+    resolvedStatus === 'Hold/Cancel'
+      ? 100
+      : Math.max(0, Math.min(100, Math.round(rawProgress)));
+
+  const year = extractYearFromDate(project.targetPenyelesaian) || project.year || '';
+  const picKeys = extractPICs(project.pic);
+
+  return {
+    ...project,
+    status: resolvedStatus,
+    steps,
+    actualDates,
+    year,
+    picKeys,
+    progress: clampedProgress,
+    delayDays,
+  };
+}
+
+export function normalizeProjects(projects: Project[]): Project[] {
+  return projects.map(normalizeProject);
+}
+
+export function recalculateProjectMetrics(
+  project: Project,
+  forcedStatus?: Project['status'] | 'Recalculate'
+): Project {
+  const skippedSteps = project.skippedSteps || {};
+  const actualDates = normalizeActualDates(project.actualDates);
+  const targetDatesOverride = project.targetDates || {};
+  const defaultTargets = getDefaultTargetDates(project.targetPenyelesaian);
+
+  const nextSteps = Array.from({ length: SLA_STEPS.length }, (_, i) => Boolean(project.steps[i]));
+
+  // Keep stage checkboxes mathematically synchronized with explicit status overrides
+  if (forcedStatus === 'Completed') {
+    for (let i = 0; i < SLA_STEPS.length; i++) {
+      if (!skippedSteps[i]) {
+        nextSteps[i] = true;
+      }
+    }
+  } else if (forcedStatus === 'On-Going') {
+    const activeIndices = SLA_STEPS.map((_, i) => i).filter((i) => !skippedSteps[i]);
+    const allActiveDone = activeIndices.length > 0 && activeIndices.every((i) => nextSteps[i]);
+    if (allActiveDone) {
+      const lastActiveIdx = activeIndices[activeIndices.length - 1];
+      nextSteps[lastActiveIdx] = false;
+      delete actualDates[lastActiveIdx];
+    }
   }
 
-  // 1. Timeline Accuracy
+  const activeStepsCount = SLA_STEPS.filter((_, i) => !skippedSteps[i]).length;
+  const completedActiveCount = nextSteps.filter((done, i) => done && !skippedSteps[i]).length;
+  const actualProgress =
+    activeStepsCount === 0
+      ? 0
+      : Math.max(0, Math.min(100, Math.round((completedActiveCount / activeStepsCount) * 100)));
+
+  let stageDelayDays = 0;
+  SLA_STEPS.forEach((_, i) => {
+    if (actualDates[i] && !skippedSteps[i]) {
+      const target = targetDatesOverride[i] || defaultTargets[i];
+      if (target) {
+        stageDelayDays += getWorkingDaysDelayed(target, actualDates[i]);
+      }
+    }
+  });
+  const totalDelayDays = Math.max(stageDelayDays, getExtendDelayDays(project));
+
+  let status: Project['status'] = 'On-Going';
+  if (forcedStatus && forcedStatus !== 'Recalculate') {
+    status = resolveProjectStatusForActiveDelay(forcedStatus, totalDelayDays);
+  } else if (forcedStatus !== 'Recalculate' && project.status === 'Hold/Cancel') {
+    status = 'Hold/Cancel';
+  } else {
+    if (actualProgress === 100 && activeStepsCount > 0) status = 'Completed';
+    else if (totalDelayDays > 0) status = 'Overdue';
+    else status = 'On-Going';
+  }
+
+  // Hold/Cancel keeps actual stages untouched, while overall progress displays 100% (grey)
+  const progress = status === 'Hold/Cancel' ? 100 : actualProgress;
+
+  return {
+    ...project,
+    steps: nextSteps,
+    actualDates,
+    year: extractYearFromDate(project.targetPenyelesaian) || project.year || '',
+    picKeys: extractPICs(project.pic),
+    progress,
+    delayDays: totalDelayDays,
+    status,
+  };
+}
+
+export function getQualitativeResultScore(result?: string): number {
+  if (!result) return 0;
+  const trimmed = result.trim();
+  if (!trimmed) return 0;
+  if (trimmed === 'Accepted') return 100;
+  if (trimmed === 'Not significant different') return 75;
+  if (trimmed === 'Need Improvement') return 40;
+  if (trimmed.startsWith('Other:')) {
+    const detail = trimmed.slice('Other:'.length).trim();
+    return detail.length > 0 ? 100 : 0;
+  }
+  return 100;
+}
+
+export interface ProjectKPIBreakdown {
+  timeline: number;
+  benefit: number;
+  sensoric: number;
+  speed: number;
+  comp: number;
+  basic: number;
+}
+
+const projectKPICache = new WeakMap<Project, ProjectKPIBreakdown>();
+
+export function getProjectKPI(project: Project): ProjectKPIBreakdown {
+  const cached = projectKPICache.get(project);
+  if (cached) return cached;
+
+  const actualDates = normalizeActualDates(project.actualDates);
+  const targetDates = getDefaultTargetDates(project.targetPenyelesaian);
+
+  const skippedSteps = project.skippedSteps || {};
+  const activeStepCount = SLA_STEPS.filter((_, i) => !skippedSteps[i]).length;
+  const completedActiveSteps = project.steps.filter((done, i) => done && !skippedSteps[i]).length;
+  const isFinished =
+    project.status === 'Completed' || (activeStepCount > 0 && completedActiveSteps === activeStepCount);
+
+  // 1. Timeline Accuracy: only awarded for finished projects; respects skippedSteps and falls back to delayDays for legacy completed records without stage dates
   let timelineScore = 0;
-  let lastActual = '';
-  for (let i = 13; i >= 0; i--) {
-      if (project.actualDates?.[i]) {
-        lastActual = project.actualDates[i];
+  if (isFinished) {
+    let lastActual = '';
+    for (let i = SLA_STEPS.length - 1; i >= 0; i--) {
+      if (!skippedSteps[i] && actualDates[i]) {
+        lastActual = actualDates[i];
         break;
       }
-  }
-  if (lastActual && new Date(lastActual) <= new Date(project.targetPenyelesaian)) {
-    timelineScore = 100;
+    }
+    const referenceTarget = project.initialTargetDate || project.targetPenyelesaian;
+    if (
+      lastActual &&
+      referenceTarget &&
+      !Number.isNaN(new Date(lastActual).getTime()) &&
+      !Number.isNaN(new Date(referenceTarget).getTime())
+    ) {
+      timelineScore = new Date(lastActual) <= new Date(referenceTarget) ? 100 : 0;
+    } else if (project.status === 'Completed') {
+      timelineScore = (project.delayDays || 0) <= 0 ? 100 : 0;
+    }
   }
 
   // 2. Benefit
-  const benefitScore = project.benefitResult ? 100 : 0;
+  const benefitScore = getQualitativeResultScore(project.benefitResult);
 
   // 3. Sensoric Test level
-  const sensoricScore = project.sensoricResult ? 100 : 0;
+  const sensoricScore = getQualitativeResultScore(project.sensoricResult);
 
   // 4. Speed
-  const speedScore = project.delayDays <= 0 ? 100 : 0;
+  const speedScore = (project.delayDays || 0) <= 0 ? 100 : 0;
 
   // 5. Sistem Compliance
   let complianceSum = 0;
   let complianceCount = 0;
-  for (let i = 0; i < 14; i++) {
-    if (!project.skippedSteps?.[i] && project.steps[i]) {
+  for (let i = 0; i < SLA_STEPS.length; i++) {
+    if (!skippedSteps[i] && project.steps[i]) {
       const tDate = project.targetDates?.[i] || targetDates[i];
-      const aDate = project.actualDates?.[i];
+      const aDate = actualDates[i];
       if (aDate && tDate) {
         complianceSum += new Date(aDate) <= new Date(tDate) ? 100 : 0;
         complianceCount++;
       }
     }
   }
-  const complianceScore = complianceCount > 0 ? Math.round(complianceSum / complianceCount) : 0;
+  const complianceScore =
+    complianceCount > 0
+      ? Math.round(complianceSum / complianceCount)
+      : project.status === 'Completed'
+      ? (project.delayDays || 0) <= 0
+        ? 100
+        : 0
+      : 0;
 
   // 6. Basic Principle
   const basicScore = (project.documentRevisions || 0) < 2 ? 100 : 0;
 
-  return {
+  const result: ProjectKPIBreakdown = {
     timeline: timelineScore,
     benefit: benefitScore,
     sensoric: sensoricScore,
     speed: speedScore,
     comp: complianceScore,
     basic: basicScore,
-    // these are not implemented so return 0
-    prod: 0,
-    imp: 0,
-    sla: 0,
-    doc: 0,
-    resp: 0,
-    pos: 0,
-    exc: 0,
-    compas: 0,
-    team: 0,
   };
+  projectKPICache.set(project, result);
+  return result;
 }
 
 export function extractPICs(picString: string): string[] {
-  return picString.split(/[-;,]+/).map(s => s.trim()).filter(Boolean);
+  if (!picString) return [];
+  return picString
+    .split(/[-;,]+/)
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean);
 }
 
-export interface KaizenEntry {
-  id: string;
-  desc: string;
-  impact: string;
+export function getMasterPICs(projects: Project[]): string[] {
+  const pics = new Set<string>(['MELIA', 'NAUFAL', 'YUDI']);
+  projects.forEach((p) => {
+    extractPICs(p.pic).forEach((pic) => {
+      if (pic !== 'TBD') pics.add(pic);
+    });
+  });
+  return Array.from(pics).sort();
 }
 
-export interface SLAEntry {
-  id: string;
-  desc: string;
-}
-
-export interface MonthData {
-  kaizenEntries: KaizenEntry[];
-  slaEntries: SLAEntry[];
-  docScore: number;
-}
-
-export type EmployeeSupportData = Record<string, MonthData>;
-
-export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-export function calculateEmployeeKPI(projects: Project[], empName: string, monthData?: MonthData, targetMonth?: string) {
-  let empProjects = projects.filter(p => extractPICs(p.pic).includes(empName));
-  
-  if (targetMonth) {
-     const mIdx = MONTHS.indexOf(targetMonth) + 1;
-     const mStr = mIdx.toString().padStart(2, '0');
-     empProjects = empProjects.filter(p => {
-       if (p.targetPenyelesaian.includes('-')) {
-         return p.targetPenyelesaian.split('-')[1] === mStr;
-       }
-       return false;
-     });
+export function getAvailableYears(
+  projects: Project[],
+  customYears: string[] = [],
+  manualKPIs: Record<string, EmployeeSupportData> = {}
+): string[] {
+  const years = new Set<string>();
+  projects.forEach((p) => {
+    const projectYear = extractYearFromDate(p.targetPenyelesaian) || (p.year && /^\d{4}$/.test(p.year) ? p.year : '');
+    if (projectYear) years.add(projectYear);
+  });
+  customYears.forEach((yr) => {
+    if (/^\d{4}$/.test(yr)) years.add(yr);
+  });
+  Object.values(manualKPIs).forEach((empData) => {
+    Object.keys(empData || {}).forEach((monthKey) => {
+      const match = monthKey.match(/^(\d{4})-/);
+      if (match) years.add(match[1]);
+    });
+  });
+  if (years.size === 0) {
+    years.add(String(new Date().getFullYear()));
   }
-  
-  if (empProjects.length === 0 && !monthData) {
-    const emptyMetric = { act: 0, ach: 0, val: 0, isRawAct: false };
+  return Array.from(years).sort();
+}
+
+export function filterProjectsByYear(projects: Project[], year: string): Project[] {
+  if (!year || year === 'All') return projects;
+  return projects.filter((p) => (extractYearFromDate(p.targetPenyelesaian) || p.year || '') === year);
+}
+
+export function calculateOverallSLACompliance(projects: Project[]): number {
+  const evaluable = projects.filter((p) => p.status !== 'Hold/Cancel');
+  if (evaluable.length === 0) return 0;
+  const onTimeCount = evaluable.filter((p) => (p.delayDays || 0) <= 0 && p.status !== 'Overdue').length;
+  return Number(((onTimeCount / evaluable.length) * 100).toFixed(1));
+}
+
+export interface DashboardStats {
+  totalProjects: number;
+  completedProjects: number;
+  ongoingProjects: number;
+  overdueProjects: number;
+  holdCancelProjects: number;
+  heavyCount: number;
+  heavyCompleted: number;
+  mediumCount: number;
+  mediumCompleted: number;
+  easyCount: number;
+  easyCompleted: number;
+  totalDelay: number;
+  closedDelay: number;
+  activeDelay: number;
+  averageProgress: number;
+  completedPercentage: string;
+  ongoingPercentage: string;
+  overduePercentage: string;
+  holdCancelPercentage: string;
+}
+
+export function calculateDashboardStats(projects: Project[]): DashboardStats {
+  const totalProjects = projects.length;
+  let completedProjects = 0;
+  let ongoingProjects = 0;
+  let overdueProjects = 0;
+  let holdCancelProjects = 0;
+  let heavyCount = 0;
+  let heavyCompleted = 0;
+  let mediumCount = 0;
+  let mediumCompleted = 0;
+  let easyCount = 0;
+  let easyCompleted = 0;
+  let totalDelay = 0;
+  let closedDelay = 0;
+  let activeDelay = 0;
+  let progressSum = 0;
+  let progressCount = 0;
+
+  projects.forEach((p) => {
+    const delay = Math.max(0, Math.round(p.delayDays || 0));
+    const effectiveStatus = resolveProjectStatusForActiveDelay(p.status, delay);
+
+    if (effectiveStatus === 'Completed') completedProjects++;
+    else if (effectiveStatus === 'On-Going') ongoingProjects++;
+    else if (effectiveStatus === 'Overdue') overdueProjects++;
+    else if (effectiveStatus === 'Hold/Cancel') holdCancelProjects++;
+
+    if (p.kategori === 'Heavy') {
+      heavyCount++;
+      if (effectiveStatus === 'Completed') heavyCompleted++;
+    } else if (p.kategori === 'Medium') {
+      mediumCount++;
+      if (effectiveStatus === 'Completed') mediumCompleted++;
+    } else if (p.kategori === 'Easy') {
+      easyCount++;
+      if (effectiveStatus === 'Completed') easyCompleted++;
+    }
+
+    if (delay > 0) {
+      totalDelay += delay;
+      if (effectiveStatus === 'Completed') closedDelay += delay;
+      else if (effectiveStatus === 'On-Going' || effectiveStatus === 'Overdue') activeDelay += delay;
+    }
+
+    if (effectiveStatus !== 'Hold/Cancel') {
+      progressSum += p.progress;
+      progressCount++;
+    }
+  });
+
+  const pct = (n: number) =>
+    totalProjects > 0 ? ((n / totalProjects) * 100).toFixed(1) : '0.0';
+
+  return {
+    totalProjects,
+    completedProjects,
+    ongoingProjects,
+    overdueProjects,
+    holdCancelProjects,
+    heavyCount,
+    heavyCompleted,
+    mediumCount,
+    mediumCompleted,
+    easyCount,
+    easyCompleted,
+    totalDelay,
+    closedDelay,
+    activeDelay,
+    averageProgress: progressCount > 0 ? Math.round(progressSum / progressCount) : 0,
+    completedPercentage: pct(completedProjects),
+    ongoingPercentage: pct(ongoingProjects),
+    overduePercentage: pct(overdueProjects),
+    holdCancelPercentage: pct(holdCancelProjects),
+  };
+}
+
+export interface KPIMetricResult {
+  act: number;
+  ach: number;
+  val: number;
+  isRawAct: boolean;
+}
+
+export interface EmployeeKPIResult {
+  timeline: KPIMetricResult;
+  benefit: KPIMetricResult;
+  sensoric: KPIMetricResult;
+  speed: KPIMetricResult;
+  prod: KPIMetricResult;
+  imp: KPIMetricResult;
+  sla: KPIMetricResult;
+  comp: KPIMetricResult;
+  basic: KPIMetricResult;
+  doc: KPIMetricResult;
+  resp: KPIMetricResult;
+  pos: KPIMetricResult;
+  exc: KPIMetricResult;
+  compas: KPIMetricResult;
+  team: KPIMetricResult;
+  totalScore: number;
+}
+
+export function calculateEmployeeKPI(
+  projects: Project[],
+  empName: string,
+  monthData?: MonthData,
+  targetMonth?: string,
+  targetYear?: string
+): EmployeeKPIResult {
+  const normalizedEmp = empName.trim().toUpperCase();
+  let empProjects = projects.filter((p) => extractPICs(p.pic).includes(normalizedEmp));
+
+  if (targetYear && targetYear !== 'All') {
+    empProjects = empProjects.filter(
+      (p) => (extractYearFromDate(p.targetPenyelesaian) || p.year || '') === targetYear
+    );
+  }
+
+  if (targetMonth) {
+    const mIdx = MONTHS.indexOf(targetMonth) + 1;
+    const mStr = mIdx.toString().padStart(2, '0');
+    empProjects = empProjects.filter((p) => {
+      if (p.targetPenyelesaian && p.targetPenyelesaian.includes('-')) {
+        return p.targetPenyelesaian.split('-')[1] === mStr;
+      }
+      return false;
+    });
+  }
+
+  const validKaizenEntries = (monthData?.kaizenEntries || []).filter(
+    (entry) => entry && typeof entry.desc === 'string' && entry.desc.trim().length > 0
+  );
+  const validSlaEntries = (monthData?.slaEntries || []).filter(
+    (entry) => entry && typeof entry.desc === 'string' && entry.desc.trim().length > 0
+  );
+
+  const hasSupportData =
+    Boolean(monthData) &&
+    (validKaizenEntries.length > 0 ||
+      validSlaEntries.length > 0 ||
+      (monthData?.docScore || 0) > 0 ||
+      Object.values(monthData?.behavior || {}).some((v) => v > 0));
+
+  if (empProjects.length === 0 && !hasSupportData) {
+    const emptyMetric: KPIMetricResult = { act: 0, ach: 0, val: 0, isRawAct: false };
     return {
       timeline: emptyMetric,
       benefit: emptyMetric,
       sensoric: emptyMetric,
       speed: emptyMetric,
-      prod: emptyMetric,
-      imp: emptyMetric,
-      sla: emptyMetric,
+      prod: { ...emptyMetric, isRawAct: true },
+      imp: { ...emptyMetric, isRawAct: true },
+      sla: { ...emptyMetric, isRawAct: true },
       comp: emptyMetric,
       basic: emptyMetric,
-      doc: emptyMetric,
+      doc: { ...emptyMetric, isRawAct: true },
       resp: emptyMetric,
       pos: emptyMetric,
       exc: emptyMetric,
       compas: emptyMetric,
       team: emptyMetric,
-      totalScore: 0
+      totalScore: 0,
     };
   }
 
+  // Compute project KPIs once per project instead of repeating per metric
+  const projectKpis = empProjects.map((p) => getProjectKPI(p));
   const avg = (key: keyof ReturnType<typeof getProjectKPI>) => {
-    if (empProjects.length === 0) return 0;
-    const sum = empProjects.reduce((acc, p) => acc + getProjectKPI(p)[key], 0);
-    return Math.round(sum / empProjects.length);
+    if (projectKpis.length === 0) return 0;
+    const sum = projectKpis.reduce((acc, k) => acc + k[key], 0);
+    return Math.round(sum / projectKpis.length);
   };
 
-  const getMetric = (val: number, weight: number, isBehavior = false, rawAct?: number, isRawAct = false) => {
-    const act = rawAct !== undefined ? rawAct : val;
-    const ach = val; 
-    const multiplier = isBehavior ? 1.0 : 0.80;
-    const value = (ach / 100) * weight * multiplier * 100;
+  const getMetric = (
+    val: number,
+    weight: number,
+    isBehavior = false,
+    rawAct?: number,
+    isRawAct = false
+  ): KPIMetricResult => {
+    const clampedAch = Math.max(0, Math.min(100, val));
+    const act = rawAct !== undefined ? rawAct : clampedAch;
+    const multiplier = isBehavior ? 1.0 : 0.8;
+    const value = (clampedAch / 100) * weight * multiplier * 100;
     return {
       act,
-      ach,
+      ach: clampedAch,
       val: value,
-      isRawAct
+      isRawAct,
     };
   };
 
   const timeline = getMetric(avg('timeline'), 0.15);
   const benefit = getMetric(avg('benefit'), 0.15);
-  const sensoric = getMetric(avg('sensoric'), 0.10);
-  const speed = getMetric(avg('speed'), 0.10);
-  
-  // 1. Productivity: target 3 closed projects per month (using total completed for now)
-  const completedProjects = empProjects.filter(p => p.status === 'Completed' || p.status === 'Hold/Cancel').length;
-  const prodAct = completedProjects >= 3 ? 100 : (completedProjects / 3) * 100;
-  const prod = getMetric(prodAct, 0.10, false, completedProjects, true);
-  
-  // 2. Improvement: kaizen individu
-  const kaizenCount = monthData?.kaizenEntries?.length || 0;
+  const sensoric = getMetric(avg('sensoric'), 0.1);
+  const speed = getMetric(avg('speed'), 0.1);
+
+  // 1. Productivity: target 3 Closed projects per month (Completed + Hold/Cancel count as Closed in KPI)
+  const closedProjects = empProjects.filter(
+    (p) => p.status === 'Completed' || p.status === 'Hold/Cancel'
+  ).length;
+  const prodAct = closedProjects >= 3 ? 100 : (closedProjects / 3) * 100;
+  const prod = getMetric(prodAct, 0.1, false, closedProjects, true);
+
+  // 2. Improvement: kaizen individu (only entries with non-empty description count)
+  const kaizenCount = validKaizenEntries.length;
   const impAct = kaizenCount > 0 ? 100 : 0;
   const imp = getMetric(impAct, 0.05, false, kaizenCount, true);
-  
-  // 3. SLA: tugas tambahan di luar project
-  const slaCount = monthData?.slaEntries?.length || 0;
+
+  // 3. SLA: tugas tambahan di luar project (only entries with non-empty description count)
+  const slaCount = validSlaEntries.length;
   const slaAct = slaCount >= 1 ? 100 : 0;
   const sla = getMetric(slaAct, 0.05, false, slaCount, true);
-  
-  const comp = getMetric(avg('comp'), 0.10);
-  const basic = getMetric(avg('basic'), 0.10);
-  
-  // 4. Documentation: audit score
-  const docScore = monthData?.docScore || 0;
-  const doc = getMetric(docScore, 0.10, false, docScore, true);
-  
-  const resp = getMetric(avg('resp'), 0.04, true);
-  const pos = getMetric(avg('pos'), 0.04, true);
-  const exc = getMetric(avg('exc'), 0.04, true);
-  const compas = getMetric(avg('compas'), 0.04, true);
-  const team = getMetric(avg('team'), 0.04, true);
 
-  const totalScore = (
-    timeline.val + benefit.val + sensoric.val + speed.val +
-    prod.val + imp.val + sla.val +
-    comp.val + basic.val + doc.val +
-    resp.val + pos.val + exc.val + compas.val + team.val
-  );
+  const comp = getMetric(avg('comp'), 0.1);
+  const basic = getMetric(avg('basic'), 0.1);
+
+  // 4. Documentation: audit score (0-100)
+  const docScore = Math.max(0, Math.min(100, monthData?.docScore || 0));
+  const doc = getMetric(docScore, 0.1, false, docScore, true);
+
+  // 5. Behavior Review (20% total: 5 indicators × 4% effective weight each)
+  const behavior = monthData?.behavior || DEFAULT_BEHAVIOR;
+  const resp = getMetric(behavior.resp || 0, 0.04, true);
+  const pos = getMetric(behavior.pos || 0, 0.04, true);
+  const exc = getMetric(behavior.exc || 0, 0.04, true);
+  const compas = getMetric(behavior.compas || 0, 0.04, true);
+  const team = getMetric(behavior.team || 0, 0.04, true);
+
+  const totalScore =
+    timeline.val +
+    benefit.val +
+    sensoric.val +
+    speed.val +
+    prod.val +
+    imp.val +
+    sla.val +
+    comp.val +
+    basic.val +
+    doc.val +
+    resp.val +
+    pos.val +
+    exc.val +
+    compas.val +
+    team.val;
 
   return {
-    timeline, benefit, sensoric, speed, prod, imp, sla, comp, basic, doc, resp, pos, exc, compas, team, totalScore
+    timeline,
+    benefit,
+    sensoric,
+    speed,
+    prod,
+    imp,
+    sla,
+    comp,
+    basic,
+    doc,
+    resp,
+    pos,
+    exc,
+    compas,
+    team,
+    totalScore,
   };
 }
+
+export interface FormattedMetric {
+  act: string;
+  ach: string;
+  val: string;
+}
+
+export interface FormattedMonthlyKPI {
+  timeline: FormattedMetric;
+  benefit: FormattedMetric;
+  sensoric: FormattedMetric;
+  speed: FormattedMetric;
+  prod: FormattedMetric;
+  imp: FormattedMetric;
+  sla: FormattedMetric;
+  comp: FormattedMetric;
+  basic: FormattedMetric;
+  doc: FormattedMetric;
+  resp: FormattedMetric;
+  pos: FormattedMetric;
+  exc: FormattedMetric;
+  compas: FormattedMetric;
+  team: FormattedMetric;
+  totalScore: string;
+  totalScoreNum: number;
+}
+
+const METRIC_KEYS = [
+  'timeline',
+  'benefit',
+  'sensoric',
+  'speed',
+  'prod',
+  'imp',
+  'sla',
+  'comp',
+  'basic',
+  'doc',
+  'resp',
+  'pos',
+  'exc',
+  'compas',
+  'team',
+] as const;
+
+export function getMonthSupportData(
+  manualKPIs: Record<string, EmployeeSupportData>,
+  empName: string,
+  year: string,
+  month: string
+): MonthData | undefined {
+  const empRecord = manualKPIs[empName] || manualKPIs[empName.toUpperCase()];
+  if (!empRecord) return undefined;
+  // Strictly scope to `${year}-${month}` to prevent cross-year data leaks
+  return empRecord[getSupportMonthKey(year, month)];
+}
+
+export function filterManualKPIsForEmployees(
+  manualKPIs: Record<string, EmployeeSupportData>,
+  allowedEmployees: string[]
+): Record<string, EmployeeSupportData> {
+  const allowedSet = new Set(allowedEmployees.map((e) => e.trim().toUpperCase()));
+  const scoped: Record<string, EmployeeSupportData> = {};
+  Object.entries(manualKPIs).forEach(([emp, empData]) => {
+    if (allowedSet.has(emp.trim().toUpperCase()) && empData) {
+      scoped[emp] = empData;
+    }
+  });
+  return scoped;
+}
+
+export function buildCumulativeMonthlyKPI(
+  projects: Project[],
+  empName: string,
+  manualKPIs: Record<string, EmployeeSupportData>,
+  targetYear: string
+): Record<string, FormattedMonthlyKPI> {
+  const cumulativeRecord: Record<string, FormattedMonthlyKPI> = {};
+  const runningSums: Record<string, { act: number; ach: number; val: number; isRawAct: boolean }> = {};
+
+  MONTHS.forEach((month, idx) => {
+    const monthSupport = getMonthSupportData(manualKPIs, empName, targetYear, month);
+    const current = calculateEmployeeKPI(projects, empName, monthSupport, month, targetYear);
+    const count = idx + 1;
+
+    const formatted: Partial<FormattedMonthlyKPI> = {};
+    let totalVal = 0;
+
+    METRIC_KEYS.forEach((key) => {
+      const metric = current[key];
+      if (!runningSums[key]) {
+        runningSums[key] = { act: 0, ach: 0, val: 0, isRawAct: metric.isRawAct };
+      }
+      runningSums[key].act += metric.act;
+      runningSums[key].ach += metric.ach;
+      runningSums[key].val += metric.val;
+      if (metric.isRawAct) runningSums[key].isRawAct = true;
+
+      const avgAct = runningSums[key].act / count;
+      const avgAch = runningSums[key].ach / count;
+      const avgVal = runningSums[key].val / count;
+      totalVal += avgVal;
+
+      formatted[key] = {
+        act: runningSums[key].isRawAct ? Math.round(avgAct).toString() : `${Math.round(avgAct)}%`,
+        ach: `${Math.round(avgAch)}%`,
+        val: avgVal.toFixed(1).replace('.', ','),
+      };
+    });
+
+    formatted.totalScore = totalVal.toFixed(1).replace('.', ',');
+    formatted.totalScoreNum = Number(totalVal.toFixed(1));
+    cumulativeRecord[month] = formatted as FormattedMonthlyKPI;
+  });
+
+  return cumulativeRecord;
+}
+
+export function countKPIEntriesForYear(
+  manualKPIs: Record<string, EmployeeSupportData>,
+  year: string
+): number {
+  let count = 0;
+  Object.values(manualKPIs).forEach((empRecord) => {
+    Object.keys(empRecord || {}).forEach((key) => {
+      if (year === 'All' || key.startsWith(`${year}-`)) {
+        count += 1;
+      }
+    });
+  });
+  return count;
+}
+
+export function buildYearlyBackup(
+  year: string,
+  projects: Project[],
+  manualKPIs: Record<string, EmployeeSupportData>,
+  sectionScope?: Project['section']
+): YearlyBackupPayload {
+  const targetYear = year === 'All' ? 'All' : year.trim();
+  const filteredProjects = normalizeProjects(filterProjectsByYear(projects, targetYear));
+
+  const filteredKPIs: Record<string, EmployeeSupportData> = {};
+  let kpiMonthEntryCount = 0;
+
+  Object.entries(manualKPIs).forEach(([emp, empData]) => {
+    const matchedEntries: EmployeeSupportData = {};
+    Object.entries(empData || {}).forEach(([monthKey, data]) => {
+      if (targetYear === 'All' || monthKey.startsWith(`${targetYear}-`)) {
+        matchedEntries[monthKey] = data;
+        kpiMonthEntryCount += 1;
+      }
+    });
+    if (Object.keys(matchedEntries).length > 0) {
+      filteredKPIs[emp] = matchedEntries;
+    }
+  });
+
+  return {
+    schemaVersion: 1,
+    app: 'R&D Synergy 2.0',
+    year: targetYear,
+    ...(sectionScope && sectionScope !== 'All' ? { sectionScope } : {}),
+    exportedAt: new Date().toISOString(),
+    summary: {
+      projectCount: filteredProjects.length,
+      kpiEmployeeCount: Object.keys(filteredKPIs).length,
+      kpiMonthEntryCount,
+    },
+    projects: filteredProjects,
+    manualKPIs: filteredKPIs,
+  };
+}
+
+export function parseYearlyBackup(
+  rawJson: string
+): { ok: true; data: YearlyBackupPayload } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false, error: 'File JSON tidak valid atau rusak (gagal parse).' };
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    return { ok: false, error: 'Struktur file JSON tidak dikenali.' };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const year = typeof obj.year === 'string' ? obj.year.trim() : '';
+  if (year !== 'All' && !/^\d{4}$/.test(year)) {
+    return { ok: false, error: 'Field "year" pada file JSON tidak valid (harus 4 digit tahun atau "All").' };
+  }
+
+  if (!Array.isArray(obj.projects)) {
+    return { ok: false, error: 'Field "projects" pada file JSON harus berupa array.' };
+  }
+
+  const validProjects: Project[] = [];
+  for (const item of obj.projects) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Partial<Project>;
+    if (!p.id || !p.kodeProject || !p.namaProject) continue;
+    validProjects.push(normalizeProject(p as Project));
+  }
+
+  const rawKPIs =
+    obj.manualKPIs && typeof obj.manualKPIs === 'object' && !Array.isArray(obj.manualKPIs)
+      ? (obj.manualKPIs as Record<string, EmployeeSupportData>)
+      : {};
+
+  const sanitizedKPIs: Record<string, EmployeeSupportData> = {};
+  let kpiMonthEntryCount = 0;
+  Object.entries(rawKPIs).forEach(([emp, empRecord]) => {
+    if (!empRecord || typeof empRecord !== 'object') return;
+    const cleanEmp: EmployeeSupportData = {};
+    Object.entries(empRecord).forEach(([monthKey, mData]) => {
+      if (!mData || typeof mData !== 'object') return;
+      if (year === 'All' || monthKey.startsWith(`${year}-`)) {
+        cleanEmp[monthKey] = mData;
+        kpiMonthEntryCount += 1;
+      }
+    });
+    if (Object.keys(cleanEmp).length > 0) {
+      sanitizedKPIs[emp] = cleanEmp;
+    }
+  });
+
+  return {
+    ok: true,
+    data: {
+      schemaVersion: 1,
+      app: 'R&D Synergy 2.0',
+      year,
+      exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
+      summary: {
+        projectCount: validProjects.length,
+        kpiEmployeeCount: Object.keys(sanitizedKPIs).length,
+        kpiMonthEntryCount,
+      },
+      projects: validProjects,
+      manualKPIs: sanitizedKPIs,
+    },
+  };
+}
+
+export function applyYearlyBackup(
+  currentProjects: Project[],
+  currentKPIs: Record<string, EmployeeSupportData>,
+  payload: YearlyBackupPayload,
+  mode: RestoreMode
+): {
+  projects: Project[];
+  manualKPIs: Record<string, EmployeeSupportData>;
+} {
+  const targetYear = payload.year;
+
+  // 1. Projects
+  let nextProjects: Project[];
+  if (mode === 'replace') {
+    if (targetYear === 'All') {
+      nextProjects = normalizeProjects(payload.projects);
+    } else {
+      const otherYearProjects = currentProjects.filter(
+        (p) => (extractYearFromDate(p.targetPenyelesaian) || p.year || '') !== targetYear
+      );
+      nextProjects = [...otherYearProjects, ...normalizeProjects(payload.projects)];
+    }
+  } else {
+    const byId = new Map<string, Project>();
+    currentProjects.forEach((p) => byId.set(p.id, p));
+    normalizeProjects(payload.projects).forEach((p) => byId.set(p.id, p));
+    nextProjects = Array.from(byId.values());
+  }
+
+  // 2. Manual KPIs
+  const nextKPIs: Record<string, EmployeeSupportData> = {};
+  if (mode === 'replace' && targetYear === 'All') {
+    Object.entries(payload.manualKPIs).forEach(([emp, empData]) => {
+      nextKPIs[emp] = { ...empData };
+    });
+  } else {
+    // Copy existing KPIs, stripping targetYear entries if mode === 'replace'
+    Object.entries(currentKPIs).forEach(([emp, empData]) => {
+      const kept: EmployeeSupportData = {};
+      Object.entries(empData || {}).forEach(([monthKey, mData]) => {
+        if (mode === 'replace' && monthKey.startsWith(`${targetYear}-`)) {
+          return;
+        }
+        kept[monthKey] = mData;
+      });
+      if (Object.keys(kept).length > 0) {
+        nextKPIs[emp] = kept;
+      }
+    });
+
+    // Apply incoming payload KPIs
+    Object.entries(payload.manualKPIs).forEach(([emp, empData]) => {
+      nextKPIs[emp] = {
+        ...(nextKPIs[emp] || {}),
+        ...empData,
+      };
+    });
+  }
+
+  return { projects: nextProjects, manualKPIs: nextKPIs };
+}
+
+export const FIRESTORE_FREE_LIMIT_BYTES = 1024 * 1024 * 1024; // 1 GiB
+export const FIRESTORE_INDEX_OVERHEAD_MULTIPLIER = 2;
+
+const utf8Encoder = new TextEncoder();
+
+export function estimateUtf8Bytes(value: unknown): number {
+  try {
+    return utf8Encoder.encode(JSON.stringify(value)).length;
+  } catch {
+    return 0;
+  }
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb >= 100 ? kb.toFixed(0) : kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(2)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
+}
+
+export function estimateYearStorageBytes(
+  year: string,
+  projects: Project[],
+  manualKPIs: Record<string, EmployeeSupportData>
+): { rawBytes: number; estimatedFirestoreBytes: number } {
+  const yearProjects = filterProjectsByYear(projects, year);
+  const yearKPIs: Record<string, EmployeeSupportData> = {};
+  Object.entries(manualKPIs).forEach(([emp, empData]) => {
+    const matched: EmployeeSupportData = {};
+    Object.entries(empData || {}).forEach(([k, v]) => {
+      if (year === 'All' || k.startsWith(`${year}-`)) {
+        matched[k] = v;
+      }
+    });
+    if (Object.keys(matched).length > 0) {
+      yearKPIs[emp] = matched;
+    }
+  });
+  const rawBytes =
+    (yearProjects.length > 0 ? estimateUtf8Bytes(yearProjects) : 0) +
+    (Object.keys(yearKPIs).length > 0 ? estimateUtf8Bytes(yearKPIs) : 0);
+  return {
+    rawBytes,
+    estimatedFirestoreBytes: rawBytes * FIRESTORE_INDEX_OVERHEAD_MULTIPLIER,
+  };
+}
+
+export function countEmployeeYearKPIDocuments(
+  manualKPIs: Record<string, EmployeeSupportData>,
+  year: string = 'All'
+): number {
+  const docIds = new Set<string>();
+  Object.entries(manualKPIs).forEach(([emp, empData]) => {
+    const normEmp = emp.trim().toUpperCase();
+    Object.keys(empData || {}).forEach((monthKey) => {
+      const match = monthKey.match(/^(\d{4})-/);
+      if (!match) return;
+      const docYear = match[1];
+      if (year === 'All' || docYear === year) {
+        docIds.add(`${normEmp}__${docYear}`);
+      }
+    });
+  });
+  return docIds.size;
+}
+
+export function calculateStorageEstimate(
+  projects: Project[],
+  manualKPIs: Record<string, EmployeeSupportData>,
+  limitBytes: number = FIRESTORE_FREE_LIMIT_BYTES
+): StorageEstimate {
+  const projectBytes = projects.length > 0 ? estimateUtf8Bytes(projects) : 0;
+  // 1 Firestore document per employee per year (packs all 12 months into 1 doc, saving ~92% reads)
+  const kpiDocuments = countEmployeeYearKPIDocuments(manualKPIs, 'All');
+  const kpiBytes = kpiDocuments > 0 ? estimateUtf8Bytes(manualKPIs) : 0;
+
+  const rawBytes = projectBytes + kpiBytes;
+  const estimatedFirestoreBytes = rawBytes * FIRESTORE_INDEX_OVERHEAD_MULTIPLIER;
+  const percentUsed = limitBytes > 0 ? (estimatedFirestoreBytes / limitBytes) * 100 : 0;
+
+  let status: StorageEstimate['status'] = 'safe';
+  if (percentUsed >= 90) status = 'critical';
+  else if (percentUsed >= 70) status = 'warning';
+
+  return {
+    rawBytes,
+    estimatedFirestoreBytes,
+    limitBytes,
+    percentUsed,
+    totalDocuments: projects.length + kpiDocuments,
+    projectDocuments: projects.length,
+    kpiDocuments,
+    status,
+  };
+}
+
+export function deleteYearData(
+  currentProjects: Project[],
+  currentKPIs: Record<string, EmployeeSupportData>,
+  targetYear: string
+): {
+  projects: Project[];
+  manualKPIs: Record<string, EmployeeSupportData>;
+  removedProjects: number;
+  removedKPIEntries: number;
+} {
+  const cleanYear = targetYear.trim();
+  const nextProjects = currentProjects.filter(
+    (p) => (extractYearFromDate(p.targetPenyelesaian) || p.year || '') !== cleanYear
+  );
+  const removedProjects = currentProjects.length - nextProjects.length;
+
+  const nextKPIs: Record<string, EmployeeSupportData> = {};
+  let removedKPIEntries = 0;
+
+  Object.entries(currentKPIs).forEach(([emp, empData]) => {
+    const kept: EmployeeSupportData = {};
+    Object.entries(empData || {}).forEach(([monthKey, mData]) => {
+      if (monthKey.startsWith(`${cleanYear}-`)) {
+        removedKPIEntries += 1;
+        return;
+      }
+      kept[monthKey] = mData;
+    });
+    if (Object.keys(kept).length > 0) {
+      nextKPIs[emp] = kept;
+    }
+  });
+
+  return {
+    projects: nextProjects,
+    manualKPIs: nextKPIs,
+    removedProjects,
+    removedKPIEntries,
+  };
+}
+
+export type ExcelImportMode = 'merge' | 'replace';
+
+export function applyExcelImport(
+  currentProjects: Project[],
+  importedProjects: Project[],
+  options: { mode: ExcelImportMode; section: Project['section']; year: string }
+): { projects: Project[]; added: number; updated: number } {
+  const normalizedImported = importedProjects.map((p) =>
+    normalizeProject({
+      ...p,
+      section: options.section,
+      year: extractYearFromDate(p.targetPenyelesaian) || p.year || options.year,
+      updatedAt: new Date().toISOString(),
+    })
+  );
+
+  if (options.mode === 'replace') {
+    const kept = currentProjects.filter((p) => {
+      const pYear = extractYearFromDate(p.targetPenyelesaian) || p.year || '';
+      return !(p.section === options.section && (options.year === 'All' || pYear === options.year));
+    });
+    return {
+      projects: [...kept, ...normalizedImported],
+      added: normalizedImported.length,
+      updated: 0,
+    };
+  }
+
+  const result = [...currentProjects];
+  const indexByCode = new Map<string, number>();
+  result.forEach((p, idx) => {
+    indexByCode.set(p.kodeProject.trim().toUpperCase(), idx);
+  });
+
+  let added = 0;
+  let updated = 0;
+
+  normalizedImported.forEach((incoming) => {
+    const key = incoming.kodeProject.trim().toUpperCase();
+    const existingIdx = indexByCode.get(key);
+    if (existingIdx !== undefined) {
+      const existing = result[existingIdx];
+      result[existingIdx] = normalizeProject({
+        ...incoming,
+        id: existing.id,
+        benefitResult: incoming.benefitResult || existing.benefitResult,
+        sensoricResult: incoming.sensoricResult || existing.sensoricResult,
+        documentRevisions:
+          incoming.documentRevisions !== undefined
+            ? incoming.documentRevisions
+            : existing.documentRevisions,
+      });
+      updated++;
+    } else {
+      indexByCode.set(key, result.length);
+      result.push(incoming);
+      added++;
+    }
+  });
+
+  return { projects: result, added, updated };
+}
+
+
+

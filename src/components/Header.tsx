@@ -1,118 +1,328 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Role } from '../types';
-import { Bell, Search, Menu, ChevronDown, Download, FileSpreadsheet, FileText } from 'lucide-react';
+import { AppView, Project, Section, UserAccount, UserPermissions } from '../types';
+import {
+  Bell,
+  Search,
+  Menu,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  FileJson,
+  Calendar,
+  AlertTriangle,
+  Database,
+  LogOut,
+  X,
+} from 'lucide-react';
 
 interface HeaderProps {
-  currentRole: Role;
-  onRoleChange: (role: Role) => void;
+  currentUser: UserAccount;
+  permissions: UserPermissions;
+  onLogout: () => void;
   searchTerm: string;
   onSearchChange: (term: string) => void;
   onMenuClick: () => void;
   onExport: (format: 'excel' | 'pdf') => void;
+  selectedYear: string;
+  availableYears: string[];
+  onYearChange: (year: string) => void;
+  activeView: AppView;
+  currentSection?: Section;
+  delayedProjects: Project[];
+  onNavigateToDelays: () => void;
+  isExporting?: boolean;
+  onOpenYearManager: () => void;
+  onExportJSON: () => void | Promise<unknown>;
+  onSearchSubmit?: () => void;
 }
 
-const ROLES: Role[] = [
-  'Manager R&D',
-  'Section Head R&D',
-  'Sr. Staff R&D',
-  'Admin Staff & Lab Staff'
-];
+const VIEW_LABELS: Record<AppView, string> = {
+  dashboard: 'Dashboard',
+  tracker: 'Projects Hub',
+  kpi: 'Performance KPI',
+  support: 'Support Data KPI',
+  team: 'Tim & Akun',
+};
 
-export function Header({ currentRole, onRoleChange, searchTerm, onSearchChange, onMenuClick, onExport }: HeaderProps) {
+export function Header({
+  currentUser,
+  permissions,
+  onLogout,
+  searchTerm,
+  onSearchChange,
+  onMenuClick,
+  onExport,
+  selectedYear,
+  availableYears,
+  onYearChange,
+  activeView,
+  currentSection = 'All',
+  delayedProjects,
+  onNavigateToDelays,
+  isExporting = false,
+  onOpenYearManager,
+  onExportJSON,
+  onSearchSubmit,
+}: HeaderProps) {
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const notifMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
         setIsExportOpen(false);
       }
+      if (notifMenuRef.current && !notifMenuRef.current.contains(event.target as Node)) {
+        setIsNotifOpen(false);
+      }
     }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const exportLabel = activeView === 'kpi' ? 'Export KPI' : 'Export';
+  const roleSubtitle =
+    currentUser.section === 'All'
+      ? currentUser.role
+      : `${currentUser.section} · ${currentUser.role}`;
+
   return (
-    <header className="h-14 bg-white border-b border-slate-200 px-4 md:px-6 flex items-center justify-between shrink-0">
-      <div className="flex items-center gap-4 md:gap-6">
-        <div className="flex items-center gap-2 md:gap-4">
-          <button onClick={onMenuClick} className="p-1 -ml-1 text-slate-500 hover:bg-slate-100 rounded-md lg:hidden">
-            <Menu className="w-5 h-5" />
-          </button>
-          <h1 className="font-semibold text-base md:text-lg hidden xl:block">R&D Performance Hub</h1>
-          <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded text-[10px] font-mono hidden xl:inline-block">v4.0.2</span>
+    <header className="h-14 bg-white border-b border-slate-200/90 px-4 md:px-6 flex items-center justify-between gap-3 shrink-0">
+      {/* Left Zone: Contextual Breadcrumb + Year Scope */}
+      <div className="flex items-center gap-2.5 md:gap-3 min-w-0">
+        <button
+          type="button"
+          onClick={onMenuClick}
+          aria-label="Open navigation menu"
+          className="p-1.5 -ml-1 text-slate-500 hover:bg-slate-100 rounded-md lg:hidden shrink-0"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+
+        {/* ClickUp-style Breadcrumb */}
+        <div className="hidden sm:flex items-center gap-1.5 text-[13px] min-w-0">
+          <span className="font-semibold text-slate-900 whitespace-nowrap">
+            {VIEW_LABELS[activeView]}
+          </span>
+          {activeView === 'tracker' && (
+            <>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+              <span className="text-slate-500 font-medium whitespace-nowrap truncate">
+                {currentSection === 'All' ? 'All Sections' : `Section ${currentSection}`}
+              </span>
+            </>
+          )}
         </div>
-        
-        <div className="hidden sm:flex flex-col ml-2">
-          <button className="flex items-center gap-1 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-md hover:bg-slate-100 transition-colors">
-            Period: This Month (May 2024)
-            <ChevronDown className="w-3 h-3 ml-1" />
-          </button>
-          <span className="text-[9px] text-slate-400 mt-0.5 ml-1">Last synchronized: Today, 10:30 AM</span>
+
+        <div className="h-4 w-px bg-slate-200 hidden sm:block shrink-0" />
+
+        <div className="flex items-center gap-1.5 bg-[#F7F8FA] border border-slate-200/90 hover:border-slate-300 rounded-lg px-2.5 py-1.5 shrink-0 transition-colors">
+          <Calendar className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
+          <label htmlFor="global-year-filter" className="sr-only">
+            Filter Tahun
+          </label>
+          <select
+            id="global-year-filter"
+            aria-label="Filter Tahun"
+            value={selectedYear}
+            onChange={(e) => onYearChange(e.target.value)}
+            className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer tabular-nums"
+          >
+            {availableYears.map((yr) => (
+              <option key={yr} value={yr}>
+                Year {yr}
+              </option>
+            ))}
+          </select>
         </div>
+
+        {permissions.canExportBackupJSON && (
+          <button
+            type="button"
+            onClick={onOpenYearManager}
+            aria-label="Kelola Tahun & Backup JSON"
+            title={
+              permissions.canManageYears
+                ? 'Tambah/hapus tahun atau simpan/pulihkan backup JSON per tahun'
+                : 'Lihat kapasitas data dan unduh backup JSON per tahun'
+            }
+            className="flex items-center gap-1.5 bg-white border border-slate-200/90 hover:border-[#5B52F0]/40 hover:bg-[#EEF0FF]/60 text-slate-700 hover:text-[#4338CA] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+          >
+            <Database className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
+            <span className="hidden md:inline">Tahun &amp; JSON</span>
+          </button>
+        )}
       </div>
-      
-      <div className="flex items-center gap-2 md:gap-4">
+
+      {/* Right Zone: Search, Export, Delay Alerts, Account */}
+      <div className="flex items-center gap-2 md:gap-2.5 shrink-0">
         <div className="relative">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input 
-            type="text" 
-            placeholder="Search..." 
+          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+          <input
+            type="text"
+            aria-label="Search projects"
+            placeholder="Search project..."
             value={searchTerm}
             onChange={(e) => onSearchChange(e.target.value)}
-            className="w-24 sm:w-40 lg:w-48 pl-9 pr-4 py-1.5 rounded-md border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-slate-200 transition-all"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && activeView !== 'tracker' && onSearchSubmit) {
+                onSearchSubmit();
+              }
+            }}
+            className="w-32 sm:w-44 lg:w-52 pl-8 pr-7 py-1.5 rounded-lg border border-slate-200/90 bg-[#F7F8FA] text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-all"
           />
+          {searchTerm && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => onSearchChange('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
         </div>
-        
+
         <div className="relative" ref={exportMenuRef}>
-          <button 
-            onClick={() => setIsExportOpen(!isExportOpen)} 
-            className="flex items-center gap-1.5 bg-slate-800 text-white hover:bg-slate-700 p-1.5 sm:px-3 sm:py-1.5 rounded-md text-xs font-semibold transition-colors"
+          <button
+            type="button"
+            onClick={() => setIsExportOpen(!isExportOpen)}
+            disabled={isExporting}
+            className="flex items-center gap-1.5 bg-white border border-slate-200/90 text-slate-700 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-60 disabled:cursor-not-allowed px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline-block">Export Report</span>
-            <ChevronDown className="w-3 h-3 opacity-70 hidden sm:block" />
+            <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <span className="hidden sm:inline">{isExporting ? 'Exporting...' : exportLabel}</span>
+            <ChevronDown className="w-3 h-3 text-slate-400 hidden sm:block" />
           </button>
-          
+
           {isExportOpen && (
-            <div className="absolute right-0 top-full mt-1 w-40 bg-white border border-slate-200 shadow-lg rounded-lg py-1 z-50">
-              <button 
-                onClick={() => { onExport('excel'); setIsExportOpen(false); }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left"
+            <div className="absolute right-0 top-full mt-1.5 w-48 bg-white border border-slate-200 shadow-lg rounded-xl py-1.5 z-50">
+              <button
+                type="button"
+                onClick={() => {
+                  onExport('excel');
+                  setIsExportOpen(false);
+                }}
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left"
               >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                Export as Excel
+                <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                {activeView === 'kpi' ? 'Export KPI (Excel)' : 'Export Projects (Excel)'}
               </button>
-              <button 
-                onClick={() => { onExport('pdf'); setIsExportOpen(false); }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left"
+              <button
+                type="button"
+                onClick={() => {
+                  onExport('pdf');
+                  setIsExportOpen(false);
+                }}
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left"
               >
-                <FileText className="w-4 h-4 text-rose-600" />
-                Export as PDF
+                <FileText className="w-4 h-4 text-rose-600 shrink-0" />
+                {activeView === 'kpi' ? 'Export KPI (PDF)' : 'Export Projects (PDF)'}
               </button>
+              {permissions.canExportBackupJSON && (
+                <>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onExportJSON();
+                      setIsExportOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left"
+                  >
+                    <FileJson className="w-4 h-4 text-[#5B52F0] shrink-0" />
+                    Save JSON ({selectedYear})
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
 
-        <button className="relative text-slate-400 hover:text-slate-600 transition-colors hidden sm:block">
-          <Bell className="w-5 h-5" />
-          <span className="absolute top-0 right-0 w-2 h-2 bg-red-500 rounded-full border border-white"></span>
-        </button>
-        
-        <div className="relative border-l border-slate-200 pl-2 md:pl-4 flex items-center gap-2 md:gap-3">
-          <select 
-            value={currentRole}
-            onChange={(e) => onRoleChange(e.target.value as Role)}
-            className="bg-slate-100 border-none rounded-md px-2 md:px-3 py-1.5 text-[10px] md:text-xs font-medium focus:ring-2 focus:ring-slate-200 cursor-pointer max-w-[90px] lg:max-w-none"
+        <div className="relative hidden sm:block" ref={notifMenuRef}>
+          <button
+            type="button"
+            onClick={() => setIsNotifOpen(!isNotifOpen)}
+            aria-label="Delay alerts"
+            className="relative p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors"
           >
-            {ROLES.map((role) => (
-              <option key={role} value={role}>{role}</option>
-            ))}
-          </select>
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 md:w-8 md:h-8 rounded-full bg-slate-200 flex items-center justify-center text-[10px] md:text-xs font-bold text-slate-700 shrink-0">AM</div>
-            <span className="text-xs font-medium text-slate-700 hidden lg:block whitespace-nowrap">Ananda Melia</span>
+            <Bell className="w-4 h-4" />
+            {delayedProjects.length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 bg-rose-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center tabular-nums">
+                {delayedProjects.length}
+              </span>
+            )}
+          </button>
+
+          {isNotifOpen && (
+            <div className="absolute right-0 top-full mt-1.5 w-72 bg-white border border-slate-200 shadow-lg rounded-xl overflow-hidden z-50">
+              <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-800">SLA Delay Alerts</span>
+                <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                  {delayedProjects.length} project
+                </span>
+              </div>
+              {delayedProjects.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-500">
+                  Tidak ada proyek yang mengalami keterlambatan pada periode ini.
+                </div>
+              ) : (
+                <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                  {delayedProjects.slice(0, 6).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setIsNotifOpen(false);
+                        onNavigateToDelays();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-start gap-2.5"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800 truncate">
+                          {p.namaProject}
+                        </p>
+                        <p className="text-[11px] text-rose-600 font-medium tabular-nums">
+                          {p.kodeProject} · Delay {p.delayDays} hari kerja
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Logged-in User Profile + Logout */}
+        <div className="border-l border-slate-200/90 pl-2 md:pl-3 flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-full bg-[#5B52F0] text-white flex items-center justify-center text-[11px] font-bold shrink-0">
+              {currentUser.initials}
+            </div>
+            <div className="hidden xl:flex flex-col leading-tight min-w-0">
+              <span className="text-xs font-semibold text-slate-800 truncate max-w-[140px]">
+                {currentUser.fullName}
+              </span>
+              <span className="text-[11px] text-slate-500 whitespace-nowrap">{roleSubtitle}</span>
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={onLogout}
+            aria-label="Keluar atau ganti akun"
+            title="Keluar / Ganti Akun"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 hover:text-slate-900 text-slate-600 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Keluar</span>
+          </button>
         </div>
       </div>
     </header>
