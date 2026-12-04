@@ -30,14 +30,14 @@ export function SectionScorecardPanel({
   return (
     <section
       aria-label="Section Health Scorecard"
-      className="bg-white border border-slate-200/80 rounded-xl p-5 sm:p-6 flex flex-col gap-4"
+      className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5 sm:gap-4"
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
-          <h2 className="text-[15px] font-semibold text-slate-900">
+          <h2 className="text-[15px] font-bold text-slate-900">
             Perbandingan Kesehatan Section R&amp;D
           </h2>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-500 mt-0.5">
             Klik section untuk memfilter seluruh Dashboard ke section terkait
           </p>
         </div>
@@ -53,7 +53,7 @@ export function SectionScorecardPanel({
       </div>
 
       {/* Mobile Card List (< md) */}
-      <div className="md:hidden divide-y divide-slate-100 -mx-5 sm:-mx-6">
+      <div className="md:hidden divide-y divide-slate-100 -mx-4">
         {visibleRows.map((row) => {
           const isSelected = currentSection === row.section;
           const slaColor =
@@ -71,7 +71,7 @@ export function SectionScorecardPanel({
               type="button"
               onClick={() => onSelectSection(isSelected ? 'All' : row.section)}
               className={cn(
-                'w-full px-5 sm:px-6 py-3.5 text-left transition-colors flex flex-col gap-2 cursor-pointer',
+                'w-full px-4 py-3 text-left transition-colors flex flex-col gap-2 cursor-pointer',
                 isSelected ? 'bg-[#EEF0FF]/55' : 'hover:bg-slate-50/80 active:bg-slate-100/70'
               )}
             >
@@ -140,18 +140,18 @@ export function SectionScorecardPanel({
       </div>
 
       {/* Desktop Table (>= md) */}
-      <div className="hidden md:block overflow-x-auto -mx-5 sm:-mx-6 px-5 sm:px-6">
+      <div className="hidden md:block overflow-x-auto -mx-5 px-5">
         <table className="w-full text-left border-collapse min-w-[740px]">
           <thead>
-            <tr className="border-b border-slate-100 text-[11px] font-medium text-slate-500">
-              <th className="py-2.5 pr-3 font-medium">Section</th>
-              <th className="py-2.5 px-3 text-right font-medium">Total</th>
-              <th className="py-2.5 px-3 text-right font-medium">Selesai</th>
-              <th className="py-2.5 px-3 text-right font-medium">On-Going</th>
-              <th className="py-2.5 px-3 text-right font-medium">Overdue</th>
-              <th className="py-2.5 px-3 text-right font-medium">On-Time SLA</th>
-              <th className="py-2.5 px-3 text-right font-medium">Delay Aktif</th>
-              <th className="py-2.5 pl-3 text-right font-medium">Avg KPI YTD</th>
+            <tr className="border-b border-slate-100 text-[11px] font-semibold text-slate-500">
+              <th className="py-2 pr-3">Section</th>
+              <th className="py-2 px-3 text-right">Total</th>
+              <th className="py-2 px-3 text-right">Selesai</th>
+              <th className="py-2 px-3 text-right">On-Going</th>
+              <th className="py-2 px-3 text-right">Overdue</th>
+              <th className="py-2 px-3 text-right">On-Time SLA</th>
+              <th className="py-2 px-3 text-right">Delay Aktif</th>
+              <th className="py-2 pl-3 text-right">Avg KPI YTD</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -171,10 +171,10 @@ export function SectionScorecardPanel({
                   key={row.section}
                   className={cn(
                     'transition-colors group',
-                    isSelected ? 'bg-[#EEF0FF]/55' : 'hover:bg-slate-50/70'
+                    isSelected ? 'bg-[#EEF0FF]/55' : 'hover:bg-slate-50/80'
                   )}
                 >
-                  <td className="py-3 pr-3">
+                  <td className="py-2.5 pr-3">
                     <button
                       type="button"
                       onClick={() =>
@@ -182,7 +182,7 @@ export function SectionScorecardPanel({
                       }
                       className="text-left focus:outline-none cursor-pointer flex items-center gap-2"
                     >
-                      <span className="font-mono text-xs font-semibold text-slate-900 group-hover:text-[#5B52F0]">
+                      <span className="font-mono text-xs font-bold text-slate-900 group-hover:text-[#5B52F0]">
                         {row.section}
                       </span>
                       <span className="text-xs text-slate-500 truncate max-w-[180px]">
@@ -191,30 +191,30 @@ export function SectionScorecardPanel({
                       <ArrowUpRight className="w-3 h-3 text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
                     </button>
                   </td>
-                  <td className="py-3 px-3 text-right text-xs font-semibold text-slate-900 tabular-nums">
+                  <td className="py-2.5 px-3 text-right text-xs font-bold text-slate-900 tabular-nums">
                     {row.totalProjects}
                   </td>
-                  <td className="py-3 px-3 text-right text-xs text-slate-700 tabular-nums">
+                  <td className="py-2.5 px-3 text-right text-xs text-slate-700 tabular-nums">
                     {row.completedCount}{' '}
                     <span className="text-slate-400">({row.completionRate}%)</span>
                   </td>
-                  <td className="py-3 px-3 text-right text-xs text-slate-700 tabular-nums">
+                  <td className="py-2.5 px-3 text-right text-xs text-slate-700 tabular-nums">
                     {row.ongoingCount}
                   </td>
-                  <td className="py-3 px-3 text-right text-xs font-semibold tabular-nums">
+                  <td className="py-2.5 px-3 text-right text-xs font-semibold tabular-nums">
                     <span className={row.overdueCount > 0 ? 'text-rose-700' : 'text-slate-400'}>
                       {row.overdueCount}
                     </span>
                   </td>
-                  <td className={cn('py-3 px-3 text-right text-xs font-semibold tabular-nums', slaColor)}>
+                  <td className={cn('py-2.5 px-3 text-right text-xs font-semibold tabular-nums', slaColor)}>
                     {row.totalProjects > 0 ? `${row.onTimeSlaRate.toFixed(1)}%` : '—'}
                   </td>
-                  <td className="py-3 px-3 text-right text-xs tabular-nums">
+                  <td className="py-2.5 px-3 text-right text-xs tabular-nums">
                     <span className={row.activeDelayDays > 0 ? 'font-semibold text-rose-700' : 'text-slate-400'}>
                       {row.activeDelayDays > 0 ? `${row.activeDelayDays} hr` : '0 hr'}
                     </span>
                   </td>
-                  <td className="py-3 pl-3 text-right text-xs font-semibold text-slate-800 tabular-nums">
+                  <td className="py-2.5 pl-3 text-right text-xs font-bold text-slate-800 tabular-nums">
                     {row.totalProjects > 0 ? row.avgKpiYtd.toFixed(1) : '—'}
                   </td>
                 </tr>

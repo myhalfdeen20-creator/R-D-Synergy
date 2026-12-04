@@ -43,6 +43,16 @@ interface TeamManagementProps {
 
 const ROLES: Role[] = ['PIC / Staff', 'Section Head', 'Admin R&D', 'Manager R&D'];
 
+const SECTION_BADGE_STYLES: Record<Section, string> = {
+  All: 'bg-[#EEF0FF] text-[#4338CA]',
+  NPL: 'bg-blue-100 text-blue-700',
+  RTL: 'bg-emerald-100 text-emerald-700',
+  IMP: 'bg-amber-100 text-amber-700',
+  MTPP: 'bg-violet-100 text-violet-700',
+  LAB: 'bg-cyan-100 text-cyan-700',
+  ADM: 'bg-rose-100 text-rose-700',
+};
+
 export function TeamManagement({
   users,
   allProjects,
@@ -388,63 +398,63 @@ export function TeamManagement({
   }, [handoverUser, users]);
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#F8F9FB] p-4 sm:p-6">
+    <div className="flex-1 overflow-y-auto bg-[#F7F8FA] p-4 md:p-6">
       <div className="max-w-6xl mx-auto space-y-5">
         {/* Page Header & Primary CTA */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h1 className="text-[17px] sm:text-lg font-semibold text-slate-900 tracking-tight">
+            <h1 className="text-lg md:text-xl font-bold text-slate-900 tracking-tight">
               Manajemen Tim &amp; Akun R&amp;D
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
               Kelola PIC, Section Head, dan Manager R&amp;D — tambah anggota baru, mutasi section,
               atau nonaktifkan akun resign dengan serah terima proyek otomatis
-              {selectedYear && selectedYear !== 'All' ? ` (beban ditampilkan untuk tahun ${selectedYear})` : ''}.
+              {selectedYear ? ` (beban ditampilkan untuk tahun ${selectedYear})` : ''}.
             </p>
           </div>
           <button
             type="button"
             onClick={openAddModal}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0"
           >
             <UserPlus className="w-3.5 h-3.5" />
             Tambah Anggota
           </button>
         </div>
 
-        {/* Calm Typographic Summary KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="bg-white border border-slate-200/80 rounded-xl px-4 py-3.5">
-            <div className="text-xs font-medium text-slate-500">Total Terdaftar</div>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
-              <span className="text-2xl font-bold text-slate-900 tabular-nums leading-none">
+        {/* Summary KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3">
+            <div className="text-[11px] font-medium text-slate-500">Total Terdaftar</div>
+            <div className="mt-1 flex items-baseline justify-between">
+              <span className="text-2xl font-bold text-slate-900 tabular-nums">
                 {summary.total}
               </span>
-              <span className="text-[11px] text-slate-400">akun</span>
+              <span className="text-[11px] text-slate-400">1 dokumen tim</span>
             </div>
           </div>
-          <div className="bg-white border border-slate-200/80 rounded-xl px-4 py-3.5">
-            <div className="text-xs font-medium text-slate-500">Anggota Aktif</div>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
-              <span className="text-2xl font-bold text-slate-900 tabular-nums leading-none">
+          <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3">
+            <div className="text-[11px] font-medium text-slate-500">Anggota Aktif</div>
+            <div className="mt-1 flex items-baseline justify-between">
+              <span className="text-2xl font-bold text-emerald-700 tabular-nums">
                 {summary.active}
               </span>
-              <span className="text-[11px] text-emerald-700 font-medium">Aktif login &amp; PIC</span>
+              <span className="text-[11px] text-emerald-600 font-medium">Dapat login &amp; PIC</span>
             </div>
           </div>
-          <div className="bg-white border border-slate-200/80 rounded-xl px-4 py-3.5">
-            <div className="text-xs font-medium text-slate-500">Nonaktif (Resign)</div>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
-              <span className="text-2xl font-bold text-slate-700 tabular-nums leading-none">
+          <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3">
+            <div className="text-[11px] font-medium text-slate-500">Nonaktif (Resign)</div>
+            <div className="mt-1 flex items-baseline justify-between">
+              <span className="text-2xl font-bold text-slate-600 tabular-nums">
                 {summary.inactive}
               </span>
               <span className="text-[11px] text-slate-400">Histori KPI aman</span>
             </div>
           </div>
-          <div className="bg-white border border-slate-200/80 rounded-xl px-4 py-3.5">
-            <div className="text-xs font-medium text-slate-500">Pimpinan Aktif</div>
-            <div className="mt-2 flex items-baseline justify-between gap-2">
-              <span className="text-2xl font-bold text-slate-900 tabular-nums leading-none">
+          <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3">
+            <div className="text-[11px] font-medium text-slate-500">Pimpinan Aktif</div>
+            <div className="mt-1 flex items-baseline justify-between">
+              <span className="text-2xl font-bold text-[#4338CA] tabular-nums">
                 {summary.activeManagers + summary.activeHeads}
               </span>
               <span className="text-[11px] text-slate-500 tabular-nums">
@@ -541,7 +551,7 @@ export function TeamManagement({
 
         {/* Grouped Team Directory */}
         {groupedUsers.length === 0 ? (
-          <div className="bg-white border border-slate-200/80 rounded-xl p-10 text-center space-y-2">
+          <div className="bg-white border border-slate-200/90 rounded-xl p-10 text-center space-y-2">
             <Users className="w-7 h-7 text-slate-300 mx-auto" />
             <p className="text-sm font-semibold text-slate-700">
               Tidak ada anggota yang sesuai filter
@@ -555,11 +565,11 @@ export function TeamManagement({
             {groupedUsers.map((group) => (
               <section
                 key={group.key}
-                className="bg-white border border-slate-200/80 rounded-xl overflow-hidden"
+                className="bg-white border border-slate-200/90 rounded-xl overflow-hidden"
               >
-                <div className="px-4 py-3 bg-[#FAFAFC] border-b border-slate-200/75 flex items-center justify-between gap-2">
+                <div className="px-4 py-3 bg-[#FBFBFD] border-b border-slate-200/80 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <h2 className="text-[13px] font-semibold text-slate-900">{group.title}</h2>
+                    <h2 className="text-[13px] font-bold text-slate-800">{group.title}</h2>
                     <span className="text-xs text-slate-300" aria-hidden="true">
                       ·
                     </span>
@@ -572,18 +582,14 @@ export function TeamManagement({
 
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[780px] text-xs text-left border-collapse">
-                    <thead className="bg-white text-slate-400 border-b border-slate-100 text-[11px] font-medium">
+                    <thead className="bg-white text-slate-400 border-b border-slate-100 text-[11px] font-semibold">
                       <tr>
-                        <th className="px-4 py-2.5 font-medium">Nama &amp; Email</th>
-                        <th className="px-3 py-2.5 w-28 font-medium">Kode PIC</th>
-                        <th className="px-3 py-2.5 w-44 font-medium">Peran &amp; Jabatan</th>
-                        <th className="px-3 py-2.5 w-44 font-medium">
-                          {selectedYear && selectedYear !== 'All'
-                            ? `Beban Proyek (${selectedYear})`
-                            : 'Beban Proyek (Semua Thn)'}
-                        </th>
-                        <th className="px-3 py-2.5 w-28 font-medium">Status</th>
-                        <th className="px-4 py-2.5 w-48 text-right font-medium">Aksi</th>
+                        <th className="px-4 py-2.5">Nama &amp; Email</th>
+                        <th className="px-3 py-2.5 w-28">Kode PIC</th>
+                        <th className="px-3 py-2.5 w-44">Peran &amp; Jabatan</th>
+                        <th className="px-3 py-2.5 w-44">Beban Proyek (Semua Thn)</th>
+                        <th className="px-3 py-2.5 w-28">Status</th>
+                        <th className="px-4 py-2.5 w-48 text-right">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -601,19 +607,19 @@ export function TeamManagement({
                             data-testid={`team-row-${member.id}`}
                             className={cn(
                               'transition-colors',
-                              active ? 'bg-white hover:bg-slate-50/70' : 'bg-slate-50/60 text-slate-400'
+                              active ? 'bg-white hover:bg-[#F5F6FB]' : 'bg-slate-50/60 text-slate-400'
                             )}
                           >
-                            <td className="px-4 py-3">
+                            <td className="px-4 py-2.5">
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <div
                                   className={cn(
-                                    'w-8 h-8 rounded-lg font-semibold text-xs flex items-center justify-center shrink-0',
+                                    'w-8 h-8 rounded-lg font-bold text-xs flex items-center justify-center shrink-0',
                                     !active
                                       ? 'bg-slate-200 text-slate-500'
                                       : member.role === 'Manager R&D'
                                       ? 'bg-[#5B52F0] text-white'
-                                      : 'bg-slate-100 text-slate-700'
+                                      : SECTION_BADGE_STYLES[member.section]
                                   )}
                                 >
                                   {member.initials}

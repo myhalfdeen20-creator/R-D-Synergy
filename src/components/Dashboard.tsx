@@ -19,9 +19,12 @@ import {
 } from 'recharts';
 import {
   Filter,
+  Calendar,
   CheckCircle2,
   AlertTriangle,
+  TrendingUp,
   ArrowUpRight,
+  ShieldCheck,
   ChevronDown,
 } from 'lucide-react';
 import {
@@ -303,12 +306,12 @@ export function Dashboard({
 
   const slaTone =
     stats.totalProjects === 0
-      ? { text: 'text-slate-500', label: 'Belum ada data' }
+      ? { text: 'text-slate-500', label: 'Belum ada data', bg: 'bg-slate-100', icon: 'text-slate-500' }
       : onTimeSlaRate >= 85
-      ? { text: 'text-emerald-700', label: 'Sesuai target ≥85%' }
+      ? { text: 'text-emerald-700', label: 'Sesuai target ≥85%', bg: 'bg-emerald-50', icon: 'text-emerald-600' }
       : onTimeSlaRate >= 70
-      ? { text: 'text-amber-700', label: 'Di bawah target 85%' }
-      : { text: 'text-rose-700', label: 'Kritis (<70%)' };
+      ? { text: 'text-amber-700', label: 'Di bawah target 85%', bg: 'bg-amber-50', icon: 'text-amber-600' }
+      : { text: 'text-rose-700', label: 'Kritis (<70%)', bg: 'bg-rose-50', icon: 'text-rose-600' };
 
   const dashboardTabs: { id: DashboardTab; label: string; desktopLabel: string }[] = [
     {
@@ -347,7 +350,7 @@ export function Dashboard({
   const activePeriodLabel =
     PERIOD_LABELS.find((p) => p.id === periodFilter)?.label ?? 'Full Year';
   const activeScopeLabel =
-    scopeFilter === 'ALL' ? 'Semua' : scopeFilter === 'MAIN' ? 'Main' : 'Additional';
+    scopeFilter === 'ALL' ? 'Semua Tipe' : scopeFilter === 'MAIN' ? 'Main' : 'Additional';
 
   const mobileFilterSummaryParts = [
     currentSection === 'All' ? 'All Sections' : currentSection,
@@ -357,189 +360,56 @@ export function Dashboard({
   ];
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#F8F9FB]">
-      {/* ClickUp-style Flush Single-Row View & Filter Bar */}
-      <div className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0">
-        <div className="max-w-[1360px] mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-2">
-          {/* Left: Clean Underline View Tabs */}
-          <div className="flex items-center justify-between gap-2">
-            <div
-              role="tablist"
-              aria-label="Tampilan Dashboard"
-              className="flex items-center gap-5 sm:gap-6 overflow-x-auto"
-            >
-              {dashboardTabs.map((tab) => {
-                const isSelected = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => setActiveTab(tab.id)}
-                    className={cn(
-                      'relative py-3 text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-[#5B52F0]',
-                      isSelected
-                        ? 'font-semibold text-slate-900'
-                        : 'font-medium text-slate-500 hover:text-slate-800'
-                    )}
-                  >
-                    <span className="sm:hidden">{tab.label}</span>
-                    <span className="hidden sm:inline">{tab.desktopLabel}</span>
-                    {isSelected && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-x-0 bottom-0 h-[2px] bg-[#5B52F0] rounded-full"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Mobile Filter Drawer Trigger (< lg) */}
-            <div className="flex lg:hidden items-center gap-1.5 shrink-0 py-1.5">
-              {hasActiveFilters && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScopeFilter('ALL');
-                    setPeriodFilter('FULL_YEAR');
-                    setSelectedPIC('All');
-                  }}
-                  className="text-xs font-medium text-slate-500 hover:text-slate-800 px-1.5 py-1 cursor-pointer"
-                >
-                  Reset
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setIsMobileFilterOpen((prev) => !prev)}
-                aria-expanded={isMobileFilterOpen}
-                aria-controls="dashboard-filter-panel"
-                className={cn(
-                  'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer',
-                  isMobileFilterOpen || activeFilterCount > 0
-                    ? 'border-[#5B52F0]/40 bg-[#EEF0FF]/70 text-[#4338CA]'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                )}
-              >
-                <Filter className="w-3.5 h-3.5 shrink-0" />
-                <span className="tabular-nums">
-                  Filter{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
-                </span>
-                <ChevronDown
-                  className={cn(
-                    'w-3.5 h-3.5 transition-transform',
-                    isMobileFilterOpen && 'rotate-180'
-                  )}
-                />
-              </button>
-            </div>
-          </div>
-
-          {/* Right (Desktop lg+): Quiet Inline Filter Controls on Same Row */}
+    <div
+      ref={scrollContainerRef}
+      className="flex-1 p-3 sm:p-4 md:p-6 overflow-y-auto min-h-0 flex flex-col gap-3.5 sm:gap-5 bg-[#F7F8FA]"
+    >
+      {/* ClickUp-style Control Tower Toolbar: View Tabs + Responsive Filter Strip */}
+      <div className="bg-white rounded-xl border border-slate-200/90 flex flex-col shrink-0">
+        {/* Row 1: Structured View Tabs + Context Summary */}
+        <div className="px-3 sm:px-4 py-2 sm:py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100">
           <div
-            id="dashboard-filter-panel"
+            role="tablist"
+            aria-label="Tampilan Dashboard"
             className={cn(
-              'py-2.5 lg:py-0 border-t border-slate-100 lg:border-t-0 flex-col lg:flex-row lg:items-center gap-2',
-              isMobileFilterOpen ? 'flex' : 'hidden lg:flex'
+              'grid sm:inline-flex items-center gap-1 bg-[#F3F4F8] p-1 rounded-lg w-full sm:w-auto',
+              dashboardTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
             )}
           >
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
-              <label htmlFor="dashboard-section-filter" className="sr-only">
-                Section
-              </label>
-              <select
-                id="dashboard-section-filter"
-                aria-label="Section"
-                value={currentSection}
-                disabled={accessibleSections.length <= 1}
-                onChange={(e) => onSectionChange(e.target.value as Section)}
-                className="bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
-              >
-                {accessibleSections.map((sec) => (
-                  <option key={sec} value={sec}>
-                    {sec === 'All' ? 'All Sections' : `Section ${sec}`}
-                  </option>
-                ))}
-              </select>
+            {dashboardTabs.map((tab) => {
+              const isSelected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={cn(
+                    'px-2 sm:px-3.5 py-2 sm:py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 text-center cursor-pointer',
+                    isSelected
+                      ? 'bg-white text-[#4338CA] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  )}
+                >
+                  <span className="sm:hidden">{tab.label}</span>
+                  <span className="hidden sm:inline">{tab.desktopLabel}</span>
+                </button>
+              );
+            })}
+          </div>
 
-              {isManagerOrLead && (
-                <>
-                  <label htmlFor="dashboard-pic-filter" className="sr-only">
-                    PIC
-                  </label>
-                  <select
-                    id="dashboard-pic-filter"
-                    aria-label="PIC"
-                    value={selectedPIC}
-                    onChange={(e) => setSelectedPIC(e.target.value)}
-                    className="bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors cursor-pointer"
-                  >
-                    <option value="All">All PICs</option>
-                    {allPICsList.map((pic) => (
-                      <option key={pic} value={pic}>
-                        {pic}
-                      </option>
-                    ))}
-                  </select>
-                </>
-              )}
+          <div className="hidden sm:block text-xs text-slate-500 tabular-nums whitespace-nowrap shrink-0">
+            Periode {selectedYear === 'All' ? 'Semua Tahun' : selectedYear} · Target SLA 85% · KPI Ideal 80.0
+          </div>
+        </div>
 
-              <label htmlFor="dashboard-period-filter" className="sr-only">
-                Periode
-              </label>
-              <select
-                id="dashboard-period-filter"
-                aria-label="Periode"
-                value={periodFilter}
-                onChange={(e) => setPeriodFilter(e.target.value as DashboardPeriodFilter)}
-                className={cn(
-                  'bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors cursor-pointer',
-                  isManagerOrLead && 'col-span-2 sm:col-span-1'
-                )}
-              >
-                {PERIOD_LABELS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-
-              <div className="hidden lg:block h-4 w-px bg-slate-200 mx-0.5" />
-
-              {/* Compact Scope Switcher */}
-              <div
-                role="group"
-                aria-label="Filter tipe project Main atau Additional"
-                className="col-span-2 sm:col-span-1 grid grid-cols-3 sm:inline-flex items-center gap-0.5 bg-slate-100/80 p-0.5 rounded-lg"
-              >
-                {(
-                  [
-                    { id: 'ALL', label: 'Semua' },
-                    { id: 'MAIN', label: 'Main' },
-                    { id: 'ADDITIONAL', label: 'Additional' },
-                  ] as { id: DashboardScopeFilter; label: string }[]
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-pressed={scopeFilter === item.id}
-                    onClick={() => setScopeFilter(item.id)}
-                    className={cn(
-                      'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 text-center cursor-pointer',
-                      scopeFilter === item.id
-                        ? 'bg-white text-slate-900 font-semibold shadow-2xs'
-                        : 'text-slate-500 hover:text-slate-800'
-                    )}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
+        {/* Mobile Compact Filter Summary Bar (< md) */}
+        <div className="md:hidden px-3 py-2 flex items-center justify-between gap-2">
+          <span className="text-xs text-slate-600 truncate min-w-0">
+            {mobileFilterSummaryParts.join(' · ')}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
             {hasActiveFilters && (
               <button
                 type="button"
@@ -548,546 +418,679 @@ export function Dashboard({
                   setPeriodFilter('FULL_YEAR');
                   setSelectedPIC('All');
                 }}
-                className="hidden lg:inline-block text-xs font-medium text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer ml-1"
+                className="text-xs font-semibold text-slate-500 hover:text-slate-800 px-1.5 py-1 cursor-pointer"
               >
                 Reset
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setIsMobileFilterOpen((prev) => !prev)}
+              aria-expanded={isMobileFilterOpen}
+              aria-controls="dashboard-filter-panel"
+              className={cn(
+                'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                isMobileFilterOpen || activeFilterCount > 0
+                  ? 'border-[#5B52F0]/40 bg-[#EEF0FF]/70 text-[#4338CA]'
+                  : 'border-slate-200 bg-[#F7F8FA] text-slate-700 hover:bg-slate-100'
+              )}
+            >
+              <Filter className="w-3.5 h-3.5 shrink-0" />
+              <span className="tabular-nums">
+                Filter{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+              </span>
+              <ChevronDown
+                className={cn(
+                  'w-3.5 h-3.5 transition-transform',
+                  isMobileFilterOpen && 'rotate-180'
+                )}
+              />
+            </button>
           </div>
         </div>
 
-        {/* Mobile quiet active filter summary when collapsed */}
-        {!isMobileFilterOpen && activeFilterCount > 0 && (
-          <div className="lg:hidden pb-2 text-[11px] text-slate-500 truncate">
-            Aktif: {mobileFilterSummaryParts.join(' · ')}
-          </div>
-        )}
-      </div>
-
-      {/* Main Scrollable Content Canvas */}
-      <div
-        ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto min-h-0 px-4 sm:px-6 py-5 sm:py-6"
-      >
-        <div className="max-w-[1360px] mx-auto w-full flex flex-col gap-5 sm:gap-6">
-          {/* QUIET EXECUTIVE CONTEXT LINE (No boxed banner — calm 1-line orientation) */}
-          {activeTab === 'overview' && (
-            <div
-              role="status"
-              aria-label="Ringkasan harian dashboard"
-              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-0.5"
-            >
-              <div className="flex items-start sm:items-center gap-2 min-w-0 text-[13px] text-slate-600 leading-snug">
-                {summaryInsight.tone === 'healthy' ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
-                ) : (
-                  <AlertTriangle
-                    className={cn(
-                      'w-4 h-4 shrink-0 mt-0.5 sm:mt-0',
-                      summaryInsight.tone === 'critical' ? 'text-rose-500' : 'text-amber-500'
-                    )}
-                  />
-                )}
-                <span className="font-medium text-slate-800">
-                  {summaryInsight.headline}
-                </span>
-                <span aria-hidden="true" className="hidden xl:inline text-slate-300">
-                  ·
-                </span>
-                <span className="hidden xl:inline text-xs text-slate-500 tabular-nums">
-                  Periode {selectedYear === 'All' ? 'Semua Tahun' : selectedYear} · Target SLA 85%
-                </span>
-              </div>
-
-              {isManagerOrLead && teamWorkload.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('team')}
-                  className="self-start sm:self-center inline-flex items-center gap-1 text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Cek beban tim
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+        {/* Row 2: Multi-dimensional Filter Controls (Collapsible on < md, always inline on md+) */}
+        <div
+          id="dashboard-filter-panel"
+          className={cn(
+            'px-3 sm:px-4 py-2.5 border-t border-slate-100 md:border-t-0 flex-col md:flex-row md:flex-wrap md:items-center justify-between gap-2.5',
+            isMobileFilterOpen ? 'flex' : 'hidden md:flex'
           )}
+        >
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-x-3 sm:gap-y-2 w-full md:w-auto">
+            <div className="hidden md:flex items-center gap-1.5 text-slate-600 shrink-0">
+              <Filter className="w-3.5 h-3.5 text-[#5B52F0]" />
+              <span className="text-xs font-semibold text-slate-800">Filter</span>
+            </div>
 
-          {/* 4 CALM EXECUTIVE KPI CARDS (Zero rainbow icon boxes, crisp typographic hierarchy) */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-            <button
-              type="button"
-              onClick={() => navigateWithContext(null)}
-              className="bg-white border border-slate-200/80 rounded-xl p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 transition-colors group"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-slate-500 truncate">
-                  Total Project
-                </span>
-                <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-[#5B52F0] transition-colors shrink-0" />
-              </div>
-              <div className="mt-3">
-                <div className="flex items-baseline gap-2">
-                  <span className="text-2xl sm:text-[28px] font-bold tracking-tight text-slate-900 tabular-nums leading-none">
-                    {stats.totalProjects}
-                  </span>
-                  <span className="text-xs font-medium text-slate-400 whitespace-nowrap">
-                    project
-                  </span>
-                </div>
-                <div className="mt-2.5 text-xs text-slate-500 tabular-nums truncate">
-                  Main {portfolioMix.mainCount} · Add {portfolioMix.additionalCount}
-                </div>
-              </div>
-            </button>
+            <div className="h-4 w-px bg-slate-200 hidden md:block" />
 
-            <button
-              type="button"
-              onClick={() => navigateWithContext('Completed')}
-              className="bg-white border border-slate-200/80 rounded-xl p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 transition-colors group"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-slate-500 truncate">
-                  Project Selesai
-                </span>
-                <span className="text-xs font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
-                  {stats.completedPercentage}%
-                </span>
-              </div>
-              <div className="mt-3">
-                <div className="flex items-baseline gap-2">
-                  <span className="text-2xl sm:text-[28px] font-bold tracking-tight text-slate-900 tabular-nums leading-none">
-                    {stats.completedProjects}
-                  </span>
-                  <span className="text-xs font-medium text-slate-400 whitespace-nowrap">
-                    closed
-                  </span>
-                </div>
-                <div className="mt-2.5 text-xs text-slate-500 tabular-nums truncate">
-                  Aktif {stats.ongoingProjects + stats.overdueProjects} · Hold {stats.holdCancelProjects}
-                </div>
-              </div>
-            </button>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5">
+              <label
+                htmlFor="dashboard-section-filter"
+                className="text-[11px] sm:text-xs font-medium text-slate-500"
+              >
+                Section
+              </label>
+              <select
+                id="dashboard-section-filter"
+                value={currentSection}
+                disabled={accessibleSections.length <= 1}
+                onChange={(e) => onSectionChange(e.target.value as Section)}
+                className="w-full sm:w-auto bg-[#F7F8FA] border border-slate-200 rounded-lg px-2.5 py-2 sm:py-1.5 text-xs font-semibold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
+              >
+                {accessibleSections.map((sec) => (
+                  <option key={sec} value={sec}>
+                    {sec === 'All' ? 'All Sections' : sec}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-            <button
-              type="button"
-              onClick={handleFocusWatchlist}
-              className="bg-white border border-slate-200/80 rounded-xl p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 transition-colors group"
+            {isManagerOrLead && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5">
+                <label
+                  htmlFor="dashboard-pic-filter"
+                  className="text-[11px] sm:text-xs font-medium text-slate-500"
+                >
+                  PIC
+                </label>
+                <select
+                  id="dashboard-pic-filter"
+                  value={selectedPIC}
+                  onChange={(e) => setSelectedPIC(e.target.value)}
+                  className="w-full sm:w-auto bg-[#F7F8FA] border border-slate-200 rounded-lg px-2.5 py-2 sm:py-1.5 text-xs font-semibold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors"
+                >
+                  <option value="All">All PICs</option>
+                  {allPICsList.map((pic) => (
+                    <option key={pic} value={pic}>
+                      {pic}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 col-span-2 sm:col-span-1">
+              <label
+                htmlFor="dashboard-period-filter"
+                className="text-[11px] sm:text-xs font-medium text-slate-500"
+              >
+                Periode
+              </label>
+              <select
+                id="dashboard-period-filter"
+                value={periodFilter}
+                onChange={(e) => setPeriodFilter(e.target.value as DashboardPeriodFilter)}
+                className="w-full sm:w-auto bg-[#F7F8FA] border border-slate-200 rounded-lg px-2.5 py-2 sm:py-1.5 text-xs font-semibold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors"
+              >
+                {PERIOD_LABELS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="h-4 w-px bg-slate-200 hidden sm:block" />
+
+            {/* Scope Segmented Control: Semua / Main / Additional */}
+            <div
+              role="group"
+              aria-label="Filter tipe project Main atau Additional"
+              className="col-span-2 sm:col-span-1 grid grid-cols-3 sm:inline-flex items-center gap-0.5 bg-[#F3F4F8] p-0.5 rounded-lg"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-slate-500 truncate">
-                  Perlu Perhatian
-                </span>
-                <span
+              {(
+                [
+                  { id: 'ALL', label: 'Semua' },
+                  { id: 'MAIN', label: 'Main' },
+                  { id: 'ADDITIONAL', label: 'Additional' },
+                ] as { id: DashboardScopeFilter; label: string }[]
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={scopeFilter === item.id}
+                  onClick={() => setScopeFilter(item.id)}
                   className={cn(
-                    'hidden sm:inline text-xs font-semibold tabular-nums whitespace-nowrap',
-                    watchlist.counts.overdue > 0 ? 'text-rose-600' : 'text-emerald-700'
+                    'px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 text-center cursor-pointer',
+                    scopeFilter === item.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
                   )}
                 >
-                  {watchlist.counts.overdue > 0
-                    ? `${watchlist.counts.overdue} terlambat`
-                    : 'Aman'}
-                </span>
-              </div>
-              <div className="mt-3">
-                <div className="flex items-baseline gap-2">
-                  <span
-                    className={cn(
-                      'text-2xl sm:text-[28px] font-bold tracking-tight tabular-nums leading-none',
-                      watchlist.counts.all > 0 ? 'text-rose-600' : 'text-slate-900'
-                    )}
-                  >
-                    {watchlist.counts.all}
-                  </span>
-                  <span className="text-xs font-medium text-slate-400 whitespace-nowrap">
-                    aktif berisiko
-                  </span>
-                </div>
-                <div className="mt-2.5 text-xs text-slate-500 tabular-nums truncate">
-                  <span className="sm:hidden">
-                    Telat {watchlist.counts.overdue} · Due {watchlist.counts.dueSoon} · Ext {watchlist.counts.extended}
-                  </span>
-                  <span className="hidden sm:inline">
-                    Due ≤14h: {watchlist.counts.dueSoon} · Extend aktif: {watchlist.counts.extended}
-                  </span>
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateWithContext('Critical Delays')}
-              className="bg-white border border-slate-200/80 rounded-xl p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 transition-colors group"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-slate-500 truncate">
-                  On-Time SLA
-                </span>
-                <span className="hidden sm:inline text-xs font-medium text-slate-400 tabular-nums whitespace-nowrap">
-                  Target 85%
-                </span>
-              </div>
-              <div className="mt-3">
-                <div className="flex items-baseline gap-2">
-                  <span className="text-2xl sm:text-[28px] font-bold tracking-tight text-slate-900 tabular-nums leading-none">
-                    {onTimeSlaRate.toFixed(1)}%
-                  </span>
-                </div>
-                <div className={cn('mt-2.5 text-xs font-medium truncate', slaTone.text)}>
-                  {slaTone.label}
-                </div>
-              </div>
-            </button>
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {/* TAB 1: RINGKASAN & RISIKO */}
-          {activeTab === 'overview' && (
-            <>
-              {/* Priority 1: Action Watchlist */}
-              <div ref={watchlistSectionRef}>
-                <ActionWatchlistPanel
-                  watchlist={watchlist}
-                  onOpenProject={handleOpenProject}
-                  onNavigateFilter={(filter) => navigateWithContext(filter)}
-                />
-              </div>
-
-              {/* 2-COLUMN ANALYTICS ROW */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
-                {/* DONUT CHART */}
-                <div className="bg-white border border-slate-200/80 rounded-xl p-5 sm:p-6 flex flex-col justify-between">
-                  <div>
-                    <h2 className="text-[15px] font-semibold text-slate-900">
-                      Rasio Penyelesaian Project
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Target Departemen R&amp;D: 85% Selesai · Hold/Cancel dihitung terpisah
-                    </p>
-                  </div>
-
-                  <div className="flex justify-center items-center relative h-52 my-3">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={donutData}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={68}
-                          outerRadius={86}
-                          paddingAngle={2}
-                          dataKey="value"
-                          stroke="none"
-                          isAnimationActive={false}
-                        />
-                        <Tooltip
-                          formatter={(value: number, name: string) => [`${value} Project`, name]}
-                          contentStyle={{
-                            borderRadius: '10px',
-                            border: '1px solid #e2e8f0',
-                            fontSize: '12px',
-                            boxShadow: '0 4px 12px rgb(15 23 42 / 0.08)',
-                          }}
-                        />
-                      </PieChart>
-                    </ResponsiveContainer>
-                    <div className="absolute flex flex-col items-center justify-center pointer-events-none">
-                      <span className="text-2xl font-bold text-slate-900 tabular-nums">
-                        {stats.completedPercentage}%
-                      </span>
-                      <span className="text-[11px] font-medium text-slate-500 mt-0.5">
-                        Completed
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1 pt-3 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => navigateWithContext('Completed')}
-                      className="w-full flex items-center justify-between text-xs px-2.5 py-2 -mx-2.5 rounded-lg hover:bg-slate-50 transition-colors text-left cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-2.5 h-2.5 rounded-xs bg-[#10b981]" />
-                        <span className="text-slate-600 font-medium">Completed / Selesai</span>
-                      </div>
-                      <div className="font-semibold text-slate-900 tabular-nums">
-                        {stats.completedProjects} Project{' '}
-                        <span className="font-normal text-slate-400">
-                          ({stats.completedPercentage}%)
-                        </span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigateWithContext('On-Going')}
-                      className="w-full flex items-center justify-between text-xs px-2.5 py-2 -mx-2.5 rounded-lg hover:bg-slate-50 transition-colors text-left cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-2.5 h-2.5 rounded-xs bg-[#f59e0b]" />
-                        <span className="text-slate-600 font-medium">On Going / Berjalan</span>
-                      </div>
-                      <div className="font-semibold text-slate-900 tabular-nums">
-                        {stats.ongoingProjects} Project{' '}
-                        <span className="font-normal text-slate-400">
-                          ({stats.ongoingPercentage}%)
-                        </span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigateWithContext('Overdue')}
-                      className="w-full flex items-center justify-between text-xs px-2.5 py-2 -mx-2.5 rounded-lg hover:bg-rose-50/60 transition-colors text-left cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-2.5 h-2.5 rounded-xs bg-[#f43f5e]" />
-                        <span className="text-slate-600 font-medium">Overdue / Terlambat</span>
-                      </div>
-                      <div className="font-semibold text-rose-600 tabular-nums">
-                        {stats.overdueProjects} Project{' '}
-                        <span className="font-normal text-rose-400">
-                          ({stats.overduePercentage}%)
-                        </span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigateWithContext('Hold/Cancel')}
-                      className="w-full flex items-center justify-between text-xs px-2.5 py-2 -mx-2.5 rounded-lg hover:bg-slate-50 transition-colors text-left cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-2.5 h-2.5 rounded-xs bg-[#94a3b8]" />
-                        <span className="text-slate-600 font-medium">Cancel / Hold</span>
-                      </div>
-                      <div className="font-semibold text-slate-900 tabular-nums">
-                        {stats.holdCancelProjects} Project{' '}
-                        <span className="font-normal text-slate-400">
-                          ({stats.holdCancelPercentage}%)
-                        </span>
-                      </div>
-                    </button>
-                  </div>
-                </div>
-
-                {/* COMPLEXITY BREAKDOWN (Neutral tracks for calm contrast, preserved Red/Blue/Pink bars) */}
-                <div className="bg-white border border-slate-200/80 rounded-xl p-5 sm:p-6 flex flex-col justify-between">
-                  <div>
-                    <h2 className="text-[15px] font-semibold text-slate-900">
-                      Rincian Berdasarkan Kategori Project
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-1 mb-5">
-                      Klik kategori untuk melihat daftar project di Projects Hub
-                    </p>
-
-                    <div className="space-y-4">
-                      {(
-                        [
-                          {
-                            key: 'Heavy',
-                            title: 'Heavy Project',
-                            subtitle: 'Tingkat Tinggi',
-                            desc: 'Pengembangan produk baru, formulasi kompleks, validasi penuh',
-                            completed: stats.heavyCompleted,
-                            total: stats.heavyCount,
-                            barBg: 'bg-red-500',
-                          },
-                          {
-                            key: 'Medium',
-                            title: 'Medium Project',
-                            subtitle: 'Tingkat Menengah',
-                            desc: 'Modifikasi proses, uji mesin/kemasan, peningkatan performa',
-                            completed: stats.mediumCompleted,
-                            total: stats.mediumCount,
-                            barBg: 'bg-blue-500',
-                          },
-                          {
-                            key: 'Easy',
-                            title: 'Easy Project',
-                            subtitle: 'Sederhana',
-                            desc: 'Alternatif material minor, evaluasi cepat, penyesuaian spesifikasi',
-                            completed: stats.easyCompleted,
-                            total: stats.easyCount,
-                            barBg: 'bg-pink-500',
-                          },
-                        ] as const
-                      ).map((cat) => (
-                        <button
-                          key={cat.key}
-                          type="button"
-                          onClick={() => navigateWithContext(cat.key)}
-                          className="w-full text-left p-2.5 -mx-2.5 rounded-lg hover:bg-slate-50 transition-colors group cursor-pointer"
-                        >
-                          <div className="flex justify-between items-baseline mb-2 gap-2">
-                            <span className="text-[13px] font-semibold text-slate-800 group-hover:text-[#5B52F0] transition-colors inline-flex items-center gap-1.5">
-                              <span>{cat.title}</span>
-                              <span className="text-xs font-normal text-slate-400">
-                                · {cat.subtitle}
-                              </span>
-                            </span>
-                            <span className="text-xs font-semibold text-slate-900 tabular-nums shrink-0">
-                              {cat.completed}{' '}
-                              <span className="font-normal text-slate-400">
-                                / {cat.total} selesai
-                              </span>
-                            </span>
-                          </div>
-                          <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                            <div
-                              className={cn(
-                                'h-full rounded-full transition-all duration-300',
-                                cat.barBg
-                              )}
-                              style={{
-                                width: `${cat.total > 0 ? (cat.completed / cat.total) * 100 : 0}%`,
-                              }}
-                            />
-                          </div>
-                          <div className="flex justify-between items-center mt-1.5 text-[11px] text-slate-500">
-                            <span className="truncate">{cat.desc}</span>
-                            <span className="tabular-nums text-slate-400 shrink-0 ml-2">
-                              {cat.total > 0 ? Math.round((cat.completed / cat.total) * 100) : 0}%
-                            </span>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500">
-                    <div className="flex gap-4">
-                      <div className="flex items-center gap-1.5">
-                        <div className="w-2.5 h-2.5 rounded-xs bg-red-500" />
-                        <span>Heavy</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <div className="w-2.5 h-2.5 rounded-xs bg-blue-500" />
-                        <span>Medium</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <div className="w-2.5 h-2.5 rounded-xs bg-pink-500" />
-                        <span>Easy</span>
-                      </div>
-                    </div>
-                    <span className="text-slate-400">Sisa bar: Aktif &amp; Hold</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Quiet Unboxed Bridge to Analisa Tab */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 px-0.5 text-xs text-slate-500">
-                <span>
-                  Ingin lihat grafik tren KPI bulanan, bottleneck 14 tahap SLA, dan audit kelengkapan review?
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('governance');
-                    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="inline-flex items-center gap-1 font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-                >
-                  Buka tab Analisa
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setScopeFilter('ALL');
+                setPeriodFilter('FULL_YEAR');
+                setSelectedPIC('All');
+              }}
+              className="hidden md:inline-block text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Reset filter
+            </button>
           )}
+        </div>
+      </div>
 
-          {/* TAB 2: TIM & SECTION */}
-          {activeTab === 'team' && isManagerOrLead && (
-            <div className="flex flex-col gap-5 sm:gap-6">
-              <TeamWorkloadPanel
-                rows={teamWorkload}
-                onInspectPIC={(picKey, sec) =>
-                  navigateWithContext(
-                    null,
-                    sec && accessibleSections.includes(sec) ? sec : currentSection,
-                    picKey
-                  )
-                }
-              />
-
-              {canCompareSections && (
-                <SectionScorecardPanel
-                  rows={sectionScorecard}
-                  currentSection={currentSection}
-                  onSelectSection={(sec) => onSectionChange(sec)}
-                />
+      {/* PLAIN-LANGUAGE DAILY SUMMARY BANNER (Always on Ringkasan for 3-second comprehension) */}
+      {activeTab === 'overview' && (
+        <div
+          role="status"
+          aria-label="Ringkasan harian dashboard"
+          className="bg-white border border-slate-200/90 rounded-xl px-3.5 sm:px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div
+              className={cn(
+                'w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5',
+                summaryInsight.tone === 'critical'
+                  ? 'bg-rose-50 text-rose-600'
+                  : summaryInsight.tone === 'attention'
+                  ? 'bg-amber-50 text-amber-600'
+                  : 'bg-emerald-50 text-emerald-600'
+              )}
+            >
+              {summaryInsight.tone === 'healthy' ? (
+                <CheckCircle2 className="w-4 h-4" />
+              ) : (
+                <AlertTriangle className="w-4 h-4" />
               )}
             </div>
+            <div className="min-w-0">
+              <p className="text-[13px] font-semibold text-slate-900 leading-snug">
+                {summaryInsight.headline}
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5 leading-snug tabular-nums">
+                {summaryInsight.detail}
+              </p>
+            </div>
+          </div>
+
+          {isManagerOrLead && teamWorkload.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('team')}
+              className="self-start sm:self-center inline-flex items-center gap-1 text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer pl-9 sm:pl-0"
+            >
+              Cek beban tim
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
           )}
+        </div>
+      )}
 
-          {/* TAB 3: PROSES & ANALISA */}
-          {activeTab === 'governance' && (
-            <div className="flex flex-col gap-5 sm:gap-6">
-              <section
-                aria-label="Trend Pencapaian Kinerja R&D"
-                className="bg-white border border-slate-200/80 rounded-xl p-5 sm:p-6 flex flex-col gap-4"
+      {/* 4 CRYSTAL-CLEAR EXECUTIVE KPI STAT CARDS (Balanced 2x2 on mobile, 4-col on desktop) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+        <button
+          type="button"
+          onClick={() => navigateWithContext(null)}
+          className="bg-white border border-slate-200/90 rounded-xl p-3 sm:p-4 flex flex-col justify-between text-left cursor-pointer hover:border-[#5B52F0]/50 transition-colors group"
+        >
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">
+              Total Project
+            </span>
+            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-[#EEF0FF] flex items-center justify-center shrink-0">
+              <Calendar className="w-3.5 h-3.5 text-[#5B52F0]" />
+            </div>
+          </div>
+          <div>
+            <div className="flex items-baseline justify-between gap-1.5">
+              <span className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+                {stats.totalProjects}
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#5B52F0] whitespace-nowrap">
+                Semua
+                <ArrowUpRight className="w-3 h-3" />
+              </span>
+            </div>
+            <div className="mt-1 sm:mt-1.5 text-[11px] text-slate-500 tabular-nums truncate">
+              Main {portfolioMix.mainCount} · Add {portfolioMix.additionalCount}
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigateWithContext('Completed')}
+          className="bg-white border border-slate-200/90 rounded-xl p-3 sm:p-4 flex flex-col justify-between text-left cursor-pointer hover:border-emerald-300 transition-colors group"
+        >
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">
+              Project Selesai
+            </span>
+            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-emerald-50 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+            </div>
+          </div>
+          <div>
+            <div className="flex items-baseline justify-between gap-1.5">
+              <span className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+                {stats.completedProjects}
+              </span>
+              <span className="text-[11px] font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                {stats.completedPercentage}%
+              </span>
+            </div>
+            <div className="mt-1 sm:mt-1.5 text-[11px] text-slate-500 tabular-nums truncate">
+              Aktif {stats.ongoingProjects + stats.overdueProjects} · Hold {stats.holdCancelProjects}
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleFocusWatchlist}
+          className="bg-white border border-slate-200/90 rounded-xl p-3 sm:p-4 flex flex-col justify-between text-left cursor-pointer hover:border-rose-300 transition-colors group"
+        >
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">
+              Perlu Perhatian
+            </span>
+            <div
+              className={cn(
+                'w-6 h-6 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0',
+                watchlist.counts.all > 0 ? 'bg-rose-50' : 'bg-emerald-50'
+              )}
+            >
+              <AlertTriangle
+                className={cn(
+                  'w-3.5 h-3.5',
+                  watchlist.counts.all > 0 ? 'text-rose-600' : 'text-emerald-600'
+                )}
+              />
+            </div>
+          </div>
+          <div>
+            <div className="flex items-baseline justify-between gap-1.5">
+              <span
+                className={cn(
+                  'text-xl sm:text-2xl font-bold tracking-tight tabular-nums',
+                  watchlist.counts.all > 0 ? 'text-rose-700' : 'text-slate-900'
+                )}
               >
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-[15px] font-semibold text-slate-900">
-                      Trend Pencapaian Kinerja R&amp;D{' '}
-                      {isManagerOrLead && selectedPIC !== 'All'
-                        ? `(${selectedPIC})`
-                        : currentSection !== 'All'
-                        ? `(${currentSection})`
-                        : ''}
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                      {kpiTrendMode === 'cumulative'
-                        ? 'Nilai Akhir KPI Terbobot Kumulatif (YTD)'
-                        : 'Nilai Akhir KPI Terbobot Per Bulan (Non-Kumulatif)'}{' '}
-                      · {selectedYear === 'All' ? 'Semua Tahun' : `Jan – ${cutoffMonthLabel} ${selectedYear}`}
-                    </p>
+                {watchlist.counts.all}
+              </span>
+              <span
+                className={cn(
+                  'text-[11px] font-semibold tabular-nums whitespace-nowrap',
+                  watchlist.counts.overdue > 0 ? 'text-rose-700' : 'text-slate-500'
+                )}
+              >
+                {watchlist.counts.overdue > 0
+                  ? `${watchlist.counts.overdue} terlambat`
+                  : 'Aman'}
+              </span>
+            </div>
+            <div className="mt-1 sm:mt-1.5 text-[11px] text-slate-500 tabular-nums truncate">
+              Due ≤14h: {watchlist.counts.dueSoon} · Extend aktif: {watchlist.counts.extended}
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigateWithContext('Critical Delays')}
+          className="bg-white border border-slate-200/90 rounded-xl p-3 sm:p-4 flex flex-col justify-between text-left cursor-pointer hover:border-[#5B52F0]/50 transition-colors group"
+        >
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">
+              On-Time SLA
+            </span>
+            <div className={cn('w-6 h-6 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0', slaTone.bg)}>
+              <ShieldCheck className={cn('w-3.5 h-3.5', slaTone.icon)} />
+            </div>
+          </div>
+          <div>
+            <div className="flex items-baseline justify-between gap-1.5">
+              <span className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+                {onTimeSlaRate.toFixed(1)}%
+              </span>
+              <span className={cn('text-[11px] font-semibold tabular-nums whitespace-nowrap', slaTone.text)}>
+                Target 85%
+              </span>
+            </div>
+            <div className={cn('mt-1 sm:mt-1.5 text-[11px] font-medium truncate', slaTone.text)}>
+              {slaTone.label}
+            </div>
+          </div>
+        </button>
+      </div>
+
+      {/* TAB 1: RINGKASAN & RISIKO */}
+      {activeTab === 'overview' && (
+        <>
+          {/* Priority 1: Action Watchlist */}
+          <div ref={watchlistSectionRef}>
+            <ActionWatchlistPanel
+              watchlist={watchlist}
+              onOpenProject={handleOpenProject}
+              onNavigateFilter={(filter) => navigateWithContext(filter)}
+            />
+          </div>
+
+          {/* 2-COLUMN ANALYTICS ROW */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* DONUT CHART */}
+            <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col justify-between">
+              <div>
+                <h2 className="text-[15px] font-bold text-slate-900">
+                  Rasio Penyelesaian Project
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5 mb-3">
+                  Target Departemen R&amp;D: 85% Selesai · Hold/Cancel dihitung terpisah dari Completed
+                </p>
+              </div>
+
+              <div className="flex justify-center items-center relative h-52 my-1">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={donutData}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={66}
+                      outerRadius={86}
+                      paddingAngle={2}
+                      dataKey="value"
+                      stroke="none"
+                      isAnimationActive={false}
+                    />
+                    <Tooltip
+                      formatter={(value: number, name: string) => [`${value} Project`, name]}
+                      contentStyle={{
+                        borderRadius: '10px',
+                        border: '1px solid #e2e8f0',
+                        fontSize: '12px',
+                        boxShadow: '0 4px 12px rgb(15 23 42 / 0.08)',
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="absolute flex flex-col items-center justify-center pointer-events-none">
+                  <span className="text-2xl font-extrabold text-slate-900 tabular-nums">
+                    {stats.completedPercentage}%
+                  </span>
+                  <span className="text-[11px] font-semibold text-slate-500">Completed</span>
+                </div>
+              </div>
+
+              <div className="space-y-1 mt-4 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => navigateWithContext('Completed')}
+                  className="w-full flex items-center justify-between text-xs px-2 py-1.5 -mx-2 rounded-lg hover:bg-slate-50 transition-colors text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-2.5 h-2.5 rounded-sm bg-[#10b981]" />
+                    <span className="text-slate-600 font-medium">Completed / Selesai</span>
                   </div>
+                  <div className="font-semibold text-slate-900 tabular-nums">
+                    {stats.completedProjects} Project ({stats.completedPercentage}%)
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateWithContext('On-Going')}
+                  className="w-full flex items-center justify-between text-xs px-2 py-1.5 -mx-2 rounded-lg hover:bg-slate-50 transition-colors text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-2.5 h-2.5 rounded-sm bg-[#f59e0b]" />
+                    <span className="text-slate-600 font-medium">On Going / Berjalan</span>
+                  </div>
+                  <div className="font-semibold text-slate-900 tabular-nums">
+                    {stats.ongoingProjects} Project ({stats.ongoingPercentage}%)
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateWithContext('Overdue')}
+                  className="w-full flex items-center justify-between text-xs px-2 py-1.5 -mx-2 rounded-lg hover:bg-rose-50/70 transition-colors text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-2.5 h-2.5 rounded-sm bg-[#f43f5e]" />
+                    <span className="text-slate-600 font-medium">Overdue / Terlambat</span>
+                  </div>
+                  <div className="font-semibold text-rose-700 tabular-nums">
+                    {stats.overdueProjects} Project ({stats.overduePercentage}%)
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateWithContext('Hold/Cancel')}
+                  className="w-full flex items-center justify-between text-xs px-2 py-1.5 -mx-2 rounded-lg hover:bg-slate-50 transition-colors text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-2.5 h-2.5 rounded-sm bg-[#94a3b8]" />
+                    <span className="text-slate-600 font-medium">Cancel / Hold</span>
+                  </div>
+                  <div className="font-semibold text-slate-900 tabular-nums">
+                    {stats.holdCancelProjects} Project ({stats.holdCancelPercentage}%)
+                  </div>
+                </button>
+              </div>
+            </div>
 
-                  <div className="flex flex-wrap items-center justify-between sm:justify-start gap-3">
-                    <div
-                      role="group"
-                      aria-label="Mode grafik tren KPI"
-                      className="grid grid-cols-2 sm:inline-flex items-center gap-0.5 bg-slate-100/80 p-0.5 rounded-lg w-full sm:w-auto"
+            {/* COMPLEXITY BREAKDOWN (Now clickable for drill-down!) */}
+            <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col justify-between">
+              <div>
+                <h2 className="text-[15px] font-bold text-slate-900">
+                  Rincian Berdasarkan Kategori Project
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5 mb-5">
+                  Klik kategori untuk melihat daftar project Heavy, Medium, atau Easy di Projects Hub
+                </p>
+
+                <div className="space-y-4">
+                  {(
+                    [
+                      {
+                        key: 'Heavy',
+                        title: 'Heavy Project · Tingkat Tinggi',
+                        desc: 'Pengembangan produk baru, formulasi kompleks, validasi penuh',
+                        completed: stats.heavyCompleted,
+                        total: stats.heavyCount,
+                        trackBg: 'bg-red-100/90',
+                        barBg: 'bg-red-500',
+                      },
+                      {
+                        key: 'Medium',
+                        title: 'Medium Project · Tingkat Menengah',
+                        desc: 'Modifikasi proses, uji mesin/kemasan, peningkatan performa',
+                        completed: stats.mediumCompleted,
+                        total: stats.mediumCount,
+                        trackBg: 'bg-blue-100/90',
+                        barBg: 'bg-blue-500',
+                      },
+                      {
+                        key: 'Easy',
+                        title: 'Easy Project · Sederhana',
+                        desc: 'Alternatif material minor, evaluasi cepat, penyesuaian spesifikasi',
+                        completed: stats.easyCompleted,
+                        total: stats.easyCount,
+                        trackBg: 'bg-pink-100/90',
+                        barBg: 'bg-pink-500',
+                      },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.key}
+                      type="button"
+                      onClick={() => navigateWithContext(cat.key)}
+                      className="w-full text-left p-2.5 -mx-2.5 rounded-lg hover:bg-slate-50 transition-colors group cursor-pointer"
                     >
-                      <button
-                        type="button"
-                        aria-pressed={kpiTrendMode === 'cumulative'}
-                        onClick={() => setKpiTrendMode('cumulative')}
-                        className={cn(
-                          'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer text-center',
-                          kpiTrendMode === 'cumulative'
-                            ? 'bg-white text-slate-900 font-semibold shadow-2xs'
-                            : 'text-slate-500 hover:text-slate-800'
-                        )}
-                      >
-                        Kumulatif (YTD)
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={kpiTrendMode === 'monthly'}
-                        onClick={() => setKpiTrendMode('monthly')}
-                        className={cn(
-                          'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer text-center',
-                          kpiTrendMode === 'monthly'
-                            ? 'bg-white text-slate-900 font-semibold shadow-2xs'
-                            : 'text-slate-500 hover:text-slate-800'
-                        )}
-                      >
-                        Bulanan
-                      </button>
-                    </div>
+                      <div className="flex justify-between items-end mb-1.5 gap-2">
+                        <span className="text-xs font-bold text-slate-800 group-hover:text-[#5B52F0] transition-colors inline-flex items-center gap-1">
+                          {cat.title}
+                          <ArrowUpRight className="w-3 h-3 text-slate-400 group-hover:text-[#5B52F0]" />
+                        </span>
+                        <span className="text-xs font-semibold text-slate-900 tabular-nums shrink-0">
+                          {cat.completed} dari {cat.total} Selesai
+                        </span>
+                      </div>
+                      <div className={cn('w-full h-2.5 rounded-full overflow-hidden', cat.trackBg)}>
+                        <div
+                          className={cn('h-full rounded-full transition-all duration-300', cat.barBg)}
+                          style={{
+                            width: `${cat.total > 0 ? (cat.completed / cat.total) * 100 : 0}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="flex justify-between items-center mt-1.5 text-[11px] text-slate-500">
+                        <span className="truncate">{cat.desc}</span>
+                        <span className="tabular-nums shrink-0 ml-2">{cat.total} Total</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                    <div className="flex items-center gap-3 text-xs text-slate-500 tabular-nums shrink-0">
-                      <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
-                        <span className="w-3 h-0.5 bg-[#5B52F0] inline-block rounded-full" />
-                        Skor ({trendSeries.latestScore.toFixed(1)})
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="w-3 h-0.5 border-t-2 border-dashed border-rose-500 inline-block" />
-                        Target 80.0
-                      </span>
-                    </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500">
+                <div className="flex gap-4">
+                  <div className="flex items-center gap-1.5">
+                    <div className="w-2.5 h-2.5 rounded-sm bg-red-500" />
+                    <span>Heavy</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <div className="w-2.5 h-2.5 rounded-sm bg-blue-500" />
+                    <span>Medium</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <div className="w-2.5 h-2.5 rounded-sm bg-pink-500" />
+                    <span>Easy</span>
                   </div>
                 </div>
+                <span>Sisa bar: On Going / Overdue / Hold</span>
+              </div>
+            </div>
+          </div>
 
-                <div className="h-56 sm:h-68 w-full relative">
+          {/* Lightweight bridge to Analisa tab */}
+          <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600">
+              Lihat grafik tren KPI bulanan, analisa bottleneck 14 tahap SLA, dan audit kelengkapan review.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('governance');
+                scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="inline-flex items-center gap-1 font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+            >
+              Buka tab Analisa
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* TAB 2: TIM & SECTION (PIC Workload first, Section Scorecard second) */}
+      {activeTab === 'team' && isManagerOrLead && (
+        <div className="flex flex-col gap-4 sm:gap-5">
+          <TeamWorkloadPanel
+            rows={teamWorkload}
+            onInspectPIC={(picKey, sec) =>
+              navigateWithContext(null, sec && accessibleSections.includes(sec) ? sec : currentSection, picKey)
+            }
+          />
+
+          {canCompareSections && (
+            <SectionScorecardPanel
+              rows={sectionScorecard}
+              currentSection={currentSection}
+              onSelectSection={(sec) => onSectionChange(sec)}
+            />
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: PROSES & ANALISA (KPI Trend -> Bottleneck -> Portfolio Mix -> Governance) */}
+      {activeTab === 'governance' && (
+        <div className="flex flex-col gap-4 sm:gap-5">
+          {/* ENHANCED KPI TREND CHART (YTD vs Monthly + Smart Cutoff + Weakest Components Strip) */}
+          <section
+            aria-label="Trend Pencapaian Kinerja R&D"
+            className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col gap-4"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-[15px] font-bold text-slate-900 flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-[#5B52F0] shrink-0" />
+                  <span>
+                    Trend Pencapaian Kinerja R&amp;D{' '}
+                    {isManagerOrLead && selectedPIC !== 'All'
+                      ? `(${selectedPIC})`
+                      : currentSection !== 'All'
+                      ? `(${currentSection})`
+                      : ''}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  {kpiTrendMode === 'cumulative'
+                    ? 'Nilai Akhir KPI Terbobot Kumulatif (YTD)'
+                    : 'Nilai Akhir KPI Terbobot Per Bulan (Non-Kumulatif)'}{' '}
+                  · {selectedYear === 'All' ? 'Semua Tahun' : `Jan – ${cutoffMonthLabel} ${selectedYear}`}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between sm:justify-start gap-3">
+                <div
+                  role="group"
+                  aria-label="Mode grafik tren KPI"
+                  className="grid grid-cols-2 sm:inline-flex items-center gap-0.5 bg-[#F3F4F8] p-0.5 rounded-lg w-full sm:w-auto"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={kpiTrendMode === 'cumulative'}
+                    onClick={() => setKpiTrendMode('cumulative')}
+                    className={cn(
+                      'px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer text-center',
+                      kpiTrendMode === 'cumulative'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    )}
+                  >
+                    Kumulatif (YTD)
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={kpiTrendMode === 'monthly'}
+                    onClick={() => setKpiTrendMode('monthly')}
+                    className={cn(
+                      'px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer text-center',
+                      kpiTrendMode === 'monthly'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    )}
+                  >
+                    Bulanan
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-3 text-xs text-slate-500 tabular-nums shrink-0">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                    <span className="w-3 h-0.5 bg-[#5B52F0] inline-block rounded-full" />
+                    Skor ({trendSeries.latestScore.toFixed(1)})
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-0.5 border-t-2 border-dashed border-rose-500 inline-block" />
+                    Target 80.0
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="h-56 sm:h-68 w-full relative">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
                   data={trendSeries.points}
@@ -1208,8 +1211,6 @@ export function Dashboard({
           </div>
         </div>
       )}
-        </div>
-      </div>
     </div>
   );
 }

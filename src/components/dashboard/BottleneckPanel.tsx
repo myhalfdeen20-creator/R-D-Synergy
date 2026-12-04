@@ -69,25 +69,22 @@ export function BottleneckPanel({ rows, onFilterByStage }: BottleneckPanelProps)
   return (
     <section
       aria-label="Analisa Bottleneck 14 Tahap SLA"
-      className="bg-white border border-slate-200/80 rounded-xl p-5 sm:p-6 flex flex-col gap-4"
+      className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col gap-4"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h2 className="text-[15px] font-semibold text-slate-900">
+          <h2 className="text-[15px] font-bold text-slate-900">
             Analisa Bottleneck 14 Tahap SLA
           </h2>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-500 mt-0.5">
             Identifikasi tahap tempat project aktif paling banyak tertahan serta tahap penyumbang keterlambatan terbanyak
           </p>
         </div>
-      </div>
 
-      {/* ClickUp-style Underline Mode Tabs + Headline Summary */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200/80">
         <div
           role="tablist"
           aria-label="Mode analisa bottleneck"
-          className="flex items-center gap-5 -mb-px overflow-x-auto"
+          className="grid grid-cols-2 sm:inline-flex items-center gap-1 bg-slate-100/90 p-1 rounded-lg w-full sm:w-auto lg:self-auto"
         >
           <button
             type="button"
@@ -95,16 +92,13 @@ export function BottleneckPanel({ rows, onFilterByStage }: BottleneckPanelProps)
             aria-selected={mode === 'waiting'}
             onClick={() => setMode('waiting')}
             className={cn(
-              'relative pb-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+              'px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer text-center',
               mode === 'waiting'
-                ? 'text-[#5B52F0] font-semibold'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
             )}
           >
             Tertahan Saat Ini
-            {mode === 'waiting' && (
-              <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#5B52F0] rounded-full" />
-            )}
           </button>
           <button
             type="button"
@@ -112,38 +106,36 @@ export function BottleneckPanel({ rows, onFilterByStage }: BottleneckPanelProps)
             aria-selected={mode === 'delayed'}
             onClick={() => setMode('delayed')}
             className={cn(
-              'relative pb-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+              'px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer text-center',
               mode === 'delayed'
-                ? 'text-[#5B52F0] font-semibold'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
             )}
           >
             Riwayat Delay Tahap
-            {mode === 'delayed' && (
-              <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#5B52F0] rounded-full" />
-            )}
           </button>
         </div>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pb-2.5 text-xs text-slate-500 tabular-nums">
-          <span>
-            Antrean terbanyak:{' '}
-            <strong className="font-semibold text-slate-800">
-              {topWaiting && topWaiting.activeWaitingCount > 0
-                ? `S${topWaiting.stageNumber} ${topWaiting.stageName} (${topWaiting.activeWaitingCount})`
-                : 'Tidak ada'}
-            </strong>
-          </span>
-          <span aria-hidden="true" className="text-slate-300">·</span>
-          <span>
-            Sering telat:{' '}
-            <strong className="font-semibold text-rose-700">
-              {topDelayed && topDelayed.delayedOccurrences > 0
-                ? `S${topDelayed.stageNumber} ${topDelayed.stageName} (${topDelayed.delayedOccurrences}x · avg ${topDelayed.avgDelayWorkingDays} hr)`
-                : 'Belum ada'}
-            </strong>
-          </span>
-        </div>
+      {/* Headline Insight Strip */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pb-3 border-b border-slate-100 text-xs text-slate-600 tabular-nums">
+        <span>
+          Antrean aktif terbanyak:{' '}
+          <strong className="font-semibold text-slate-900">
+            {topWaiting && topWaiting.activeWaitingCount > 0
+              ? `S${topWaiting.stageNumber} ${topWaiting.stageName} (${topWaiting.activeWaitingCount})`
+              : 'Tidak ada project aktif tertahan'}
+          </strong>
+        </span>
+        <span aria-hidden="true" className="text-slate-300">·</span>
+        <span>
+          Sering telat:{' '}
+          <strong className="font-semibold text-rose-700">
+            {topDelayed && topDelayed.delayedOccurrences > 0
+              ? `S${topDelayed.stageNumber} ${topDelayed.stageName} (${topDelayed.delayedOccurrences}x · avg ${topDelayed.avgDelayWorkingDays} hr)`
+              : 'Belum tercatat delay per tahap'}
+          </strong>
+        </span>
       </div>
 
       {!hasAnySignal ? (

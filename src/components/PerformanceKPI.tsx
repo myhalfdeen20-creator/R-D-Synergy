@@ -1,6 +1,6 @@
 import React, { useMemo, useEffect } from 'react';
 import { Project, EmployeeSupportData, UserAccount } from '../types';
-import { buildCumulativeMonthlyKPI, cn, getMasterPICs, MONTHS } from '../utils';
+import { buildCumulativeMonthlyKPI, getMasterPICs, MONTHS } from '../utils';
 import { formatEmployeeLabel } from '../auth/users';
 
 interface PerformanceKPIProps {
@@ -24,14 +24,6 @@ const PERIOD_MONTHS: Record<PeriodRange, string[]> = {
   H1: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'],
   H2: ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
 };
-
-function getAchColorClass(rawAch: string): string {
-  const num = parseFloat(String(rawAch).replace(/[^0-9.-]/g, ''));
-  if (Number.isNaN(num) || num <= 0) return 'text-slate-400 font-normal';
-  if (num >= 80) return 'text-emerald-700 font-medium';
-  if (num >= 50) return 'text-amber-700 font-medium';
-  return 'text-rose-600 font-medium';
-}
 
 export function PerformanceKPI({
   projects,
@@ -66,58 +58,48 @@ export function PerformanceKPI({
   }, [projects, activeEmployee, manualKPIs, selectedYear]);
 
   return (
-    <div className="flex-1 overflow-hidden flex flex-col min-h-0 w-full bg-[#F8F9FB]">
-      {/* ClickUp Flush Header & Period Underline Tabs */}
-      <div className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0">
-        <div className="min-h-[48px] flex flex-col lg:flex-row lg:items-center justify-between gap-2">
-          <div className="flex items-center gap-5 overflow-x-auto -mb-px">
-            <div
-              role="tablist"
-              aria-label="Rentang periode KPI"
-              className="flex items-center gap-4 sm:gap-5"
-            >
-              {(['ALL', 'Q1', 'Q2', 'Q3', 'Q4', 'H1', 'H2'] as PeriodRange[]).map((range) => {
-                const isSelected = periodRange === range;
-                return (
-                  <button
-                    key={range}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => setPeriodRange(range)}
-                    className={cn(
-                      'relative h-12 inline-flex items-center text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer',
-                      isSelected
-                        ? 'font-semibold text-slate-900'
-                        : 'font-medium text-slate-500 hover:text-slate-800'
-                    )}
-                  >
-                    {range === 'ALL' ? 'Jan–Dec' : range}
-                    {isSelected && (
-                      <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#5B52F0] rounded-full" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+    <div className="flex-1 p-4 md:p-5 overflow-hidden flex flex-col min-h-0 w-full bg-[#F7F8FA]">
+      <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col flex-1 h-full w-full overflow-hidden">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-200/80 bg-[#FBFBFD] flex flex-col lg:flex-row gap-3 justify-between items-start lg:items-center shrink-0">
+          <div>
+            <h2 className="text-base md:text-lg font-bold text-slate-900 tracking-tight">
+              Individual Performance Dashboard
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Key Performance Indicator Matrix ·{' '}
+              {selectedYear === 'All' ? 'Semua Tahun' : `Tahun ${selectedYear}`} (Kumulatif
+              Bulanan)
+            </p>
           </div>
-
-          <div className="flex items-center justify-between sm:justify-end gap-3 py-2 lg:py-0 border-t border-slate-100 lg:border-t-0">
-            <span className="text-xs text-slate-500 hidden xl:inline tabular-nums">
-              Matriks KPI Kumulatif ·{' '}
-              {selectedYear === 'All' ? 'Semua Tahun' : `Tahun ${selectedYear}`}
-            </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex bg-slate-100/90 p-0.5 rounded-lg border border-slate-200/80">
+              {(['ALL', 'Q1', 'Q2', 'Q3', 'Q4', 'H1', 'H2'] as PeriodRange[]).map((range) => (
+                <button
+                  key={range}
+                  type="button"
+                  onClick={() => setPeriodRange(range)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                    periodRange === range
+                      ? 'bg-white text-[#4338CA] shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {range === 'ALL' ? 'Jan–Dec' : range}
+                </button>
+              ))}
+            </div>
             <div className="flex items-center gap-2">
               <label
                 htmlFor="kpi-employee-select"
-                className="text-xs font-medium text-slate-500"
+                className="text-[11px] font-bold text-slate-500 uppercase tracking-wider"
               >
-                PIC
+                Employee
               </label>
               {employees.length <= 1 ? (
                 <div
                   id="kpi-employee-select"
-                  className="px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50/70"
+                  className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 bg-white"
                 >
                   {activeEmployee ? formatEmployeeLabel(activeEmployee, teamUsers) : '—'}
                 </div>
@@ -126,7 +108,7 @@ export function PerformanceKPI({
                   id="kpi-employee-select"
                   value={activeEmployee}
                   onChange={(e) => onSelectEmployee(e.target.value)}
-                  className="px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-700 bg-white hover:border-slate-300 focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer"
+                  className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
                 >
                   {employees.map((emp) => (
                     <option key={emp} value={emp}>
@@ -138,275 +120,227 @@ export function PerformanceKPI({
             </div>
           </div>
         </div>
-      </div>
 
-      {/* Full-Viewport Clean Matrix Canvas */}
-      <div className="flex-1 p-4 sm:p-5 overflow-hidden flex flex-col min-h-0">
-        <div className="bg-white border border-slate-200/80 rounded-xl flex flex-col flex-1 min-h-0 overflow-hidden">
-          <div className="flex-1 overflow-x-auto overflow-y-auto">
-            <table className="w-full text-xs text-left whitespace-nowrap min-w-max border-collapse tabular-nums">
-              <thead className="bg-[#FAFAFC] text-slate-600 font-medium sticky top-0 z-10 shadow-[0_1px_0_0_#e2e8f0]">
-                <tr>
+        {/* Table Container */}
+        <div className="flex-1 overflow-x-auto overflow-y-auto">
+          <table className="w-full text-xs text-left whitespace-nowrap min-w-max border-collapse tabular-nums">
+            <thead className="bg-[#FBFBFD] text-slate-600 font-semibold sticky top-0 z-10 shadow-[0_1px_0_0_#e2e8f0]">
+              <tr>
+                <th
+                  rowSpan={2}
+                  className="px-4 py-2.5 border-r border-b border-slate-200/90 sticky left-0 z-20 bg-[#FBFBFD] min-w-[240px] text-[11px] uppercase tracking-wider text-slate-500"
+                >
+                  Category &amp; Indicators
+                </th>
+                <th rowSpan={2} className="px-3 py-2.5 border-r border-b border-slate-200/90 text-center text-[11px] uppercase tracking-wider text-slate-500">
+                  Weight
+                </th>
+                {visibleMonths.map((month) => (
                   <th
-                    rowSpan={2}
-                    className="px-4 py-2.5 border-r border-b border-slate-200/80 sticky left-0 z-20 bg-[#FAFAFC] min-w-[230px] text-[11px] font-semibold text-slate-500"
+                    key={month}
+                    colSpan={3}
+                    className={`px-4 py-2 border-r border-b border-slate-200/90 text-center ${
+                      month === currentMonthName ? 'bg-[#EEF0FF] text-[#4338CA]' : ''
+                    }`}
                   >
-                    Category &amp; Indicators
+                    {month}
                   </th>
-                  <th
-                    rowSpan={2}
-                    className="px-3 py-2.5 border-r border-b border-slate-200/80 text-center text-[11px] font-semibold text-slate-500"
-                  >
-                    Weight
-                  </th>
-                  {visibleMonths.map((month) => (
-                    <th
-                      key={month}
-                      colSpan={3}
-                      className={cn(
-                        'px-4 py-2 border-r border-b border-slate-200/80 text-center text-xs font-semibold',
-                        month === currentMonthName
-                          ? 'bg-[#EEF0FF]/80 text-[#4338CA]'
-                          : 'text-slate-700'
-                      )}
-                    >
-                      {month}
+                ))}
+              </tr>
+              <tr>
+                {visibleMonths.map((month) => (
+                  <React.Fragment key={month}>
+                    <th className="px-3 py-1.5 border-r border-b border-slate-200/90 text-center bg-slate-50/70 text-[10px] uppercase tracking-wider text-slate-500">
+                      Actual
                     </th>
-                  ))}
-                </tr>
-                <tr>
+                    <th className="px-3 py-1.5 border-r border-b border-slate-200/90 text-center bg-slate-50/70 text-[10px] uppercase tracking-wider text-slate-500">
+                      % Ach
+                    </th>
+                    <th className="px-3 py-1.5 border-r border-b border-slate-200/90 text-center bg-slate-50/70 text-[10px] uppercase tracking-wider text-slate-500">
+                      Value
+                    </th>
+                  </React.Fragment>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {/* Category 1: Goals */}
+              <tr className="bg-[#EEF0FF]/70">
+                <td className="px-4 py-2 font-bold text-[#3730A3] border-r border-slate-100 sticky left-0 z-10 bg-[#EEF0FF]">
+                  Goals (80%)
+                </td>
+                <td colSpan={visibleMonths.length * 3 + 1} className="bg-[#EEF0FF]/40" />
+              </tr>
+              <tr className="bg-slate-50">
+                <td className="px-4 py-1.5 font-bold text-slate-700 pl-6 border-r border-slate-100 sticky left-0 z-10 bg-slate-50">
+                  Business Result (50%)
+                </td>
+                <td colSpan={visibleMonths.length * 3 + 1} className="bg-slate-50" />
+              </tr>
+              {(
+                [
+                  { label: 'Timeline Accuracy', weight: '15%', k: 'timeline' },
+                  { label: 'Benefit', weight: '15%', k: 'benefit' },
+                  { label: 'Sensoric Test level', weight: '10%', k: 'sensoric' },
+                  { label: 'Speed', weight: '10%', k: 'speed' },
+                ] as const
+              ).map((item) => (
+                <tr key={item.label} className="hover:bg-slate-50/50">
+                  <td className="px-4 py-2 pl-10 border-r border-slate-100 sticky left-0 z-10 bg-white">
+                    {item.label}
+                  </td>
+                  <td className="px-3 py-2 text-center border-r border-slate-100 font-medium">
+                    {item.weight}
+                  </td>
                   {visibleMonths.map((month) => (
                     <React.Fragment key={month}>
-                      <th className="px-3 py-1.5 border-r border-b border-slate-200/80 text-center bg-slate-50/70 text-[10px] font-medium text-slate-500">
-                        Actual
-                      </th>
-                      <th className="px-3 py-1.5 border-r border-b border-slate-200/80 text-center bg-slate-50/70 text-[10px] font-medium text-slate-500">
-                        % Ach
-                      </th>
-                      <th className="px-3 py-1.5 border-r border-b border-slate-200/80 text-center bg-slate-50/70 text-[10px] font-medium text-slate-500">
-                        Value
-                      </th>
+                      <td className="px-3 py-2 text-center border-r border-slate-100">
+                        {dataByMonth[month][item.k].act}
+                      </td>
+                      <td className="px-3 py-2 text-center border-r border-slate-100 text-emerald-600 font-medium">
+                        {dataByMonth[month][item.k].ach}
+                      </td>
+                      <td className="px-3 py-2 text-center border-r border-slate-100 font-bold">
+                        {dataByMonth[month][item.k].val}
+                      </td>
                     </React.Fragment>
                   ))}
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {/* Category 1: Goals */}
-                <tr className="bg-[#EEF0FF]/55">
-                  <td className="px-4 py-2 font-semibold text-[#3730A3] border-r border-slate-100 sticky left-0 z-10 bg-[#F2F3FF]">
-                    Goals (80%)
-                  </td>
-                  <td colSpan={visibleMonths.length * 3 + 1} className="bg-[#EEF0FF]/35" />
-                </tr>
-                <tr className="bg-slate-50/80">
-                  <td className="px-4 py-1.5 font-semibold text-slate-700 pl-6 border-r border-slate-100 sticky left-0 z-10 bg-slate-50">
-                    Business Result (50%)
-                  </td>
-                  <td colSpan={visibleMonths.length * 3 + 1} className="bg-slate-50/80" />
-                </tr>
-                {(
-                  [
-                    { label: 'Timeline Accuracy', weight: '15%', k: 'timeline' },
-                    { label: 'Benefit', weight: '15%', k: 'benefit' },
-                    { label: 'Sensoric Test level', weight: '10%', k: 'sensoric' },
-                    { label: 'Speed', weight: '10%', k: 'speed' },
-                  ] as const
-                ).map((item) => (
-                  <tr key={item.label} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="px-4 py-2.5 pl-10 border-r border-slate-100 sticky left-0 z-10 bg-white text-slate-700">
-                      {item.label}
-                    </td>
-                    <td className="px-3 py-2.5 text-center border-r border-slate-100 text-slate-500 font-medium">
-                      {item.weight}
-                    </td>
-                    {visibleMonths.map((month) => (
-                      <React.Fragment key={month}>
-                        <td className="px-3 py-2.5 text-center border-r border-slate-100 text-slate-600">
-                          {dataByMonth[month][item.k].act}
-                        </td>
-                        <td
-                          className={cn(
-                            'px-3 py-2.5 text-center border-r border-slate-100',
-                            getAchColorClass(dataByMonth[month][item.k].ach)
-                          )}
-                        >
-                          {dataByMonth[month][item.k].ach}
-                        </td>
-                        <td className="px-3 py-2.5 text-center border-r border-slate-100 font-semibold text-slate-800">
-                          {dataByMonth[month][item.k].val}
-                        </td>
-                      </React.Fragment>
-                    ))}
-                  </tr>
-                ))}
+              ))}
 
-                <tr className="bg-slate-50/80">
-                  <td className="px-4 py-1.5 font-semibold text-slate-700 pl-6 border-r border-slate-100 sticky left-0 z-10 bg-slate-50">
-                    Productivity (20%)
+              <tr className="bg-slate-50">
+                <td className="px-4 py-1.5 font-bold text-slate-700 pl-6 border-r border-slate-100 sticky left-0 z-10 bg-slate-50">
+                  Productivity (20%)
+                </td>
+                <td colSpan={visibleMonths.length * 3 + 1} className="bg-slate-50" />
+              </tr>
+              {(
+                [
+                  { label: 'Productivity level', weight: '10%', k: 'prod' },
+                  { label: 'Improvement level', weight: '5%', k: 'imp' },
+                  { label: 'SLA', weight: '5%', k: 'sla' },
+                ] as const
+              ).map((item) => (
+                <tr key={item.label} className="hover:bg-slate-50/50">
+                  <td className="px-4 py-2 pl-10 border-r border-slate-100 sticky left-0 z-10 bg-white">
+                    {item.label}
                   </td>
-                  <td colSpan={visibleMonths.length * 3 + 1} className="bg-slate-50/80" />
+                  <td className="px-3 py-2 text-center border-r border-slate-100 font-medium">
+                    {item.weight}
+                  </td>
+                  {visibleMonths.map((month) => (
+                    <React.Fragment key={month}>
+                      <td className="px-3 py-2 text-center border-r border-slate-100">
+                        {dataByMonth[month][item.k].act}
+                      </td>
+                      <td className="px-3 py-2 text-center border-r border-slate-100 text-emerald-600 font-medium">
+                        {dataByMonth[month][item.k].ach}
+                      </td>
+                      <td className="px-3 py-2 text-center border-r border-slate-100 font-bold">
+                        {dataByMonth[month][item.k].val}
+                      </td>
+                    </React.Fragment>
+                  ))}
                 </tr>
-                {(
-                  [
-                    { label: 'Productivity level', weight: '10%', k: 'prod' },
-                    { label: 'Improvement level', weight: '5%', k: 'imp' },
-                    { label: 'SLA', weight: '5%', k: 'sla' },
-                  ] as const
-                ).map((item) => (
-                  <tr key={item.label} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="px-4 py-2.5 pl-10 border-r border-slate-100 sticky left-0 z-10 bg-white text-slate-700">
-                      {item.label}
-                    </td>
-                    <td className="px-3 py-2.5 text-center border-r border-slate-100 text-slate-500 font-medium">
-                      {item.weight}
-                    </td>
-                    {visibleMonths.map((month) => (
-                      <React.Fragment key={month}>
-                        <td className="px-3 py-2.5 text-center border-r border-slate-100 text-slate-600">
-                          {dataByMonth[month][item.k].act}
-                        </td>
-                        <td
-                          className={cn(
-                            'px-3 py-2.5 text-center border-r border-slate-100',
-                            getAchColorClass(dataByMonth[month][item.k].ach)
-                          )}
-                        >
-                          {dataByMonth[month][item.k].ach}
-                        </td>
-                        <td className="px-3 py-2.5 text-center border-r border-slate-100 font-semibold text-slate-800">
-                          {dataByMonth[month][item.k].val}
-                        </td>
-                      </React.Fragment>
-                    ))}
-                  </tr>
-                ))}
+              ))}
 
-                <tr className="bg-slate-50/80">
-                  <td className="px-4 py-1.5 font-semibold text-slate-700 pl-6 border-r border-slate-100 sticky left-0 z-10 bg-slate-50">
-                    Business Process (30%)
+              <tr className="bg-slate-50">
+                <td className="px-4 py-1.5 font-bold text-slate-700 pl-6 border-r border-slate-100 sticky left-0 z-10 bg-slate-50">
+                  Business Process (30%)
+                </td>
+                <td colSpan={visibleMonths.length * 3 + 1} className="bg-slate-50" />
+              </tr>
+              {(
+                [
+                  { label: 'Sistem Compliance', weight: '10%', k: 'comp' },
+                  { label: 'Basic Principle', weight: '10%', k: 'basic' },
+                  { label: 'Documentation', weight: '10%', k: 'doc' },
+                ] as const
+              ).map((item) => (
+                <tr key={item.label} className="hover:bg-slate-50/50">
+                  <td className="px-4 py-2 pl-10 border-r border-slate-100 sticky left-0 z-10 bg-white">
+                    {item.label}
                   </td>
-                  <td colSpan={visibleMonths.length * 3 + 1} className="bg-slate-50/80" />
+                  <td className="px-3 py-2 text-center border-r border-slate-100 font-medium">
+                    {item.weight}
+                  </td>
+                  {visibleMonths.map((month) => (
+                    <React.Fragment key={month}>
+                      <td className="px-3 py-2 text-center border-r border-slate-100">
+                        {dataByMonth[month][item.k].act}
+                      </td>
+                      <td className="px-3 py-2 text-center border-r border-slate-100 text-emerald-600 font-medium">
+                        {dataByMonth[month][item.k].ach}
+                      </td>
+                      <td className="px-3 py-2 text-center border-r border-slate-100 font-bold">
+                        {dataByMonth[month][item.k].val}
+                      </td>
+                    </React.Fragment>
+                  ))}
                 </tr>
-                {(
-                  [
-                    { label: 'Sistem Compliance', weight: '10%', k: 'comp' },
-                    { label: 'Basic Principle', weight: '10%', k: 'basic' },
-                    { label: 'Documentation', weight: '10%', k: 'doc' },
-                  ] as const
-                ).map((item) => (
-                  <tr key={item.label} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="px-4 py-2.5 pl-10 border-r border-slate-100 sticky left-0 z-10 bg-white text-slate-700">
-                      {item.label}
-                    </td>
-                    <td className="px-3 py-2.5 text-center border-r border-slate-100 text-slate-500 font-medium">
-                      {item.weight}
-                    </td>
-                    {visibleMonths.map((month) => (
-                      <React.Fragment key={month}>
-                        <td className="px-3 py-2.5 text-center border-r border-slate-100 text-slate-600">
-                          {dataByMonth[month][item.k].act}
-                        </td>
-                        <td
-                          className={cn(
-                            'px-3 py-2.5 text-center border-r border-slate-100',
-                            getAchColorClass(dataByMonth[month][item.k].ach)
-                          )}
-                        >
-                          {dataByMonth[month][item.k].ach}
-                        </td>
-                        <td className="px-3 py-2.5 text-center border-r border-slate-100 font-semibold text-slate-800">
-                          {dataByMonth[month][item.k].val}
-                        </td>
-                      </React.Fragment>
-                    ))}
-                  </tr>
-                ))}
+              ))}
 
-                {/* Category 2: Behavior */}
-                <tr className="bg-amber-50/55">
-                  <td className="px-4 py-2 font-semibold text-amber-900 border-r border-slate-100 sticky left-0 z-10 bg-amber-50/90">
-                    Behavior Review (20%)
+              {/* Category 2: Behavior */}
+              <tr className="bg-amber-50/70">
+                <td className="px-4 py-2 font-bold text-amber-900 border-r border-slate-100 sticky left-0 z-10 bg-amber-50">
+                  Behavior Review (20%)
+                </td>
+                <td colSpan={visibleMonths.length * 3 + 1} className="bg-amber-50/40" />
+              </tr>
+              {(
+                [
+                  { label: 'Responsiveness', weight: '20%', k: 'resp' },
+                  { label: 'Positivity', weight: '20%', k: 'pos' },
+                  { label: 'Excellence', weight: '20%', k: 'exc' },
+                  { label: 'Compassion', weight: '20%', k: 'compas' },
+                  { label: 'Teamwork', weight: '20%', k: 'team' },
+                ] as const
+              ).map((item) => (
+                <tr key={item.label} className="hover:bg-slate-50/50">
+                  <td className="px-4 py-2 pl-6 border-r border-slate-100 sticky left-0 z-10 bg-white">
+                    {item.label}
                   </td>
-                  <td colSpan={visibleMonths.length * 3 + 1} className="bg-amber-50/35" />
+                  <td className="px-3 py-2 text-center border-r border-slate-100 font-medium text-slate-500">
+                    {item.weight} (of 20%)
+                  </td>
+                  {visibleMonths.map((month) => (
+                    <React.Fragment key={month}>
+                      <td className="px-3 py-2 text-center border-r border-slate-100">
+                        {dataByMonth[month][item.k].act}
+                      </td>
+                      <td className="px-3 py-2 text-center border-r border-slate-100 text-emerald-600 font-medium">
+                        {dataByMonth[month][item.k].ach}
+                      </td>
+                      <td className="px-3 py-2 text-center border-r border-slate-100 font-bold">
+                        {dataByMonth[month][item.k].val}
+                      </td>
+                    </React.Fragment>
+                  ))}
                 </tr>
-                {(
-                  [
-                    { label: 'Responsiveness', weight: '20%', k: 'resp' },
-                    { label: 'Positivity', weight: '20%', k: 'pos' },
-                    { label: 'Excellence', weight: '20%', k: 'exc' },
-                    { label: 'Compassion', weight: '20%', k: 'compas' },
-                    { label: 'Teamwork', weight: '20%', k: 'team' },
-                  ] as const
-                ).map((item) => (
-                  <tr key={item.label} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="px-4 py-2.5 pl-6 border-r border-slate-100 sticky left-0 z-10 bg-white text-slate-700">
-                      {item.label}
+              ))}
+            </tbody>
+            <tfoot className="bg-slate-900 text-white font-bold sticky bottom-0 z-20">
+              <tr>
+                <td className="px-4 py-3 border-r border-slate-700 sticky left-0 bg-slate-900 text-right uppercase tracking-wider">
+                  Total Final Score
+                </td>
+                <td className="px-3 py-3 text-center border-r border-slate-700">100%</td>
+                {visibleMonths.map((month) => (
+                  <React.Fragment key={month}>
+                    <td
+                      colSpan={2}
+                      className="px-3 py-3 text-right border-r border-slate-700 bg-slate-800 text-slate-400"
+                    >
+                      Total
                     </td>
-                    <td className="px-3 py-2.5 text-center border-r border-slate-100 font-medium text-slate-500">
-                      {item.weight} (of 20%)
+                    <td className="px-3 py-3 text-center border-r border-slate-700 text-emerald-400 text-sm">
+                      {dataByMonth[month].totalScore}
                     </td>
-                    {visibleMonths.map((month) => (
-                      <React.Fragment key={month}>
-                        <td className="px-3 py-2.5 text-center border-r border-slate-100 text-slate-600">
-                          {dataByMonth[month][item.k].act}
-                        </td>
-                        <td
-                          className={cn(
-                            'px-3 py-2.5 text-center border-r border-slate-100',
-                            getAchColorClass(dataByMonth[month][item.k].ach)
-                          )}
-                        >
-                          {dataByMonth[month][item.k].ach}
-                        </td>
-                        <td className="px-3 py-2.5 text-center border-r border-slate-100 font-semibold text-slate-800">
-                          {dataByMonth[month][item.k].val}
-                        </td>
-                      </React.Fragment>
-                    ))}
-                  </tr>
+                  </React.Fragment>
                 ))}
-              </tbody>
-              <tfoot className="bg-[#F4F5FA] text-slate-900 font-semibold sticky bottom-0 z-20 shadow-[0_-1px_0_0_#cbd5e1]">
-                <tr>
-                  <td className="px-4 py-3 border-r border-slate-200/90 sticky left-0 bg-[#F4F5FA] text-right text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                    Total Final Score
-                  </td>
-                  <td className="px-3 py-3 text-center border-r border-slate-200/90 text-slate-700">
-                    100%
-                  </td>
-                  {visibleMonths.map((month) => {
-                    const score = parseFloat(String(dataByMonth[month].totalScore)) || 0;
-                    const scoreColor =
-                      score >= 80
-                        ? 'text-emerald-700'
-                        : score >= 60
-                        ? 'text-[#4338CA]'
-                        : score > 0
-                        ? 'text-rose-700'
-                        : 'text-slate-400';
-                    return (
-                      <React.Fragment key={month}>
-                        <td
-                          colSpan={2}
-                          className="px-3 py-3 text-right border-r border-slate-200/80 text-[11px] text-slate-400 font-medium"
-                        >
-                          Total
-                        </td>
-                        <td
-                          className={cn(
-                            'px-3 py-3 text-center border-r border-slate-200/90 text-[13px] font-bold',
-                            scoreColor
-                          )}
-                        >
-                          {dataByMonth[month].totalScore}
-                        </td>
-                      </React.Fragment>
-                    );
-                  })}
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+              </tr>
+            </tfoot>
+          </table>
         </div>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowUpRight, CheckCircle2 } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, ClipboardCheck, UserCheck } from 'lucide-react';
 import { Project } from '../../types';
 import { KPIGovernanceAudit } from '../../utils/dashboardAnalytics';
 import { cn } from '../../utils';
@@ -29,14 +29,14 @@ export function KPIGovernancePanel({
   return (
     <section
       aria-label="Tata Kelola & Pending Review KPI"
-      className="bg-white border border-slate-200/80 rounded-xl p-5 sm:p-6 flex flex-col gap-4"
+      className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col gap-4"
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
-          <h2 className="text-[15px] font-semibold text-slate-900">
+          <h2 className="text-[15px] font-bold text-slate-900">
             Pending Review &amp; Kelengkapan Penilaian KPI
           </h2>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-500 mt-0.5">
             Pastikan penilaian Benefit, Sensoric, Behavior, dan Support Data terisi agar skor KPI tim mencerminkan performa aktual
           </p>
         </div>
@@ -77,10 +77,11 @@ export function KPIGovernancePanel({
         {/* Column 1: Completed projects missing Benefit / Sensoric */}
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-900">
-              Project Selesai Belum Dinilai
-            </span>
-            <span className="text-xs font-semibold text-amber-700 tabular-nums">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+              <ClipboardCheck className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span>Project Selesai Belum Dinilai</span>
+            </div>
+            <span className="text-xs font-bold text-amber-700 tabular-nums">
               {audit.missingQualitativeProjects.length}
             </span>
           </div>
@@ -139,10 +140,11 @@ export function KPIGovernancePanel({
         {/* Column 2: Missing monthly Behavior / Support Data */}
         <div className="flex flex-col gap-2.5 pt-4 border-t border-slate-100 lg:pt-0 lg:border-t-0 lg:border-l lg:border-slate-100 lg:pl-6">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-900">
-              Input Support &amp; Behavior ({audit.referenceMonthName})
-            </span>
-            <span className="text-xs font-semibold text-slate-800 tabular-nums">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+              <UserCheck className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
+              <span>Input Support &amp; Behavior ({audit.referenceMonthName})</span>
+            </div>
+            <span className="text-xs font-bold text-slate-800 tabular-nums">
               {audit.missingSupportEmployees.length} PIC
             </span>
           </div>
@@ -204,7 +206,7 @@ export function KPIGovernancePanel({
         {/* Column 3: Weakest KPI Components for Coaching */}
         <div className="flex flex-col gap-2.5 pt-4 border-t border-slate-100 lg:pt-0 lg:border-t-0 lg:border-l lg:border-slate-100 lg:pl-6">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-900">
+            <span className="text-xs font-bold text-slate-900">
               Komponen KPI Terlemah (Fokus Coaching)
             </span>
             <span className="text-[11px] text-slate-500 shrink-0">Rata-rata Ach</span>

@@ -10,7 +10,6 @@ import {
   Cell,
 } from 'recharts';
 import { Project } from '../types';
-import { getEffectiveProjectStatus } from '../utils';
 
 interface GanttChartProps {
   projects: Project[];
@@ -48,7 +47,7 @@ export function GanttChart({ projects, onSelectProject }: GanttChartProps) {
           startDate: new Date(startDateStr),
           endDate: new Date(p.targetPenyelesaian),
           progress: p.progress,
-          status: getEffectiveProjectStatus(p),
+          status: p.status,
           pic: p.pic,
         };
       })
@@ -142,31 +141,31 @@ export function GanttChart({ projects, onSelectProject }: GanttChartProps) {
 
   if (projects.length === 0) {
     return (
-      <div className="p-12 text-center text-xs text-slate-500 bg-white rounded-xl border border-slate-200/80">
-        Tidak ada proyek yang dapat ditampilkan pada Gantt Chart.
+      <div className="p-12 text-center text-slate-500 bg-white rounded-xl border border-slate-200">
+        No projects available for Gantt Chart.
       </div>
     );
   }
 
   return (
-    <div className="w-full h-full bg-white border border-slate-200/80 rounded-xl p-4 sm:p-5 flex flex-col min-h-0">
-      <div className="flex flex-wrap justify-between items-center gap-2 mb-4 px-1 shrink-0">
+    <div className="w-full h-full bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col min-h-0">
+      <div className="flex flex-wrap justify-between items-center gap-2 mb-4 px-2 shrink-0">
         <div>
-          <h3 className="text-[15px] font-semibold text-slate-900">Project Timeline (Gantt)</h3>
-          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-            Menampilkan {chartData.length} proyek · Klik batang untuk membuka detail proyek
+          <h3 className="text-sm font-bold text-slate-800">Project Timeline (Gantt)</h3>
+          <p className="text-[11px] text-slate-400">
+            Menampilkan {chartData.length} proyek • Klik batang untuk membuka detail proyek
           </p>
         </div>
-        <div className="flex bg-slate-100/80 p-0.5 rounded-lg">
+        <div className="flex bg-slate-100 p-0.5 rounded-md">
           {(['week', 'month', 'year'] as TimeScale[]).map((scale) => (
             <button
               key={scale}
               type="button"
               onClick={() => setTimeScale(scale)}
-              className={`px-3 py-1 rounded-md text-xs capitalize transition-colors cursor-pointer ${
+              className={`px-3 py-1 rounded text-xs font-bold capitalize transition-all ${
                 timeScale === scale
-                  ? 'bg-white text-slate-900 font-semibold shadow-2xs'
-                  : 'text-slate-500 font-medium hover:text-slate-800'
+                  ? 'bg-white text-slate-800 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-700'
               }`}
             >
               {scale}
@@ -236,18 +235,18 @@ export function GanttChart({ projects, onSelectProject }: GanttChartProps) {
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-4 mt-3 pt-3 border-t border-slate-100 text-[11px] font-medium text-slate-500 justify-center shrink-0">
+      <div className="flex flex-wrap gap-4 mt-4 text-[10px] font-bold text-slate-500 justify-center shrink-0">
         <div className="flex items-center gap-1.5">
-          <div className="w-2.5 h-2.5 rounded-xs bg-[#f59e0b]" /> On-Going
+          <div className="w-3 h-3 rounded bg-[#f59e0b]"></div> On-Going
         </div>
         <div className="flex items-center gap-1.5">
-          <div className="w-2.5 h-2.5 rounded-xs bg-[#10b981]" /> Completed
+          <div className="w-3 h-3 rounded bg-[#10b981]"></div> Completed
         </div>
         <div className="flex items-center gap-1.5">
-          <div className="w-2.5 h-2.5 rounded-xs bg-[#f43f5e]" /> Overdue
+          <div className="w-3 h-3 rounded bg-[#f43f5e]"></div> Overdue
         </div>
         <div className="flex items-center gap-1.5">
-          <div className="w-2.5 h-2.5 rounded-xs bg-[#94a3b8]" /> Hold/Cancel
+          <div className="w-3 h-3 rounded bg-[#94a3b8]"></div> Hold/Cancel
         </div>
       </div>
     </div>

@@ -103,7 +103,7 @@ export function Header({
       : `${currentUser.section} · ${currentUser.role}`;
 
   return (
-    <header className="relative h-14 bg-white border-b border-slate-200/75 px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+    <header className="relative h-14 bg-white border-b border-slate-200/90 px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
       {/* Mobile Expandable Search Overlay (< sm) */}
       {isMobileSearchOpen && (
         <div className="sm:hidden absolute inset-0 z-40 bg-white px-3 flex items-center gap-2 border-b border-slate-200">
@@ -178,7 +178,7 @@ export function Header({
 
         <div className="h-4 w-px bg-slate-200 hidden sm:block shrink-0" />
 
-        <div className="flex items-center gap-1.5 bg-slate-50/80 border border-slate-200/80 hover:border-slate-300 rounded-lg px-2 sm:px-2.5 py-1.5 shrink-0 transition-colors">
+        <div className="flex items-center gap-1.5 bg-[#F7F8FA] border border-slate-200/90 hover:border-slate-300 rounded-lg px-2 sm:px-2.5 py-1.5 shrink-0 transition-colors">
           <Calendar className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
           <label htmlFor="global-year-filter" className="sr-only">
             Filter Tahun
@@ -188,7 +188,7 @@ export function Header({
             aria-label="Filter Tahun"
             value={selectedYear}
             onChange={(e) => onYearChange(e.target.value)}
-            className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none cursor-pointer tabular-nums"
+            className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer tabular-nums"
           >
             {availableYears.map((yr) => (
               <option key={yr} value={yr}>
@@ -208,9 +208,9 @@ export function Header({
                 ? 'Tambah/hapus tahun atau simpan/pulihkan backup JSON per tahun'
                 : 'Lihat kapasitas data dan unduh backup JSON per tahun'
             }
-            className="hidden md:flex items-center gap-1.5 bg-white border border-slate-200/80 hover:border-slate-300 hover:bg-slate-50 text-slate-600 hover:text-slate-900 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden md:flex items-center gap-1.5 bg-white border border-slate-200/90 hover:border-[#5B52F0]/40 hover:bg-[#EEF0FF]/60 text-slate-700 hover:text-[#4338CA] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
           >
-            <Database className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <Database className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
             <span>Tahun &amp; JSON</span>
           </button>
         )}
@@ -245,7 +245,7 @@ export function Header({
                 onSearchSubmit();
               }
             }}
-            className="w-40 md:w-44 lg:w-52 pl-8 pr-7 py-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-all"
+            className="w-40 md:w-44 lg:w-52 pl-8 pr-7 py-1.5 rounded-lg border border-slate-200/90 bg-[#F7F8FA] text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-all"
           />
           {searchTerm && (
             <button
@@ -266,9 +266,9 @@ export function Header({
             disabled={isExporting}
             aria-label={exportLabel}
             aria-expanded={isExportOpen}
-            className="h-9 sm:h-auto w-9 sm:w-auto flex items-center justify-center sm:justify-start gap-1.5 bg-white border border-slate-200/80 text-slate-600 hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 disabled:opacity-60 disabled:cursor-not-allowed sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+            className="h-9 sm:h-auto w-9 sm:w-auto flex items-center justify-center sm:justify-start gap-1.5 bg-white border border-slate-200/90 text-slate-700 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-60 disabled:cursor-not-allowed sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap"
           >
-            <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-500 shrink-0" />
+            <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-600 sm:text-slate-500 shrink-0" />
             <span className="hidden sm:inline">{isExporting ? 'Exporting...' : exportLabel}</span>
             <ChevronDown className="w-3 h-3 text-slate-400 hidden sm:block" />
           </button>
@@ -411,9 +411,9 @@ export function Header({
         </div>
 
         {/* Logged-in User Profile + Logout */}
-        <div className="border-l border-slate-200/75 pl-1.5 sm:pl-2 md:pl-3 flex items-center gap-2">
+        <div className="border-l border-slate-200/90 pl-1.5 sm:pl-2 md:pl-3 flex items-center gap-2">
           <div className="hidden sm:flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-full bg-[#5B52F0] text-white flex items-center justify-center text-[11px] font-semibold shrink-0">
+            <div className="w-7 h-7 rounded-full bg-[#5B52F0] text-white flex items-center justify-center text-[11px] font-bold shrink-0">
               {currentUser.initials}
             </div>
             <div className="hidden xl:flex flex-col leading-tight min-w-0">
@@ -429,7 +429,7 @@ export function Header({
             onClick={onLogout}
             aria-label="Keluar atau ganti akun"
             title="Keluar / Ganti Akun"
-            className="h-9 sm:h-auto w-9 sm:w-auto inline-flex items-center justify-center sm:justify-start gap-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 text-slate-600 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-9 sm:h-auto w-9 sm:w-auto inline-flex items-center justify-center sm:justify-start gap-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 hover:text-slate-900 text-slate-600 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
           >
             <LogOut className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
             <span className="hidden sm:inline">Keluar</span>
