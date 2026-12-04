@@ -252,3 +252,86 @@ test('dataStore persists team directory and performs cross-year active project h
   assert.equal(p27Ovr.pic, 'BUDI.S, NAUFAL');
   assert.equal(p26Done.pic, 'YUDI');
 });
+
+test('Prioritas 0: meta/years reads available years in 1 read without scanning projects/KPIs and auto-syncs on mutations', async () => {
+  const map = new Map<string, string>();
+  const readCounts = new Map<string, number>();
+  const trackedStorage: StorageBackend = {
+    getItem: (key) => {
+      readCounts.set(key, (readCounts.get(key) || 0) + 1);
+      return map.get(key) ?? null;
+    },
+    setItem: (key, value) => {
+      map.set(key, value);
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+  };
+
+  // Seed initial store so meta/years is populated
+  const bootstrapStore = createLocalDataStore(trackedStorage, [
+    makeSeedProject({ id: 'P26', targetPenyelesaian: '2026-05-10' }),
+  ]);
+  const initialYears = await bootstrapStore.listAvailableYears();
+  assert.deepEqual(initialYears, ['2026']);
+
+  // Simulate a fresh reload reading already-persisted storage
+  readCounts.clear();
+  const freshStore = createLocalDataStore(trackedStorage, []);
+  const meta = await freshStore.getYearsMetadata();
+  const yearsAgain = await freshStore.listAvailableYears();
+
+  assert.deepEqual(meta.years, ['2026']);
+  assert.deepEqual(yearsAgain, ['2026']);
+  // Zero scans of projects or KPI collections!
+  assert.equal(readCounts.get('rd_synergy_projects_v3') || 0, 0);
+  assert.equal(readCounts.get('rd_synergy_kpi_yearly_v3') || 0, 0);
+  // Single read of meta/years, second call served from RAM cache
+  assert.equal(readCounts.get('rd_synergy_meta_years_v1'), 1);
+
+  // Mutations keep meta/years automatically synced
+  await freshStore.createProject(
+    makeSeedProject({ id: 'P28', targetPenyelesaian: '2028-04-01' })
+  );
+  await freshStore.saveEmployeeMonthKPI('YUDI', '2029', 'Jan', {
+    kaizenEntries: [],
+    slaEntries: [],
+    docScore: 90,
+  });
+  await freshStore.addCustomYear('2030');
+  assert.deepEqual(await freshStore.listAvailableYears(), ['2026', '2028', '2029', '2030']);
+
+  await freshStore.deleteYear('2030');
+  assert.deepEqual(await freshStore.listAvailableYears(), ['2026', '2028', '2029']);
+});
+
+test('Prioritas 0: KPI documents index section for section-scoped queries and loadTeamDirectoryAsync resolves directory', async () => {
+  const store = createLocalDataStore(createMemoryStorage(), []);
+
+  await store.saveEmployeeMonthKPI('YUDI', '2026', 'Jan', {
+    kaizenEntries: [],
+    slaEntries: [],
+    docScore: 91,
+  });
+  await store.saveEmployeeMonthKPI('JAFAR', '2026', 'Jan', {
+    kaizenEntries: [],
+    slaEntries: [],
+    docScore: 84,
+  });
+
+  const mtppDocs = await store.listKPIDocs({ year: '2026', section: 'MTPP' });
+  assert.equal(mtppDocs.length, 1);
+  assert.equal(mtppDocs[0].picKey, 'YUDI');
+  assert.equal(mtppDocs[0].section, 'MTPP');
+
+  const nplDocs = await store.listKPIDocs({ year: '2026', section: 'NPL' });
+  assert.equal(nplDocs.length, 1);
+  assert.equal(nplDocs[0].picKey, 'JAFAR');
+  assert.equal(nplDocs[0].section, 'NPL');
+
+  const asyncUsers = await store.loadTeamDirectoryAsync();
+  assert.equal(asyncUsers.length, 18);
+  assert.equal(asyncUsers.some((u) => u.picKey === 'YUDI'), true);
+});
+

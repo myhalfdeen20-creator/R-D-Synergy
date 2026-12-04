@@ -5,9 +5,11 @@ import {
   MonthData,
   Project,
   RestoreMode,
+  Section,
   UserAccount,
   WorkSection,
   YearlyBackupPayload,
+  YearsMetadataDoc,
 } from '../types';
 import { mockProjects } from '../data';
 import {
@@ -26,17 +28,17 @@ import {
   USER_ACCOUNTS,
   applyProjectHandover,
   filterProjectsForUser,
-  getVisibleKPIEmployees,
-  hasAllSectionAccess,
+  getUserByPicKey,
 } from '../auth/users';
 
 // V3 storage keys structured for 1:1 parity with Firestore collections:
 // - projects/{projectId}        -> indexed by `year`, `section`, `picKeys[]`
-// - kpi_yearly/{picKey}__{year} -> 1 doc per employee per year (92% fewer Firestore reads)
-// - meta/years                  -> single lightweight doc for year selector
+// - kpi_yearly/{picKey}__{year} -> 1 doc per employee per year, indexed by `year`, `section`, `picKey` (92% fewer Firestore reads)
+// - meta/years                  -> single lightweight doc for year selector (1 read total, zero collection scans)
 // - meta/teamDirectory          -> single lightweight doc for all team accounts (1 read)
 const PROJECTS_V3_KEY = 'rd_synergy_projects_v3';
 const KPI_YEARLY_V3_KEY = 'rd_synergy_kpi_yearly_v3';
+const META_YEARS_V1_KEY = 'rd_synergy_meta_years_v1';
 const TEAM_DIRECTORY_V1_KEY = 'rd_synergy_team_directory_v1';
 const CUSTOM_YEARS_KEY = 'rd_synergy_custom_years_v1';
 const SELECTED_YEAR_KEY = 'rd_synergy_selected_year_v1';
@@ -56,6 +58,8 @@ export interface ProjectQueryFilter {
 
 export interface KPIQueryFilter {
   year?: string;
+  /** Preferred Firestore filter for Section Head (avoids 30-item `in` query limit) */
+  section?: Section;
   employeeKeys?: string[];
 }
 
@@ -70,7 +74,9 @@ export interface DataStoreAdapter {
   listProjects(filter?: ProjectQueryFilter): Promise<Project[]>;
   listKPIs(filter?: KPIQueryFilter): Promise<Record<string, EmployeeSupportData>>;
   listKPIDocs(filter?: KPIQueryFilter): Promise<EmployeeYearKPIDoc[]>;
+  /** Reads lightweight `meta/years` doc (1 read total — NEVER scans projects/KPIs collections) */
   listAvailableYears(user?: UserAccount): Promise<string[]>;
+  getYearsMetadata(): Promise<YearsMetadataDoc>;
 
   // Granular 1-write CRUD (NEVER overwrites whole collection in Firestore)
   createProject(project: Project): Promise<Project>;
@@ -82,7 +88,8 @@ export interface DataStoreAdapter {
     picKey: string,
     year: string,
     month: string,
-    data: MonthData
+    data: MonthData,
+    section?: Section
   ): Promise<EmployeeYearKPIDoc>;
 
   // Batch operations (maps to Firestore writeBatch, max 500 ops/batch)
@@ -99,6 +106,7 @@ export interface DataStoreAdapter {
 
   // Single-doc team directory (1 Firestore read for whole R&D department) & handover batch
   loadTeamDirectory(): UserAccount[];
+  loadTeamDirectoryAsync(): Promise<UserAccount[]>;
   saveTeamDirectory(users: UserAccount[]): Promise<UserAccount[]>;
   handoverActiveProjects(
     fromPicKey: string,
@@ -153,7 +161,8 @@ export function kpiDocsToRecord(
 }
 
 export function recordToKPIDocs(
-  manualKPIs: Record<string, EmployeeSupportData>
+  manualKPIs: Record<string, EmployeeSupportData>,
+  teamUsers: UserAccount[] = USER_ACCOUNTS
 ): Record<string, EmployeeYearKPIDoc> {
   const docs: Record<string, EmployeeYearKPIDoc> = {};
   const nowIso = new Date().toISOString();
@@ -161,6 +170,8 @@ export function recordToKPIDocs(
   Object.entries(manualKPIs || {}).forEach(([rawEmp, empData]) => {
     const picKey = rawEmp.trim().toUpperCase();
     if (!picKey || !empData || typeof empData !== 'object') return;
+    const matchedUser = getUserByPicKey(picKey, teamUsers);
+    const resolvedSection = matchedUser?.section;
 
     Object.entries(empData).forEach(([monthKey, monthData]) => {
       const match = monthKey.match(/^(\d{4})-([A-Za-z]+)$/);
@@ -172,6 +183,7 @@ export function recordToKPIDocs(
           id: docId,
           picKey,
           year,
+          ...(resolvedSection ? { section: resolvedSection } : {}),
           months: {},
           updatedAt: nowIso,
         };
@@ -194,7 +206,14 @@ export function createLocalDataStore(
   storage: StorageBackend = getDefaultStorage(),
   seedProjects: Project[] = mockProjects
 ): DataStoreAdapter {
+  // In-memory cache avoids redundant JSON.parse + normalizeProject scans on every call
+  let projectsCache: Record<string, Project> | null = null;
+  let kpiDocsCache: Record<string, EmployeeYearKPIDoc> | null = null;
+  let yearsMetaCache: YearsMetadataDoc | null = null;
+  let teamDirectoryCache: UserAccount[] | null = null;
+
   function readAllProjectsMap(): Record<string, Project> {
+    if (projectsCache) return projectsCache;
     const isDefaultAppSeed = seedProjects === mockProjects;
     try {
       const rawV3 = storage.getItem(PROJECTS_V3_KEY);
@@ -276,6 +295,7 @@ export function createLocalDataStore(
             }
           }
 
+          projectsCache = normalized;
           return normalized;
         }
       }
@@ -314,6 +334,7 @@ export function createLocalDataStore(
   }
 
   function writeAllProjectsMap(map: Record<string, Project>): void {
+    projectsCache = map;
     try {
       storage.setItem(PROJECTS_V3_KEY, JSON.stringify(map));
     } catch {
@@ -322,12 +343,33 @@ export function createLocalDataStore(
   }
 
   function readAllKPIDocsMap(): Record<string, EmployeeYearKPIDoc> {
+    if (kpiDocsCache) return kpiDocsCache;
     try {
       const rawV3 = storage.getItem(KPI_YEARLY_V3_KEY);
       if (rawV3) {
         const parsed = JSON.parse(rawV3);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return parsed as Record<string, EmployeeYearKPIDoc>;
+          const teamUsers = loadTeamDirectorySync();
+          const hydrated: Record<string, EmployeeYearKPIDoc> = {};
+          let addedSection = false;
+          Object.entries(parsed as Record<string, EmployeeYearKPIDoc>).forEach(([id, doc]) => {
+            if (!doc || typeof doc !== 'object') return;
+            if (!doc.section) {
+              const user = getUserByPicKey(doc.picKey, teamUsers);
+              if (user?.section) {
+                hydrated[id] = { ...doc, section: user.section };
+                addedSection = true;
+                return;
+              }
+            }
+            hydrated[id] = doc;
+          });
+          if (addedSection) {
+            writeAllKPIDocsMap(hydrated);
+          } else {
+            kpiDocsCache = hydrated;
+          }
+          return hydrated;
         }
       }
 
@@ -336,7 +378,10 @@ export function createLocalDataStore(
       if (rawV2) {
         const parsed = JSON.parse(rawV2);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const migrated = recordToKPIDocs(parsed as Record<string, EmployeeSupportData>);
+          const migrated = recordToKPIDocs(
+            parsed as Record<string, EmployeeSupportData>,
+            loadTeamDirectorySync()
+          );
           writeAllKPIDocsMap(migrated);
           return migrated;
         }
@@ -344,10 +389,12 @@ export function createLocalDataStore(
     } catch {
       // Fallback to empty map
     }
-    return {};
+    kpiDocsCache = {};
+    return kpiDocsCache;
   }
 
   function writeAllKPIDocsMap(map: Record<string, EmployeeYearKPIDoc>): void {
+    kpiDocsCache = map;
     try {
       storage.setItem(KPI_YEARLY_V3_KEY, JSON.stringify(map));
     } catch {
@@ -356,7 +403,15 @@ export function createLocalDataStore(
   }
 
   function loadCustomYearsSync(): string[] {
+    if (yearsMetaCache) return yearsMetaCache.customYears;
     try {
+      const rawMeta = storage.getItem(META_YEARS_V1_KEY);
+      if (rawMeta) {
+        const parsed = JSON.parse(rawMeta) as Partial<YearsMetadataDoc>;
+        if (Array.isArray(parsed.customYears)) {
+          return parsed.customYears.filter((y): y is string => typeof y === 'string' && /^\d{4}$/.test(y));
+        }
+      }
       const raw = storage.getItem(CUSTOM_YEARS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
@@ -378,7 +433,99 @@ export function createLocalDataStore(
     }
   }
 
+  function persistYearsMetaSync(meta: YearsMetadataDoc): YearsMetadataDoc {
+    const cleanYears = Array.from(
+      new Set(meta.years.filter((y) => typeof y === 'string' && /^\d{4}$/.test(y)))
+    ).sort();
+    const cleanCustom = Array.from(
+      new Set(meta.customYears.filter((y) => typeof y === 'string' && /^\d{4}$/.test(y)))
+    ).sort();
+    const normalized: YearsMetadataDoc = {
+      years: cleanYears.length > 0 ? cleanYears : [String(new Date().getFullYear())],
+      customYears: cleanCustom,
+      updatedAt: meta.updatedAt || new Date().toISOString(),
+    };
+    yearsMetaCache = normalized;
+    persistCustomYearsSync(normalized.customYears);
+    try {
+      storage.setItem(META_YEARS_V1_KEY, JSON.stringify(normalized));
+    } catch {
+      // Ignore storage errors
+    }
+    return normalized;
+  }
+
+  /**
+   * Reads lightweight `meta/years` doc (1 single read).
+   * Bootstraps once from existing projects/KPIs ONLY if `meta/years` does not exist yet.
+   */
+  function readYearsMetaSync(): YearsMetadataDoc {
+    if (yearsMetaCache) return yearsMetaCache;
+    try {
+      const raw = storage.getItem(META_YEARS_V1_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<YearsMetadataDoc>;
+        if (Array.isArray(parsed.years) && parsed.years.length > 0) {
+          yearsMetaCache = {
+            years: Array.from(
+              new Set(parsed.years.filter((y): y is string => typeof y === 'string' && /^\d{4}$/.test(y)))
+            ).sort(),
+            customYears: Array.isArray(parsed.customYears)
+              ? Array.from(
+                  new Set(
+                    parsed.customYears.filter((y): y is string => typeof y === 'string' && /^\d{4}$/.test(y))
+                  )
+                ).sort()
+              : loadCustomYearsSync(),
+            updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+          };
+          return yearsMetaCache;
+        }
+      }
+    } catch {
+      // Fallback to one-time bootstrap below
+    }
+
+    const projects = Object.values(readAllProjectsMap());
+    const kpis = kpiDocsToRecord(Object.values(readAllKPIDocsMap()));
+    const customYears = loadCustomYearsSync();
+    const derivedYears = getAvailableYears(projects, customYears, kpis);
+    return persistYearsMetaSync({
+      years: derivedYears,
+      customYears,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  function ensureYearInMeta(year?: string, asCustom = false): YearsMetadataDoc {
+    const clean = (year || '').trim();
+    const current = readYearsMetaSync();
+    if (!/^\d{4}$/.test(clean)) return current;
+    const hasYear = current.years.includes(clean);
+    const hasCustom = !asCustom || current.customYears.includes(clean);
+    if (hasYear && hasCustom) return current;
+    return persistYearsMetaSync({
+      years: Array.from(new Set([...current.years, clean])).sort(),
+      customYears: asCustom
+        ? Array.from(new Set([...current.customYears, clean])).sort()
+        : current.customYears,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  function rebuildYearsMetaFromCurrentData(customYearsOverride?: string[]): YearsMetadataDoc {
+    const projects = Object.values(readAllProjectsMap());
+    const kpis = kpiDocsToRecord(Object.values(readAllKPIDocsMap()));
+    const customYears = customYearsOverride ?? loadCustomYearsSync();
+    return persistYearsMetaSync({
+      years: getAvailableYears(projects, customYears, kpis),
+      customYears,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
   function loadTeamDirectorySync(): UserAccount[] {
+    if (teamDirectoryCache) return teamDirectoryCache;
     try {
       const raw = storage.getItem(TEAM_DIRECTORY_V1_KEY);
       if (raw) {
@@ -417,16 +564,19 @@ export function createLocalDataStore(
             persistTeamDirectorySync(merged);
             return merged;
           }
+          teamDirectoryCache = normalized;
           return normalized;
         }
       }
     } catch {
       // Fallback to default seed directory
     }
-    return USER_ACCOUNTS.map((u) => ({ ...u, status: u.status || 'active' }));
+    teamDirectoryCache = USER_ACCOUNTS.map((u) => ({ ...u, status: u.status || 'active' }));
+    return teamDirectoryCache;
   }
 
   function persistTeamDirectorySync(users: UserAccount[]): void {
+    teamDirectoryCache = users;
     try {
       storage.setItem(TEAM_DIRECTORY_V1_KEY, JSON.stringify(users));
     } catch {
@@ -460,6 +610,14 @@ export function createLocalDataStore(
         docs = docs.filter((d) => d.year === targetYear);
       }
 
+      if (filter.section && filter.section !== 'All') {
+        const teamUsers = loadTeamDirectorySync();
+        docs = docs.filter((d) => {
+          const docSec = d.section || getUserByPicKey(d.picKey, teamUsers)?.section;
+          return docSec === filter.section;
+        });
+      }
+
       if (filter.employeeKeys && filter.employeeKeys.length > 0) {
         const allowed = new Set(filter.employeeKeys.map((k) => k.trim().toUpperCase()));
         docs = docs.filter((d) => allowed.has(d.picKey.trim().toUpperCase()));
@@ -473,16 +631,13 @@ export function createLocalDataStore(
       return kpiDocsToRecord(docs);
     },
 
-    async listAvailableYears(user?: UserAccount): Promise<string[]> {
-      const projects = await this.listProjects({ year: 'All', user });
-      const customYears = loadCustomYearsSync();
-      const teamUsers = loadTeamDirectorySync();
-      const employeeKeys =
-        user && !hasAllSectionAccess(user.role)
-          ? getVisibleKPIEmployees(user, projects, teamUsers)
-          : undefined;
-      const kpiRecord = await this.listKPIs({ year: 'All', employeeKeys });
-      return getAvailableYears(projects, customYears, kpiRecord);
+    async getYearsMetadata(): Promise<YearsMetadataDoc> {
+      return readYearsMetaSync();
+    },
+
+    async listAvailableYears(_user?: UserAccount): Promise<string[]> {
+      // Single lightweight `meta/years` read (1 Firestore read — zero project/KPI collection scans)
+      return [...readYearsMetaSync().years];
     },
 
     async createProject(project: Project): Promise<Project> {
@@ -490,9 +645,11 @@ export function createLocalDataStore(
         ...normalizeProject(project),
         updatedAt: new Date().toISOString(),
       };
-      const map = readAllProjectsMap();
-      map[normalized.id] = normalized;
+      const map = { ...readAllProjectsMap(), [normalized.id]: normalized };
       writeAllProjectsMap(map);
+      if (normalized.year) {
+        ensureYearInMeta(normalized.year);
+      }
       return normalized;
     },
 
@@ -501,15 +658,18 @@ export function createLocalDataStore(
         ...normalizeProject(project),
         updatedAt: new Date().toISOString(),
       };
-      const map = readAllProjectsMap();
-      map[normalized.id] = normalized;
+      const map = { ...readAllProjectsMap(), [normalized.id]: normalized };
       writeAllProjectsMap(map);
+      if (normalized.year) {
+        ensureYearInMeta(normalized.year);
+      }
       return normalized;
     },
 
     async deleteProject(projectId: string): Promise<void> {
-      const map = readAllProjectsMap();
-      if (projectId in map) {
+      const current = readAllProjectsMap();
+      if (projectId in current) {
+        const map = { ...current };
         delete map[projectId];
         writeAllProjectsMap(map);
       }
@@ -519,33 +679,39 @@ export function createLocalDataStore(
       picKey: string,
       year: string,
       month: string,
-      data: MonthData
+      data: MonthData,
+      section?: Section
     ): Promise<EmployeeYearKPIDoc> {
       const cleanEmp = picKey.trim().toUpperCase();
       const cleanYear = year.trim();
       const docId = buildKPIDocId(cleanEmp, cleanYear);
-      const map = readAllKPIDocsMap();
-      const existing = map[docId];
+      const currentMap = readAllKPIDocsMap();
+      const existing = currentMap[docId];
+      const resolvedSection =
+        section ||
+        existing?.section ||
+        getUserByPicKey(cleanEmp, loadTeamDirectorySync())?.section;
       const nextDoc: EmployeeYearKPIDoc = {
         id: docId,
         picKey: cleanEmp,
         year: cleanYear,
+        ...(resolvedSection ? { section: resolvedSection } : {}),
         months: {
           ...(existing?.months || {}),
           [month]: data,
         },
         updatedAt: new Date().toISOString(),
       };
-      map[docId] = nextDoc;
+      const map = { ...currentMap, [docId]: nextDoc };
       writeAllKPIDocsMap(map);
+      ensureYearInMeta(cleanYear);
       return nextDoc;
     },
 
     async addCustomYear(year: string): Promise<string[]> {
       const trimmed = year.trim();
-      const next = Array.from(new Set([...loadCustomYearsSync(), trimmed])).sort();
-      persistCustomYearsSync(next);
-      return next;
+      const meta = ensureYearInMeta(trimmed, true);
+      return [...meta.customYears];
     },
 
     async deleteYear(
@@ -561,11 +727,11 @@ export function createLocalDataStore(
       });
       writeAllProjectsMap(nextProjectsMap);
 
-      const nextKPIsMap = recordToKPIDocs(result.manualKPIs);
+      const nextKPIsMap = recordToKPIDocs(result.manualKPIs, loadTeamDirectorySync());
       writeAllKPIDocsMap(nextKPIsMap);
 
       const nextCustomYears = loadCustomYearsSync().filter((y) => y !== year.trim());
-      persistCustomYearsSync(nextCustomYears);
+      rebuildYearsMetaFromCurrentData(nextCustomYears);
 
       return {
         removedProjects: result.removedProjects,
@@ -587,14 +753,14 @@ export function createLocalDataStore(
         nextProjectsMap[normalized.id] = normalized;
       });
       writeAllProjectsMap(nextProjectsMap);
-      writeAllKPIDocsMap(recordToKPIDocs(next.manualKPIs));
+      writeAllKPIDocsMap(recordToKPIDocs(next.manualKPIs, loadTeamDirectorySync()));
 
-      if (payload.year !== 'All' && /^\d{4}$/.test(payload.year)) {
-        const custom = loadCustomYearsSync();
-        if (!custom.includes(payload.year)) {
-          persistCustomYearsSync([...custom, payload.year].sort());
-        }
-      }
+      const currentCustom = loadCustomYearsSync();
+      const nextCustom =
+        payload.year !== 'All' && /^\d{4}$/.test(payload.year) && !currentCustom.includes(payload.year)
+          ? [...currentCustom, payload.year].sort()
+          : currentCustom;
+      rebuildYearsMetaFromCurrentData(nextCustom);
 
       return {
         projects: filterProjectsByYear(next.projects, 'All'),
@@ -616,12 +782,12 @@ export function createLocalDataStore(
       });
       writeAllProjectsMap(nextProjectsMap);
 
-      if (options.year && /^\d{4}$/.test(options.year)) {
-        const custom = loadCustomYearsSync();
-        if (!custom.includes(options.year)) {
-          persistCustomYearsSync([...custom, options.year].sort());
-        }
-      }
+      const currentCustom = loadCustomYearsSync();
+      const nextCustom =
+        options.year && /^\d{4}$/.test(options.year) && !currentCustom.includes(options.year)
+          ? [...currentCustom, options.year].sort()
+          : currentCustom;
+      rebuildYearsMetaFromCurrentData(nextCustom);
 
       return {
         added: result.added,
@@ -631,6 +797,10 @@ export function createLocalDataStore(
     },
 
     loadTeamDirectory: loadTeamDirectorySync,
+
+    async loadTeamDirectoryAsync(): Promise<UserAccount[]> {
+      return loadTeamDirectorySync();
+    },
 
     async saveTeamDirectory(users: UserAccount[]): Promise<UserAccount[]> {
       const normalized = users.map((u) => ({

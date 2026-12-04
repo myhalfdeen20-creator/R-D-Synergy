@@ -2,12 +2,13 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Project, EmployeeSupportData, MonthData, BehaviorScores, UserAccount } from '../types';
 import {
   extractPICs,
+  extractYearFromDate,
   getMasterPICs,
   getMonthSupportData,
   DEFAULT_BEHAVIOR,
   MONTHS,
 } from '../utils';
-import { Plus, Trash, Award, Save, RotateCcw, CheckCircle2, AlertCircle, Lock } from 'lucide-react';
+import { Plus, Trash, Save, RotateCcw, CheckCircle2, AlertCircle, Lock } from 'lucide-react';
 import { formatEmployeeLabel } from '../auth/users';
 
 interface SupportDataFormProps {
@@ -17,6 +18,9 @@ interface SupportDataFormProps {
   onUpdate: (emp: string, year: string, month: string, data: MonthData) => void | Promise<void>;
   allowedEmployees?: string[];
   canEditBehavior?: boolean;
+  initialEmployee?: string;
+  initialMonth?: string;
+  onConsumeInitialTarget?: () => void;
   teamUsers?: UserAccount[];
 }
 
@@ -59,6 +63,9 @@ export function SupportDataForm({
   onUpdate,
   allowedEmployees,
   canEditBehavior = true,
+  initialEmployee,
+  initialMonth,
+  onConsumeInitialTarget,
   teamUsers,
 }: SupportDataFormProps) {
   const employees = useMemo(
@@ -66,14 +73,29 @@ export function SupportDataForm({
     [allowedEmployees, projects]
   );
 
-  const [selectedEmployee, setSelectedEmployee] = useState(employees[0] || '');
-  const [selectedMonth, setSelectedMonth] = useState(MONTHS[0]);
+  const [selectedEmployee, setSelectedEmployee] = useState(
+    initialEmployee && employees.includes(initialEmployee) ? initialEmployee : employees[0] || ''
+  );
+  const [selectedMonth, setSelectedMonth] = useState(
+    initialMonth && MONTHS.includes(initialMonth) ? initialMonth : MONTHS[0]
+  );
   const [savedNotice, setSavedNotice] = useState(false);
   const [validationError, setValidationError] = useState('');
   const [pendingSwitch, setPendingSwitch] = useState<{
     type: 'employee' | 'month';
     value: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!initialEmployee && !initialMonth) return;
+    if (initialEmployee && employees.includes(initialEmployee)) {
+      setSelectedEmployee(initialEmployee);
+    }
+    if (initialMonth && MONTHS.includes(initialMonth)) {
+      setSelectedMonth(initialMonth);
+    }
+    onConsumeInitialTarget?.();
+  }, [initialEmployee, initialMonth, employees, onConsumeInitialTarget]);
 
   useEffect(() => {
     if (employees.length > 0 && (!selectedEmployee || !employees.includes(selectedEmployee))) {
@@ -115,7 +137,8 @@ export function SupportDataForm({
     const mStr = mIdx.toString().padStart(2, '0');
     return projects.filter((p) => {
       if (!extractPICs(p.pic).includes(activeEmployee)) return false;
-      if (selectedYear !== 'All' && !p.targetPenyelesaian?.startsWith(`${selectedYear}-`)) {
+      const projYear = extractYearFromDate(p.targetPenyelesaian) || p.year || '';
+      if (selectedYear !== 'All' && projYear !== selectedYear) {
         return false;
       }
       if (!p.targetPenyelesaian?.includes('-')) return false;
@@ -202,13 +225,15 @@ export function SupportDataForm({
   }, [draftData.behavior]);
 
   return (
-    <div className="flex-1 p-4 md:p-6 overflow-auto bg-[#F7F8FA]">
-      <div className="max-w-4xl mx-auto space-y-6">
-        <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-          <div className="p-6">
+    <div className="flex-1 p-4 sm:p-6 overflow-auto bg-[#F8F9FB]">
+      <div className="max-w-4xl mx-auto space-y-5">
+        <div className="bg-white border border-slate-200/80 rounded-xl overflow-hidden">
+          <div className="p-5 sm:p-6">
             <div className="flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center mb-6 pb-4 border-b border-slate-100">
               <div>
-                <h2 className="text-lg font-bold text-slate-900 tracking-tight">Support Data Input</h2>
+                <h2 className="text-[16px] font-semibold text-slate-900 tracking-tight">
+                  Support Data KPI
+                </h2>
                 <p className="text-xs text-slate-500 mt-1">
                   Input data KPI bulanan di luar sistem proyek · Periode:{' '}
                   <span className="font-semibold text-[#4338CA]">
@@ -216,12 +241,12 @@ export function SupportDataForm({
                   </span>
                 </p>
               </div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
                 <label htmlFor="support-emp-select" className="sr-only">
                   Pilih Karyawan
                 </label>
                 {employees.length <= 1 ? (
-                  <div className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 bg-[#FBFBFD]">
+                  <div className="px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50/70">
                     {activeEmployee ? formatEmployeeLabel(activeEmployee, teamUsers) : '—'}
                   </div>
                 ) : (
@@ -230,7 +255,7 @@ export function SupportDataForm({
                     aria-label="Pilih Karyawan"
                     value={activeEmployee}
                     onChange={(e) => handleRequestSwitch('employee', e.target.value)}
-                    className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
+                    className="px-3 py-1.5 border border-slate-200/80 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-700 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer"
                   >
                     {employees.map((emp) => (
                       <option key={emp} value={emp}>
@@ -247,7 +272,7 @@ export function SupportDataForm({
                   aria-label="Pilih Bulan"
                   value={selectedMonth}
                   onChange={(e) => handleRequestSwitch('month', e.target.value)}
-                  className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
+                  className="px-3 py-1.5 border border-slate-200/80 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-700 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer"
                 >
                   {MONTHS.map((month) => {
                     const filled = monthHasSavedData(
@@ -521,11 +546,10 @@ export function SupportDataForm({
             </div>
 
             {/* Behavior Review Section (20% Weight) */}
-            <div className="mt-8 pt-6 border-t border-slate-200">
+            <div className="mt-8 pt-6 border-t border-slate-200/80">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Award className="w-4 h-4 text-amber-500" />
-                  <h3 className="text-sm font-bold text-slate-800">
+                  <h3 className="text-sm font-semibold text-slate-900">
                     Behavior Review (Bobot 20% Total KPI)
                   </h3>
                   {!canEditBehavior && (
@@ -535,8 +559,9 @@ export function SupportDataForm({
                     </span>
                   )}
                 </div>
-                <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md">
-                  Rata-rata: {behaviorAverage}% (Skor: {(behaviorAverage * 0.2).toFixed(1)} / 20)
+                <span className="text-xs font-medium text-slate-600 tabular-nums">
+                  Rata-rata: <strong className="font-semibold text-slate-900">{behaviorAverage}%</strong> · Skor:{' '}
+                  <strong className="font-semibold text-[#4338CA]">{(behaviorAverage * 0.2).toFixed(1)} / 20</strong>
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -545,11 +570,11 @@ export function SupportDataForm({
                   return (
                     <div
                       key={key}
-                      className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-col gap-1.5"
+                      className="p-3 bg-[#FAFAFC] border border-slate-200/80 rounded-lg flex flex-col gap-1.5"
                     >
                       <label
                         htmlFor={`behavior-${key}`}
-                        className="text-xs font-bold text-slate-700"
+                        className="text-xs font-semibold text-slate-700"
                       >
                         {label}
                       </label>
@@ -565,12 +590,12 @@ export function SupportDataForm({
                             if (!canEditBehavior) return;
                             handleBehaviorChange(key, e.target.value);
                           }}
-                          className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md text-sm font-semibold text-slate-800 bg-white focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
+                          className="w-full px-2.5 py-1.5 border border-slate-200/80 rounded-md text-sm font-semibold tabular-nums text-slate-800 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                         />
                         <span className="text-xs text-slate-400 font-medium">%</span>
                       </div>
-                      <span className="text-[10px] text-slate-400">
-                        Bobot efektif: 4% ({((value / 100) * 4).toFixed(1)})
+                      <span className="text-[10px] text-slate-400 tabular-nums">
+                        Bobot 4% ({((value / 100) * 4).toFixed(1)})
                       </span>
                     </div>
                   );
@@ -580,16 +605,16 @@ export function SupportDataForm({
           </div>
 
           {/* Explicit Save Bar (Batch-write ready for Firebase) */}
-          <div className="px-6 py-3.5 bg-[#FBFBFD] border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+          <div className="px-5 sm:px-6 py-3.5 bg-[#FAFAFC] border-t border-slate-200/75 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-medium">
               {isDirty ? (
-                <span className="inline-flex items-center gap-1.5 text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md font-semibold">
-                  <AlertCircle className="w-3.5 h-3.5" />
+                <span className="inline-flex items-center gap-1.5 text-amber-700 font-medium">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
                   Ada perubahan belum disimpan
                 </span>
               ) : savedNotice ? (
-                <span className="inline-flex items-center gap-1.5 text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md font-semibold">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
+                <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                   Data berhasil disimpan
                 </span>
               ) : (
@@ -602,7 +627,7 @@ export function SupportDataForm({
                 type="button"
                 disabled={!isDirty}
                 onClick={handleReset}
-                className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-200/70 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors"
+                className="px-3.5 py-2 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-200/60 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Reset
@@ -611,7 +636,7 @@ export function SupportDataForm({
                 type="button"
                 disabled={!isDirty}
                 onClick={handleSave}
-                className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] disabled:bg-slate-300 disabled:cursor-not-allowed shadow-xs flex items-center gap-1.5 transition-colors"
+                className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] disabled:bg-slate-300 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 Simpan Data

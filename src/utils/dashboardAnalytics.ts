@@ -1,0 +1,1083 @@
+import {
+  EmployeeSupportData,
+  Project,
+  SLA_STEPS,
+  Section,
+  UserAccount,
+  WorkSection,
+} from '../types';
+import {
+  MONTHS,
+  calculateEmployeeKPI,
+  calculateOverallSLACompliance,
+  extractPICs,
+  getDefaultTargetDates,
+  getEffectiveProjectStatus,
+  getExtendDelayDays,
+  getMonthSupportData,
+  getProjectKPI,
+  getWorkingDaysDelayed,
+  isValidISODate,
+  normalizeActualDates,
+} from '../utils';
+export { getEffectiveProjectStatus };
+import { WORK_SECTIONS, getUserByPicKey, isUserActive } from '../auth/users';
+
+export type DashboardScopeFilter = 'ALL' | 'MAIN' | 'ADDITIONAL';
+export type DashboardPeriodFilter =
+  | 'FULL_YEAR'
+  | 'Q1'
+  | 'Q2'
+  | 'Q3'
+  | 'Q4'
+  | 'CURRENT_MONTH';
+export type KPITrendMode = 'cumulative' | 'monthly';
+export type WatchlistCategory = 'overdue' | 'dueSoon' | 'extended' | 'unassignedOrNoTarget';
+
+export function classifySheetGroup(project: Project): 'MAIN' | 'ADDITIONAL' {
+  if (project.sheetGroup === 'MAIN' || project.sheetGroup === 'ADDITIONAL') {
+    return project.sheetGroup;
+  }
+  const code = (project.kodeProject || '').toUpperCase();
+  const grp = (project.projectGroup || '').toUpperCase();
+  if (
+    grp === 'MTADD' ||
+    grp === 'PACKADD' ||
+    grp === 'NUTFACTS' ||
+    code.includes('MTADD') ||
+    code.includes('PACKADD') ||
+    code.includes('NUTFACTS') ||
+    code.includes('ADD')
+  ) {
+    return 'ADDITIONAL';
+  }
+  return 'MAIN';
+}
+
+// getEffectiveProjectStatus is imported and re-exported from ../utils as the single source of truth.
+
+export function isProjectExtended(project: Project): boolean {
+  if (Array.isArray(project.extendHistory) && project.extendHistory.length > 0) {
+    return true;
+  }
+  if (project.extendedSteps && Object.values(project.extendedSteps).some(Boolean)) {
+    return true;
+  }
+  if (
+    project.initialTargetDate &&
+    project.targetPenyelesaian &&
+    isValidISODate(project.initialTargetDate) &&
+    isValidISODate(project.targetPenyelesaian)
+  ) {
+    return project.targetPenyelesaian.slice(0, 10) > project.initialTargetDate.slice(0, 10);
+  }
+  return false;
+}
+
+export function getDaysUntilDate(
+  targetDateStr: string | undefined,
+  referenceDate: Date = new Date()
+): number | null {
+  if (!targetDateStr || !isValidISODate(targetDateStr)) return null;
+  const target = new Date(`${targetDateStr.slice(0, 10)}T00:00:00Z`);
+  const refUtc = Date.UTC(
+    referenceDate.getUTCFullYear(),
+    referenceDate.getUTCMonth(),
+    referenceDate.getUTCDate()
+  );
+  const diffMs = target.getTime() - refUtc;
+  return Math.round(diffMs / (1000 * 60 * 60 * 24));
+}
+
+export function filterProjectsByScopeAndPeriod(
+  projects: Project[],
+  scope: DashboardScopeFilter,
+  period: DashboardPeriodFilter,
+  referenceDate: Date = new Date()
+): Project[] {
+  const currentMonth = referenceDate.getMonth() + 1; // 1..12
+
+  return projects.filter((p) => {
+    if (scope !== 'ALL' && classifySheetGroup(p) !== scope) {
+      return false;
+    }
+
+    if (period === 'FULL_YEAR') {
+      return true;
+    }
+
+    if (!p.targetPenyelesaian || !isValidISODate(p.targetPenyelesaian)) {
+      return false;
+    }
+
+    const monthNum = parseInt(p.targetPenyelesaian.slice(5, 7), 10);
+    if (Number.isNaN(monthNum)) return false;
+
+    if (period === 'CURRENT_MONTH') return monthNum === currentMonth;
+    if (period === 'Q1') return monthNum >= 1 && monthNum <= 3;
+    if (period === 'Q2') return monthNum >= 4 && monthNum <= 6;
+    if (period === 'Q3') return monthNum >= 7 && monthNum <= 9;
+    if (period === 'Q4') return monthNum >= 10 && monthNum <= 12;
+    return true;
+  });
+}
+
+export interface ActiveStageInfo {
+  stageIndex: number; // 0..13, or -1 if none active
+  stageNumber: number; // 1..14, or 0
+  stageName: string;
+}
+
+export function getCurrentActiveStage(project: Project): ActiveStageInfo {
+  const skipped = project.skippedSteps || {};
+  const steps = Array.isArray(project.steps) ? project.steps : [];
+
+  for (let i = 0; i < SLA_STEPS.length; i++) {
+    if (!skipped[i] && !steps[i]) {
+      return {
+        stageIndex: i,
+        stageNumber: i + 1,
+        stageName: SLA_STEPS[i],
+      };
+    }
+  }
+
+  return {
+    stageIndex: -1,
+    stageNumber: 0,
+    stageName: 'Semua Tahap Selesai',
+  };
+}
+
+export interface WatchlistItem {
+  project: Project;
+  categories: WatchlistCategory[];
+  primaryCategory: WatchlistCategory;
+  urgencyScore: number;
+  daysUntilTarget: number | null;
+  activeStage: ActiveStageInfo;
+  extendCount: number;
+  shiftDays: number;
+}
+
+export interface ScheduleCreepStats {
+  shiftedProjectsCount: number;
+  extendedProjectsCount: number;
+  totalExtendEvents: number;
+  avgShiftDays: number;
+}
+
+export interface ActionWatchlistResult {
+  items: WatchlistItem[];
+  counts: {
+    all: number;
+    overdue: number;
+    dueSoon: number;
+    extended: number;
+    unassignedOrNoTarget: number;
+  };
+  scheduleCreep: ScheduleCreepStats;
+}
+
+export function buildActionWatchlist(
+  projects: Project[],
+  referenceDate: Date = new Date(),
+  dueSoonWindowDays = 14
+): ActionWatchlistResult {
+  const items: WatchlistItem[] = [];
+  let shiftedProjectsCount = 0;
+  let extendedProjectsCount = 0;
+  let totalExtendEvents = 0;
+  let totalShiftDaysSum = 0;
+
+  projects.forEach((project) => {
+    const effectiveStatus = getEffectiveProjectStatus(project, referenceDate);
+    const extended = isProjectExtended(project);
+    const shiftDays = getExtendDelayDays(project);
+    const extendCount = Array.isArray(project.extendHistory)
+      ? project.extendHistory.length
+      : extended
+      ? 1
+      : 0;
+
+    if (extended) {
+      extendedProjectsCount += 1;
+      totalExtendEvents += extendCount;
+    }
+    if (shiftDays > 0) {
+      shiftedProjectsCount += 1;
+      totalShiftDaysSum += shiftDays;
+    }
+
+    // Watchlist focuses on active projects (not Completed / Hold/Cancel)
+    if (effectiveStatus === 'Completed' || effectiveStatus === 'Hold/Cancel') {
+      return;
+    }
+
+    const categories: WatchlistCategory[] = [];
+    const daysUntilTarget = getDaysUntilDate(project.targetPenyelesaian, referenceDate);
+    const pics = extractPICs(project.pic);
+    const hasNoRealPic = pics.length === 0 || pics.every((p) => p === 'TBD');
+    const hasNoTargetDate = !project.targetPenyelesaian || !isValidISODate(project.targetPenyelesaian);
+
+    const isOverdue = effectiveStatus === 'Overdue';
+
+    if (isOverdue) {
+      categories.push('overdue');
+    }
+
+    if (
+      !isOverdue &&
+      daysUntilTarget !== null &&
+      daysUntilTarget >= 0 &&
+      daysUntilTarget <= dueSoonWindowDays
+    ) {
+      categories.push('dueSoon');
+    }
+
+    if (extended) {
+      categories.push('extended');
+    }
+
+    if (hasNoRealPic || hasNoTargetDate) {
+      categories.push('unassignedOrNoTarget');
+    }
+
+    if (categories.length === 0) return;
+
+    const primaryCategory: WatchlistCategory = categories.includes('overdue')
+      ? 'overdue'
+      : categories.includes('dueSoon')
+      ? 'dueSoon'
+      : categories.includes('extended')
+      ? 'extended'
+      : 'unassignedOrNoTarget';
+
+    let urgencyScore = 0;
+    if (categories.includes('overdue')) {
+      const overdueMagnitude = Math.max(
+        project.delayDays || 0,
+        daysUntilTarget !== null && daysUntilTarget < 0 ? Math.abs(daysUntilTarget) : 1
+      );
+      urgencyScore += 1000 + overdueMagnitude;
+    }
+    if (categories.includes('dueSoon') && daysUntilTarget !== null) {
+      urgencyScore += 500 + (dueSoonWindowDays - daysUntilTarget);
+    }
+    if (categories.includes('extended')) {
+      urgencyScore += 200 + shiftDays + extendCount * 10;
+    }
+    if (categories.includes('unassignedOrNoTarget')) {
+      urgencyScore += 50;
+    }
+
+    items.push({
+      project,
+      categories,
+      primaryCategory,
+      urgencyScore,
+      daysUntilTarget,
+      activeStage: getCurrentActiveStage(project),
+      extendCount,
+      shiftDays,
+    });
+  });
+
+  items.sort((a, b) => b.urgencyScore - a.urgencyScore);
+
+  return {
+    items,
+    counts: {
+      all: items.length,
+      overdue: items.filter((i) => i.categories.includes('overdue')).length,
+      dueSoon: items.filter((i) => i.categories.includes('dueSoon')).length,
+      extended: items.filter((i) => i.categories.includes('extended')).length,
+      unassignedOrNoTarget: items.filter((i) => i.categories.includes('unassignedOrNoTarget')).length,
+    },
+    scheduleCreep: {
+      shiftedProjectsCount,
+      extendedProjectsCount,
+      totalExtendEvents,
+      avgShiftDays:
+        shiftedProjectsCount > 0 ? Math.round(totalShiftDaysSum / shiftedProjectsCount) : 0,
+    },
+  };
+}
+
+export function resolveTrendCutoffMonthIndex(
+  projects: Project[],
+  manualKPIs: Record<string, EmployeeSupportData>,
+  selectedYear: string,
+  activePICs: string[],
+  referenceDate: Date = new Date()
+): number {
+  const refYear = referenceDate.getFullYear();
+  const parsedYear = /^\d{4}$/.test(selectedYear) ? parseInt(selectedYear, 10) : null;
+
+  if (parsedYear !== null && parsedYear < refYear) {
+    return 11; // Full past year
+  }
+
+  let latestActivityMonth = -1;
+
+  projects.forEach((p) => {
+    if (p.targetPenyelesaian && isValidISODate(p.targetPenyelesaian)) {
+      const yr = p.targetPenyelesaian.slice(0, 4);
+      if (selectedYear === 'All' || yr === selectedYear) {
+        const mIdx = parseInt(p.targetPenyelesaian.slice(5, 7), 10) - 1;
+        // Count finished or actively progressing projects as data-bearing months
+        if (
+          mIdx >= 0 &&
+          mIdx <= 11 &&
+          (p.status === 'Completed' || p.status === 'Hold/Cancel' || p.progress > 0)
+        ) {
+          if (mIdx > latestActivityMonth) latestActivityMonth = mIdx;
+        }
+      }
+    }
+  });
+
+  activePICs.forEach((pic) => {
+    MONTHS.forEach((month, idx) => {
+      const support = getMonthSupportData(manualKPIs, pic, selectedYear, month);
+      if (!support) return;
+      const hasData =
+        (support.kaizenEntries || []).some((e) => e.desc.trim().length > 0) ||
+        (support.slaEntries || []).some((e) => e.desc.trim().length > 0) ||
+        (support.docScore || 0) > 0 ||
+        Object.values(support.behavior || {}).some((v) => v > 0);
+      if (hasData && idx > latestActivityMonth) {
+        latestActivityMonth = idx;
+      }
+    });
+  });
+
+  if (parsedYear === refYear) {
+    return Math.min(11, Math.max(referenceDate.getMonth(), latestActivityMonth));
+  }
+
+  // Future year or 'All'
+  return latestActivityMonth >= 0 ? latestActivityMonth : referenceDate.getMonth();
+}
+
+export interface KPITrendPoint {
+  name: string;
+  monthIndex: number;
+  score: number | null;
+  ideal: number;
+  isFuture: boolean;
+}
+
+export function buildKPITrendSeries(
+  projects: Project[],
+  manualKPIs: Record<string, EmployeeSupportData>,
+  selectedYear: string,
+  activePICs: string[],
+  mode: KPITrendMode,
+  referenceDate: Date = new Date()
+): { points: KPITrendPoint[]; cutoffMonthIndex: number; latestScore: number } {
+  const cutoffMonthIndex = resolveTrendCutoffMonthIndex(
+    projects,
+    manualKPIs,
+    selectedYear,
+    activePICs,
+    referenceDate
+  );
+
+  const picMonthlyScores: Record<string, number[]> = {};
+  const picCumulativeScores: Record<string, number[]> = {};
+
+  activePICs.forEach((pic) => {
+    let sumTotal = 0;
+    const monthly: number[] = [];
+    const cumulative: number[] = [];
+
+    MONTHS.forEach((month, idx) => {
+      const supportData = getMonthSupportData(manualKPIs, pic, selectedYear, month);
+      const kpi = calculateEmployeeKPI(projects, pic, supportData, month, selectedYear);
+      monthly.push(kpi.totalScore);
+      sumTotal += kpi.totalScore;
+      cumulative.push(sumTotal / (idx + 1));
+    });
+
+    picMonthlyScores[pic] = monthly;
+    picCumulativeScores[pic] = cumulative;
+  });
+
+  const points: KPITrendPoint[] = MONTHS.map((month, idx) => {
+    const isFuture = idx > cutoffMonthIndex;
+    if (isFuture || activePICs.length === 0) {
+      return {
+        name: month,
+        monthIndex: idx,
+        score: isFuture ? null : 0,
+        ideal: 80,
+        isFuture,
+      };
+    }
+
+    let monthSum = 0;
+    activePICs.forEach((pic) => {
+      const series = mode === 'cumulative' ? picCumulativeScores[pic] : picMonthlyScores[pic];
+      monthSum += series?.[idx] || 0;
+    });
+
+    return {
+      name: month,
+      monthIndex: idx,
+      score: Number((monthSum / activePICs.length).toFixed(1)),
+      ideal: 80,
+      isFuture: false,
+    };
+  });
+
+  const latestPoint = points[cutoffMonthIndex];
+  const latestScore = latestPoint?.score ?? 0;
+
+  return { points, cutoffMonthIndex, latestScore };
+}
+
+export interface TeamWorkloadRow {
+  picKey: string;
+  fullName: string;
+  initials: string;
+  section: Section;
+  roleTitle: string;
+  totalProjects: number;
+  activeCount: number;
+  activeHeavy: number;
+  activeMedium: number;
+  activeEasy: number;
+  weightedActiveLoad: number;
+  loadLevel: 'Tinggi' | 'Normal' | 'Ringan';
+  overdueCount: number;
+  completedCount: number;
+  holdCancelCount: number;
+  onTimeRate: number;
+  kpiYtd: number;
+}
+
+export function buildTeamWorkloadMatrix(
+  projects: Project[],
+  manualKPIs: Record<string, EmployeeSupportData>,
+  selectedYear: string,
+  teamUsers: UserAccount[] = [],
+  referenceDate: Date = new Date()
+): TeamWorkloadRow[] {
+  const picSet = new Set<string>();
+  projects.forEach((p) => {
+    extractPICs(p.pic).forEach((pic) => {
+      if (pic && pic !== 'TBD') picSet.add(pic);
+    });
+  });
+
+  const picList = Array.from(picSet);
+  const cutoffMonthIndex = resolveTrendCutoffMonthIndex(
+    projects,
+    manualKPIs,
+    selectedYear,
+    picList,
+    referenceDate
+  );
+
+  const rows: TeamWorkloadRow[] = picList.map((picKey) => {
+    const empProjects = projects.filter((p) => extractPICs(p.pic).includes(picKey));
+    const user = getUserByPicKey(picKey, teamUsers);
+
+    let activeCount = 0;
+    let activeHeavy = 0;
+    let activeMedium = 0;
+    let activeEasy = 0;
+    let overdueCount = 0;
+    let completedCount = 0;
+    let holdCancelCount = 0;
+
+    empProjects.forEach((p) => {
+      const status = getEffectiveProjectStatus(p, referenceDate);
+      if (status === 'Completed') {
+        completedCount += 1;
+      } else if (status === 'Hold/Cancel') {
+        holdCancelCount += 1;
+      } else {
+        activeCount += 1;
+        if (status === 'Overdue') overdueCount += 1;
+        if (p.kategori === 'Heavy') activeHeavy += 1;
+        else if (p.kategori === 'Medium') activeMedium += 1;
+        else activeEasy += 1;
+      }
+    });
+
+    const weightedActiveLoad = activeHeavy * 3 + activeMedium * 2 + activeEasy * 1;
+    const loadLevel: TeamWorkloadRow['loadLevel'] =
+      weightedActiveLoad >= 10 || overdueCount >= 2
+        ? 'Tinggi'
+        : weightedActiveLoad >= 4
+        ? 'Normal'
+        : 'Ringan';
+
+    // YTD KPI through cutoffMonthIndex
+    let kpiSum = 0;
+    const monthsEvaluated = cutoffMonthIndex + 1;
+    for (let m = 0; m <= cutoffMonthIndex; m++) {
+      const monthName = MONTHS[m];
+      const support = getMonthSupportData(manualKPIs, picKey, selectedYear, monthName);
+      kpiSum += calculateEmployeeKPI(projects, picKey, support, monthName, selectedYear).totalScore;
+    }
+    const kpiYtd = monthsEvaluated > 0 ? Number((kpiSum / monthsEvaluated).toFixed(1)) : 0;
+
+    const section =
+      user?.section && user.section !== 'All'
+        ? user.section
+        : empProjects[0]?.section || 'All';
+
+    return {
+      picKey,
+      fullName: user?.fullName || picKey,
+      initials: user?.initials || picKey.slice(0, 2).toUpperCase(),
+      section,
+      roleTitle: user?.title || (section !== 'All' ? `PIC · ${section}` : 'PIC'),
+      totalProjects: empProjects.length,
+      activeCount,
+      activeHeavy,
+      activeMedium,
+      activeEasy,
+      weightedActiveLoad,
+      loadLevel,
+      overdueCount,
+      completedCount,
+      holdCancelCount,
+      onTimeRate: calculateOverallSLACompliance(empProjects, referenceDate),
+      kpiYtd,
+    };
+  });
+
+  // Sort by highest active workload first, then overdue, then total projects
+  rows.sort(
+    (a, b) =>
+      b.weightedActiveLoad - a.weightedActiveLoad ||
+      b.overdueCount - a.overdueCount ||
+      b.totalProjects - a.totalProjects ||
+      a.picKey.localeCompare(b.picKey)
+  );
+
+  return rows;
+}
+
+export interface SectionHealthRow {
+  section: WorkSection;
+  totalProjects: number;
+  completedCount: number;
+  ongoingCount: number;
+  overdueCount: number;
+  holdCancelCount: number;
+  completionRate: number;
+  onTimeSlaRate: number;
+  activeDelayDays: number;
+  avgKpiYtd: number;
+  activePicCount: number;
+}
+
+export function buildSectionHealthScorecard(
+  projects: Project[],
+  manualKPIs: Record<string, EmployeeSupportData>,
+  selectedYear: string,
+  accessibleSections: Section[],
+  referenceDate: Date = new Date()
+): SectionHealthRow[] {
+  const sectionsToInclude: WorkSection[] = accessibleSections.includes('All')
+    ? WORK_SECTIONS
+    : WORK_SECTIONS.filter((s) => accessibleSections.includes(s));
+
+  return sectionsToInclude.map((section) => {
+    const secProjects = projects.filter((p) => p.section === section);
+    let completedCount = 0;
+    let ongoingCount = 0;
+    let overdueCount = 0;
+    let holdCancelCount = 0;
+    let activeDelayDays = 0;
+
+    const pics = new Set<string>();
+
+    secProjects.forEach((p) => {
+      const status = getEffectiveProjectStatus(p, referenceDate);
+      const delay = Math.max(0, Math.round(p.delayDays || 0));
+      if (status === 'Completed') completedCount += 1;
+      else if (status === 'On-Going') ongoingCount += 1;
+      else if (status === 'Overdue') {
+        overdueCount += 1;
+        activeDelayDays += delay;
+      } else if (status === 'Hold/Cancel') {
+        holdCancelCount += 1;
+      }
+
+      extractPICs(p.pic).forEach((pic) => {
+        if (pic && pic !== 'TBD') pics.add(pic);
+      });
+    });
+
+    const picArray = Array.from(pics);
+    const { latestScore } =
+      picArray.length > 0
+        ? buildKPITrendSeries(secProjects, manualKPIs, selectedYear, picArray, 'cumulative', referenceDate)
+        : { latestScore: 0 };
+
+    return {
+      section,
+      totalProjects: secProjects.length,
+      completedCount,
+      ongoingCount,
+      overdueCount,
+      holdCancelCount,
+      completionRate:
+        secProjects.length > 0
+          ? Number(((completedCount / secProjects.length) * 100).toFixed(1))
+          : 0,
+      onTimeSlaRate: calculateOverallSLACompliance(secProjects, referenceDate),
+      activeDelayDays,
+      avgKpiYtd: latestScore,
+      activePicCount: picArray.length,
+    };
+  });
+}
+
+export interface StageBottleneckRow {
+  stageIndex: number;
+  stageNumber: number;
+  stageName: string;
+  activeWaitingCount: number;
+  delayedOccurrences: number;
+  totalDelayWorkingDays: number;
+  avgDelayWorkingDays: number;
+}
+
+export function buildStageBottleneckAnalysis(projects: Project[]): StageBottleneckRow[] {
+  const rows: StageBottleneckRow[] = SLA_STEPS.map((name, idx) => ({
+    stageIndex: idx,
+    stageNumber: idx + 1,
+    stageName: name,
+    activeWaitingCount: 0,
+    delayedOccurrences: 0,
+    totalDelayWorkingDays: 0,
+    avgDelayWorkingDays: 0,
+  }));
+
+  projects.forEach((project) => {
+    const status = getEffectiveProjectStatus(project);
+    const skipped = project.skippedSteps || {};
+    const actualDates = normalizeActualDates(project.actualDates);
+    const defaultTargets = getDefaultTargetDates(project.targetPenyelesaian);
+
+    // 1. Where are active projects currently waiting?
+    if (status === 'On-Going' || status === 'Overdue') {
+      const current = getCurrentActiveStage(project);
+      if (current.stageIndex >= 0 && current.stageIndex < rows.length) {
+        rows[current.stageIndex].activeWaitingCount += 1;
+      }
+    }
+
+    // 2. Which stages historically accumulate delays?
+    if (status !== 'Hold/Cancel') {
+      SLA_STEPS.forEach((_, idx) => {
+        if (skipped[idx]) return;
+        const actual = actualDates[idx];
+        const target = project.targetDates?.[idx] || defaultTargets[idx];
+        if (actual && target) {
+          const delayedDays = getWorkingDaysDelayed(target, actual);
+          if (delayedDays > 0) {
+            rows[idx].delayedOccurrences += 1;
+            rows[idx].totalDelayWorkingDays += delayedDays;
+          }
+        }
+      });
+    }
+  });
+
+  rows.forEach((r) => {
+    r.avgDelayWorkingDays =
+      r.delayedOccurrences > 0
+        ? Number((r.totalDelayWorkingDays / r.delayedOccurrences).toFixed(1))
+        : 0;
+  });
+
+  return rows;
+}
+
+export interface RequesterSummary {
+  requester: string;
+  total: number;
+  active: number;
+  completed: number;
+  sharePct: number;
+}
+
+export interface ProjectGroupSummary {
+  group: string;
+  sheet: 'MAIN' | 'ADDITIONAL';
+  count: number;
+}
+
+export interface PortfolioMixResult {
+  mainCount: number;
+  additionalCount: number;
+  mainPct: number;
+  additionalPct: number;
+  groupBreakdown: ProjectGroupSummary[];
+  topRequesters: RequesterSummary[];
+}
+
+export function buildPortfolioMixAndRequesters(projects: Project[]): PortfolioMixResult {
+  let mainCount = 0;
+  let additionalCount = 0;
+  const groupMap = new Map<string, { sheet: 'MAIN' | 'ADDITIONAL'; count: number }>();
+  const requesterMap = new Map<string, { total: number; active: number; completed: number }>();
+
+  projects.forEach((p) => {
+    const sheet = classifySheetGroup(p);
+    if (sheet === 'MAIN') mainCount += 1;
+    else additionalCount += 1;
+
+    const groupKey = (p.projectGroup || (sheet === 'MAIN' ? 'MAIN' : 'ADDITIONAL')).trim().toUpperCase();
+    const prevGroup = groupMap.get(groupKey);
+    if (prevGroup) {
+      prevGroup.count += 1;
+    } else {
+      groupMap.set(groupKey, { sheet, count: 1 });
+    }
+
+    const reqKey = (p.requestBy || 'Tidak Tercatat').trim().toUpperCase();
+    const prevReq = requesterMap.get(reqKey) || { total: 0, active: 0, completed: 0 };
+    prevReq.total += 1;
+    const status = getEffectiveProjectStatus(p);
+    if (status === 'Completed') prevReq.completed += 1;
+    else if (status === 'On-Going' || status === 'Overdue') prevReq.active += 1;
+    requesterMap.set(reqKey, prevReq);
+  });
+
+  const total = projects.length;
+  const groupBreakdown: ProjectGroupSummary[] = Array.from(groupMap.entries())
+    .map(([group, val]) => ({ group, sheet: val.sheet, count: val.count }))
+    .sort((a, b) => b.count - a.count);
+
+  const topRequesters: RequesterSummary[] = Array.from(requesterMap.entries())
+    .map(([requester, val]) => ({
+      requester,
+      total: val.total,
+      active: val.active,
+      completed: val.completed,
+      sharePct: total > 0 ? Number(((val.total / total) * 100).toFixed(1)) : 0,
+    }))
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 6);
+
+  return {
+    mainCount,
+    additionalCount,
+    mainPct: total > 0 ? Number(((mainCount / total) * 100).toFixed(1)) : 0,
+    additionalPct: total > 0 ? Number(((additionalCount / total) * 100).toFixed(1)) : 0,
+    groupBreakdown,
+    topRequesters,
+  };
+}
+
+export interface MissingQualitativeProject {
+  project: Project;
+  missingBenefit: boolean;
+  missingSensoric: boolean;
+}
+
+export interface MissingSupportEmployee {
+  picKey: string;
+  fullName: string;
+  section: Section;
+  missingBehavior: boolean;
+  missingDocScore: boolean;
+  missingKaizen: boolean;
+  missingSla: boolean;
+}
+
+export interface KPIComponentHealth {
+  key: string;
+  label: string;
+  avgAch: number;
+  category: 'Project' | 'Support' | 'Behavior';
+}
+
+export interface KPIGovernanceAudit {
+  referenceMonthName: string;
+  missingQualitativeProjects: MissingQualitativeProject[];
+  missingBenefitCount: number;
+  missingSensoricCount: number;
+  missingSupportEmployees: MissingSupportEmployee[];
+  weakestComponents: KPIComponentHealth[];
+}
+
+export function buildKPIGovernanceAudit(
+  projects: Project[],
+  manualKPIs: Record<string, EmployeeSupportData>,
+  selectedYear: string,
+  activePICs: string[],
+  teamUsers: UserAccount[] = [],
+  referenceDate: Date = new Date()
+): KPIGovernanceAudit {
+  const cutoffMonthIndex = resolveTrendCutoffMonthIndex(
+    projects,
+    manualKPIs,
+    selectedYear,
+    activePICs,
+    referenceDate
+  );
+  const referenceMonthName = MONTHS[cutoffMonthIndex] || MONTHS[0];
+
+  const missingQualitativeProjects: MissingQualitativeProject[] = [];
+  let missingBenefitCount = 0;
+  let missingSensoricCount = 0;
+
+  projects.forEach((p) => {
+    const status = getEffectiveProjectStatus(p);
+    if (status !== 'Completed') return;
+    const missingBenefit = !p.benefitResult || !p.benefitResult.trim();
+    const missingSensoric = !p.sensoricResult || !p.sensoricResult.trim();
+    if (missingBenefit) missingBenefitCount += 1;
+    if (missingSensoric) missingSensoricCount += 1;
+    if (missingBenefit || missingSensoric) {
+      missingQualitativeProjects.push({
+        project: p,
+        missingBenefit,
+        missingSensoric,
+      });
+    }
+  });
+
+  // Sort most recent targetPenyelesaian first
+  missingQualitativeProjects.sort((a, b) =>
+    (b.project.targetPenyelesaian || '').localeCompare(a.project.targetPenyelesaian || '')
+  );
+
+  const missingSupportEmployees: MissingSupportEmployee[] = [];
+  activePICs.forEach((picKey) => {
+    const user = getUserByPicKey(picKey, teamUsers);
+    if (user && !isUserActive(user)) return;
+    const support = getMonthSupportData(manualKPIs, picKey, selectedYear, referenceMonthName);
+
+    const behaviorVals = Object.values(support?.behavior || {});
+    const missingBehavior = behaviorVals.length === 0 || behaviorVals.every((v) => !v || v <= 0);
+    const missingDocScore = !support || (support.docScore || 0) <= 0;
+    const missingKaizen =
+      !support || !(support.kaizenEntries || []).some((e) => e && e.desc.trim().length > 0);
+    const missingSla =
+      !support || !(support.slaEntries || []).some((e) => e && e.desc.trim().length > 0);
+
+    if (missingBehavior || missingDocScore || missingKaizen || missingSla) {
+      missingSupportEmployees.push({
+        picKey,
+        fullName: user?.fullName || picKey,
+        section: user?.section || 'All',
+        missingBehavior,
+        missingDocScore,
+        missingKaizen,
+        missingSla,
+      });
+    }
+  });
+
+  // Compute weakest KPI components across active projects + reference month support
+  const evaluableProjects = projects.filter((p) => getEffectiveProjectStatus(p) !== 'Hold/Cancel');
+  const projectKpis = evaluableProjects.map((p) => getProjectKPI(p));
+  const avgProj = (key: keyof ReturnType<typeof getProjectKPI>) =>
+    projectKpis.length > 0
+      ? Math.round(projectKpis.reduce((sum, item) => sum + item[key], 0) / projectKpis.length)
+      : 0;
+
+  let docSum = 0;
+  let behaviorSum = 0;
+  let kaizenSum = 0;
+  activePICs.forEach((pic) => {
+    const support = getMonthSupportData(manualKPIs, pic, selectedYear, referenceMonthName);
+    docSum += Math.max(0, Math.min(100, support?.docScore || 0));
+    const b = support?.behavior;
+    const bAvg = b ? (b.resp + b.pos + b.exc + b.compas + b.team) / 5 : 0;
+    behaviorSum += bAvg;
+    const hasKaizen = (support?.kaizenEntries || []).some((e) => e && e.desc.trim().length > 0);
+    kaizenSum += hasKaizen ? 100 : 0;
+  });
+
+  const picDivisor = activePICs.length || 1;
+
+  const weakestComponents: KPIComponentHealth[] = [
+    { key: 'timeline', label: 'Timeline Accuracy', avgAch: avgProj('timeline'), category: 'Project' },
+    { key: 'benefit', label: 'Benefit Result', avgAch: avgProj('benefit'), category: 'Project' },
+    { key: 'sensoric', label: 'Sensoric Test', avgAch: avgProj('sensoric'), category: 'Project' },
+    { key: 'speed', label: 'Speed (No Delay)', avgAch: avgProj('speed'), category: 'Project' },
+    { key: 'comp', label: 'SLA Compliance', avgAch: avgProj('comp'), category: 'Project' },
+    { key: 'basic', label: 'Basic Principle (<2 Rev)', avgAch: avgProj('basic'), category: 'Project' },
+    {
+      key: 'doc',
+      label: `Documentation (${referenceMonthName})`,
+      avgAch: activePICs.length > 0 ? Math.round(docSum / picDivisor) : 0,
+      category: 'Support',
+    },
+    {
+      key: 'imp',
+      label: `Kaizen / Improvement (${referenceMonthName})`,
+      avgAch: activePICs.length > 0 ? Math.round(kaizenSum / picDivisor) : 0,
+      category: 'Support',
+    },
+    {
+      key: 'behavior',
+      label: `Behavior Review (${referenceMonthName})`,
+      avgAch: activePICs.length > 0 ? Math.round(behaviorSum / picDivisor) : 0,
+      category: 'Behavior',
+    },
+  ];
+  weakestComponents.sort((a, b) => a.avgAch - b.avgAch);
+
+  return {
+    referenceMonthName,
+    missingQualitativeProjects,
+    missingBenefitCount,
+    missingSensoricCount,
+    missingSupportEmployees,
+    weakestComponents,
+  };
+}
+
+export interface ActiveBellAlert {
+  project: Project;
+  severity: 'critical' | 'warning' | 'info';
+  reason: string;
+}
+
+/**
+ * Unified active alert list for Header Bell & "Needs Attention" filter.
+ * Mirrors buildActionWatchlist so Header Bell, Top KPI Card, and Watchlist Panel
+ * always display the exact same count of active projects requiring action.
+ */
+export function buildActiveBellAlerts(
+  projects: Project[],
+  referenceDate: Date = new Date()
+): ActiveBellAlert[] {
+  const watchlist = buildActionWatchlist(projects, referenceDate);
+
+  return watchlist.items.map((item) => {
+    const { project, daysUntilTarget, shiftDays, extendCount } = item;
+    if (item.categories.includes('overdue')) {
+      const reason =
+        project.delayDays > 0
+          ? `Overdue · ${project.delayDays} hr delay`
+          : daysUntilTarget !== null && daysUntilTarget < 0
+          ? `Lewat target · ${Math.abs(daysUntilTarget)} hr`
+          : 'Status Overdue';
+      return { project, severity: 'critical', reason };
+    }
+    if (item.categories.includes('dueSoon') && daysUntilTarget !== null) {
+      const reason =
+        daysUntilTarget === 0
+          ? 'Jatuh tempo hari ini'
+          : `Due dalam ${daysUntilTarget} hari`;
+      return { project, severity: 'warning', reason };
+    }
+    if (item.categories.includes('extended')) {
+      const reason =
+        shiftDays > 0
+          ? `Extend ${extendCount}x · Geser +${shiftDays} hr`
+          : `Pernah di-extend ${extendCount}x`;
+      return { project, severity: 'warning', reason };
+    }
+    return {
+      project,
+      severity: 'info',
+      reason: project.targetNote
+        ? `Catatan: ${project.targetNote}`
+        : 'PIC / Tanggal target belum lengkap',
+    };
+  });
+}
+
+export interface ExecutiveSummaryInsight {
+  tone: 'healthy' | 'attention' | 'critical';
+  headline: string;
+  detail: string;
+}
+
+/**
+ * Generates a concise, plain-language Indonesian summary banner for managers and staff
+ * to understand dashboard health in under 3 seconds.
+ */
+export function buildExecutiveSummaryInsight(params: {
+  totalProjects: number;
+  completedProjects: number;
+  onTimeSlaRate: number;
+  watchlist: ActionWatchlistResult;
+  teamWorkload: TeamWorkloadRow[];
+  isManagerOrLead: boolean;
+}): ExecutiveSummaryInsight {
+  const {
+    totalProjects,
+    completedProjects,
+    onTimeSlaRate,
+    watchlist,
+    teamWorkload,
+    isManagerOrLead,
+  } = params;
+
+  if (totalProjects === 0) {
+    return {
+      tone: 'healthy',
+      headline: 'Belum ada project pada filter yang dipilih.',
+      detail: 'Ubah filter Section, PIC, atau Periode untuk melihat ringkasan kinerja.',
+    };
+  }
+
+  const overdueCount = watchlist.counts.overdue;
+  const dueSoonCount = watchlist.counts.dueSoon;
+  const totalRiskCount = watchlist.counts.all;
+
+  let headline = '';
+  let tone: ExecutiveSummaryInsight['tone'] = 'healthy';
+
+  if (overdueCount > 0 && dueSoonCount > 0) {
+    headline = `Ada ${overdueCount} project aktif melewati jadwal dan ${dueSoonCount} jatuh tempo ≤ 14 hari.`;
+    tone = 'critical';
+  } else if (overdueCount > 0) {
+    headline = `Ada ${overdueCount} project aktif melewati jadwal yang perlu segera ditindaklanjuti.`;
+    tone = 'critical';
+  } else if (dueSoonCount > 0) {
+    headline = `Ada ${dueSoonCount} project aktif jatuh tempo dalam 14 hari ke depan.`;
+    tone = 'attention';
+  } else if (totalRiskCount > 0) {
+    headline = `Ada ${totalRiskCount} project aktif perlu pengecekan jadwal atau kelengkapan PIC.`;
+    tone = 'attention';
+  } else {
+    headline = 'Seluruh project aktif berjalan sesuai jadwal tanpa keterlambatan.';
+    tone = onTimeSlaRate < 85 ? 'attention' : 'healthy';
+  }
+
+  const detailParts: string[] = [];
+
+  if (isManagerOrLead && teamWorkload.length > 0) {
+    const highLoadPics = teamWorkload
+      .filter((row) => row.loadLevel === 'Tinggi')
+      .slice(0, 2)
+      .map((row) => row.fullName.split(' ')[0]);
+    if (highLoadPics.length > 0) {
+      detailParts.push(`Beban tertinggi: ${highLoadPics.join(' & ')}`);
+    } else if (teamWorkload[0].weightedActiveLoad > 0) {
+      detailParts.push(
+        `Beban aktif tertinggi: ${teamWorkload[0].fullName.split(' ')[0]} (${teamWorkload[0].activeCount} aktif)`
+      );
+    }
+  } else {
+    detailParts.push(`${completedProjects} dari ${totalProjects} project selesai`);
+  }
+
+  const slaSuffix =
+    onTimeSlaRate >= 85 ? 'sesuai target 85%' : 'di bawah target 85%';
+  detailParts.push(`On-Time SLA ${onTimeSlaRate.toFixed(1)}% (${slaSuffix})`);
+
+  return {
+    tone,
+    headline,
+    detail: detailParts.join(' · '),
+  };
+}
+

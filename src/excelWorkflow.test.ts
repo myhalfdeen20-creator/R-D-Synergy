@@ -62,12 +62,23 @@ test('MTPP 2026 dataset has exact 142 projects matching all confirmed user choic
   assert.equal(mockProjects.filter((p) => p.status === 'Overdue').length, 2);
   assert.equal(mockProjects.filter((p) => p.status === 'Hold/Cancel').length, 18);
 
-  const dashStats = calculateDashboardStats(mockProjects);
-  assert.equal(dashStats.overdueProjects, 2);
-  assert.equal(dashStats.overduePercentage, '1.4');
-  assert.equal(dashStats.totalDelay, 592);
-  assert.equal(dashStats.closedDelay, 425);
-  assert.equal(dashStats.activeDelay, 167);
+  const dashStatsMidYear = calculateDashboardStats(
+    mockProjects,
+    new Date('2026-07-01T00:00:00Z')
+  );
+  assert.equal(dashStatsMidYear.overdueProjects, 2);
+  assert.equal(dashStatsMidYear.overduePercentage, '1.4');
+  assert.equal(dashStatsMidYear.totalDelay, 592);
+  assert.equal(dashStatsMidYear.closedDelay, 425);
+  assert.equal(dashStatsMidYear.activeDelay, 167);
+
+  // On 2026-12-03, the 8 On-Going projects with Jul/Nov 2026 targets are promoted to Overdue consistently
+  const dashStatsDec = calculateDashboardStats(
+    mockProjects,
+    new Date('2026-12-03T00:00:00Z')
+  );
+  assert.equal(dashStatsDec.overdueProjects, 10);
+  assert.equal(dashStatsDec.ongoingProjects, 2);
 
   // 4. Option A: Completed stages have actualDates populated (both Table D comments & target fallback)
   const mtp07 = mockProjects.find((p) => p.kodeProject === 'MTPP26-MTP-07')!;

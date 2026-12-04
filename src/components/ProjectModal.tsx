@@ -1,11 +1,10 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Complexity, Project, Section, SLA_STEPS, UserAccount } from '../types';
 import {
   X,
   CheckCircle2,
   Clock,
   AlertCircle,
-  Check,
   Save,
   ListChecks,
   BarChart3,
@@ -13,6 +12,8 @@ import {
   Lock,
   ArrowRightLeft,
   History,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   cn,
@@ -72,49 +73,53 @@ export function ProjectModal({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [compactCompleted, setCompactCompleted] = useState(true);
+  const [expandedStepIndices, setExpandedStepIndices] = useState<Record<number, boolean>>({});
+  const [isTitleExpanded, setIsTitleExpanded] = useState(false);
 
-  const [editKode, setEditKode] = useState('');
-  const [editNama, setEditNama] = useState('');
-  const [editSection, setEditSection] = useState<Exclude<Section, 'All'>>('MTPP');
-  const [editKategori, setEditKategori] = useState<Complexity>('Medium');
-  const [editSelectedPics, setEditSelectedPics] = useState<string[]>([]);
+  const prevProjectIdRef = useRef<string | null>(null);
   const [showOtherSectionsPics, setShowOtherSectionsPics] = useState(false);
   const [recordHandoverLog, setRecordHandoverLog] = useState(true);
   const [handoverReason, setHandoverReason] = useState('');
   const [picError, setPicError] = useState('');
-  const [editRequestBy, setEditRequestBy] = useState('');
-  const [editNotes, setEditNotes] = useState('');
+
+  const normalizeForDraft = (p: Project): Project => {
+    const picKeys = extractPICs(p.pic);
+    return {
+      ...p,
+      picKeys,
+      steps: [...p.steps],
+      actualDates: normalizeActualDates(p.actualDates),
+      targetDates: { ...(p.targetDates || {}) },
+      ...(p.initialTargetDates
+        ? { initialTargetDates: { ...p.initialTargetDates } }
+        : {}),
+      skippedSteps: { ...(p.skippedSteps || {}) },
+      extendedSteps: { ...(p.extendedSteps || {}) },
+      notes: p.notes || '',
+    };
+  };
 
   useEffect(() => {
     if (project) {
-      const normalizedDraft: Project = {
-        ...project,
-        steps: [...project.steps],
-        actualDates: normalizeActualDates(project.actualDates),
-        targetDates: { ...(project.targetDates || {}) },
-        ...(project.initialTargetDates
-          ? { initialTargetDates: { ...project.initialTargetDates } }
-          : {}),
-        skippedSteps: { ...(project.skippedSteps || {}) },
-        extendedSteps: { ...(project.extendedSteps || {}) },
-      };
-      setDraft(normalizedDraft);
-      setEditKode(project.kodeProject);
-      setEditNama(project.namaProject);
-      setEditSection(project.section === 'All' ? 'MTPP' : project.section);
-      setEditKategori(project.kategori);
-      setEditSelectedPics(extractPICs(project.pic));
-      setShowOtherSectionsPics(false);
-      setRecordHandoverLog(true);
-      setHandoverReason('');
-      setPicError('');
-      setEditRequestBy(project.requestBy);
-      setEditNotes(project.notes || '');
-      setShowDeleteConfirm(false);
+      const isDifferentProject = prevProjectIdRef.current !== project.id;
+      prevProjectIdRef.current = project.id;
+      setDraft(normalizeForDraft(project));
       setShowUnsavedConfirm(false);
-      setSavedNotice(false);
-      setActiveTab('timeline');
+      setPicError('');
+      if (isDifferentProject) {
+        setShowOtherSectionsPics(false);
+        setRecordHandoverLog(true);
+        setHandoverReason('');
+        setShowDeleteConfirm(false);
+        setSavedNotice(false);
+        setActiveTab('timeline');
+        setCompactCompleted(true);
+        setExpandedStepIndices({});
+        setIsTitleExpanded(false);
+      }
     } else {
+      prevProjectIdRef.current = null;
       setDraft(null);
       setShowUnsavedConfirm(false);
     }
@@ -122,18 +127,7 @@ export function ProjectModal({
 
   const isDirty = useMemo(() => {
     if (!project || !draft) return false;
-    const normalizedOriginal: Project = {
-      ...project,
-      steps: [...project.steps],
-      actualDates: normalizeActualDates(project.actualDates),
-      targetDates: { ...(project.targetDates || {}) },
-      ...(project.initialTargetDates
-        ? { initialTargetDates: { ...project.initialTargetDates } }
-        : {}),
-      skippedSteps: { ...(project.skippedSteps || {}) },
-      extendedSteps: { ...(project.extendedSteps || {}) },
-    };
-    return JSON.stringify(draft) !== JSON.stringify(normalizedOriginal);
+    return JSON.stringify(draft) !== JSON.stringify(normalizeForDraft(project));
   }, [project, draft]);
 
   const targetDates = useMemo(() => {
@@ -164,23 +158,13 @@ export function ProjectModal({
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
   };
 
-  const handleSaveChanges = () => {
-    if (!draft || !onUpdateProject) return;
-    onUpdateProject(draft);
-    setShowUnsavedConfirm(false);
-    setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 2000);
-  };
+  const effectiveEditSection: Exclude<Section, 'All'> =
+    lockedSection || (draft?.section && draft.section !== 'All' ? draft.section : 'MTPP');
 
-  const requestClose = () => {
-    if (isDirty) {
-      setShowUnsavedConfirm(true);
-      return;
-    }
-    onClose();
-  };
-
-  const effectiveEditSection = lockedSection || editSection;
+  const draftSelectedPics = useMemo(
+    () => (draft ? extractPICs(draft.pic) : []),
+    [draft?.pic]
+  );
 
   const activeSectionMembers = useMemo(() => {
     return teamUsers
@@ -209,64 +193,75 @@ export function ProjectModal({
     const knownActiveKeys = new Set(
       [...activeSectionMembers, ...otherActiveMembers].map((u) => u.picKey.toUpperCase())
     );
-    return editSelectedPics.filter((pk) => !knownActiveKeys.has(pk.toUpperCase()));
-  }, [editSelectedPics, activeSectionMembers, otherActiveMembers]);
+    return draftSelectedPics.filter((pk) => !knownActiveKeys.has(pk.toUpperCase()));
+  }, [draftSelectedPics, activeSectionMembers, otherActiveMembers]);
 
-  const normalizedDraftPics = useMemo(
-    () => (draft ? extractPICs(draft.pic).sort() : []),
-    [draft?.pic]
+  const normalizedOriginalPics = useMemo(
+    () => (project ? extractPICs(project.pic).sort() : []),
+    [project?.pic]
   );
 
-  const normalizedEditPics = useMemo(() => {
-    const base = [...editSelectedPics];
+  const normalizedDraftPics = useMemo(() => {
+    const base = [...draftSelectedPics];
     if (lockedPicKey) {
       const locked = lockedPicKey.trim().toUpperCase();
       if (!base.includes(locked)) base.unshift(locked);
     }
     return Array.from(new Set(base.map((p) => p.trim().toUpperCase()).filter(Boolean))).sort();
-  }, [editSelectedPics, lockedPicKey]);
+  }, [draftSelectedPics, lockedPicKey]);
 
   const hasPicChanged = useMemo(() => {
-    if (!draft) return false;
-    return JSON.stringify(normalizedDraftPics) !== JSON.stringify(normalizedEditPics);
-  }, [draft, normalizedDraftPics, normalizedEditPics]);
+    if (!project || !draft) return false;
+    return JSON.stringify(normalizedOriginalPics) !== JSON.stringify(normalizedDraftPics);
+  }, [project, draft, normalizedOriginalPics, normalizedDraftPics]);
 
   const handleTogglePic = (picKey: string) => {
     const upper = picKey.trim().toUpperCase();
     if (lockedPicKey && upper === lockedPicKey.trim().toUpperCase()) return;
     setPicError('');
-    setEditSelectedPics((prev) =>
-      prev.includes(upper) ? prev.filter((item) => item !== upper) : [...prev, upper]
-    );
+    setSavedNotice(false);
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const current = extractPICs(prev.pic);
+      const next = current.includes(upper)
+        ? current.filter((item) => item !== upper)
+        : [...current, upper];
+      if (lockedPicKey) {
+        const locked = lockedPicKey.trim().toUpperCase();
+        if (!next.includes(locked)) next.unshift(locked);
+      }
+      const unique = Array.from(new Set(next));
+      return {
+        ...prev,
+        pic: unique.join(', '),
+        picKeys: unique,
+      };
+    });
   };
 
-  const handleApplyBasicInfo = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!draft) return;
+  const handleSaveChanges = () => {
+    if (!draft || !project || !onUpdateProject) return;
 
-    const picTokens = [...editSelectedPics];
+    const picTokens = extractPICs(draft.pic);
     if (lockedPicKey) {
       const normalizedLocked = lockedPicKey.trim().toUpperCase();
       if (!picTokens.includes(normalizedLocked)) {
         picTokens.unshift(normalizedLocked);
       }
     }
-
     const uniquePics = Array.from(
       new Set(picTokens.map((s) => s.trim().toUpperCase()).filter(Boolean))
     );
     if (uniquePics.length === 0) {
       setPicError('Pilih minimal 1 PIC aktif untuk proyek ini.');
+      setActiveTab('info');
       return;
     }
     setPicError('');
 
-    const normalizedPic = uniquePics.join(', ');
-    setEditSelectedPics(uniquePics);
-
-    let nextNotes = editNotes.trim();
+    let nextNotes = (draft.notes || '').trim();
     if (hasPicChanged && recordHandoverLog) {
-      const prevPics = extractPICs(draft.pic);
+      const prevPics = extractPICs(project.pic);
       const removed = prevPics.filter((p) => !uniquePics.includes(p));
       const added = uniquePics.filter((p) => !prevPics.includes(p));
       const fromLabel = removed.length > 0 ? removed.join(', ') : prevPics.join(', ') || 'TBD';
@@ -280,20 +275,32 @@ export function ProjectModal({
         handoverReason
       );
       nextNotes = nextNotes ? `${nextNotes}\n${handoverLine}` : handoverLine;
-      setEditNotes(nextNotes);
       setHandoverReason('');
     }
 
-    updateDraftField({
-      kodeProject: editKode.trim().toUpperCase() || draft.kodeProject,
-      namaProject: editNama.trim() || draft.namaProject,
-      section: lockedSection || editSection,
-      kategori: editKategori,
-      pic: normalizedPic,
+    const finalDraft: Project = {
+      ...draft,
+      kodeProject: draft.kodeProject.trim().toUpperCase() || project.kodeProject,
+      namaProject: draft.namaProject.trim() || project.namaProject,
+      section: lockedSection || (draft.section === 'All' ? 'MTPP' : draft.section),
+      pic: uniquePics.join(', '),
       picKeys: uniquePics,
-      requestBy: editRequestBy.trim() || 'INTERNAL',
+      requestBy: draft.requestBy.trim() || 'INTERNAL',
       notes: nextNotes,
-    });
+    };
+
+    onUpdateProject(finalDraft);
+    setShowUnsavedConfirm(false);
+    setSavedNotice(true);
+    window.setTimeout(() => setSavedNotice(false), 2000);
+  };
+
+  const requestClose = () => {
+    if (isDirty) {
+      setShowUnsavedConfirm(true);
+      return;
+    }
+    onClose();
   };
 
   const handleToggleHoldCancel = () => {
@@ -412,13 +419,16 @@ export function ProjectModal({
 
   const renderBasicInfoForm = () => (
     <form
-      onSubmit={handleApplyBasicInfo}
-      className="p-4 bg-white border border-slate-200/90 rounded-xl space-y-3.5"
+      onSubmit={(e) => e.preventDefault()}
+      className="p-3.5 sm:p-4 bg-white border border-slate-200/90 rounded-xl space-y-3 sm:space-y-3.5"
     >
-      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-        <h3 className="text-xs font-bold text-slate-800">Informasi Project</h3>
+      <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+        <h3 className="text-xs font-bold text-slate-800">Edit Informasi Project</h3>
+        <span className="text-[10.5px] text-slate-400">
+          Otomatis masuk draft · klik Simpan Perubahan
+        </span>
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
         <div>
           <label
             htmlFor="edit-kode"
@@ -429,8 +439,8 @@ export function ProjectModal({
           <input
             id="edit-kode"
             type="text"
-            value={editKode}
-            onChange={(e) => setEditKode(e.target.value)}
+            value={draft.kodeProject}
+            onChange={(e) => updateDraftField({ kodeProject: e.target.value })}
             className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
           />
         </div>
@@ -443,9 +453,11 @@ export function ProjectModal({
           </label>
           <select
             id="edit-section"
-            value={lockedSection || editSection}
+            value={effectiveEditSection}
             disabled={Boolean(lockedSection)}
-            onChange={(e) => setEditSection(e.target.value as Exclude<Section, 'All'>)}
+            onChange={(e) =>
+              updateDraftField({ section: e.target.value as Exclude<Section, 'All'> })
+            }
             className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
           >
             {WORK_SECTIONS.map((s) => (
@@ -466,12 +478,12 @@ export function ProjectModal({
         <input
           id="edit-nama"
           type="text"
-          value={editNama}
-          onChange={(e) => setEditNama(e.target.value)}
+          value={draft.namaProject}
+          onChange={(e) => updateDraftField({ namaProject: e.target.value })}
           className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
         />
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
         <div>
           <label
             htmlFor="edit-kategori"
@@ -481,8 +493,8 @@ export function ProjectModal({
           </label>
           <select
             id="edit-kategori"
-            value={editKategori}
-            onChange={(e) => setEditKategori(e.target.value as Complexity)}
+            value={draft.kategori}
+            onChange={(e) => updateDraftField({ kategori: e.target.value as Complexity })}
             className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
           >
             <option value="Heavy">Heavy</option>
@@ -500,8 +512,8 @@ export function ProjectModal({
           <input
             id="edit-req"
             type="text"
-            value={editRequestBy}
-            onChange={(e) => setEditRequestBy(e.target.value)}
+            value={draft.requestBy}
+            onChange={(e) => updateDraftField({ requestBy: e.target.value })}
             className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
           />
         </div>
@@ -528,7 +540,7 @@ export function ProjectModal({
           {activeSectionMembers.map((member) => {
             const pk = member.picKey.toUpperCase();
             const isLockedOwn = Boolean(lockedPicKey && pk === lockedPicKey.trim().toUpperCase());
-            const isChecked = isLockedOwn || editSelectedPics.includes(pk);
+            const isChecked = isLockedOwn || draftSelectedPics.includes(pk);
             return (
               <label
                 key={member.id}
@@ -571,7 +583,7 @@ export function ProjectModal({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {otherActiveMembers.map((member) => {
                 const pk = member.picKey.toUpperCase();
-                const isChecked = editSelectedPics.includes(pk);
+                const isChecked = draftSelectedPics.includes(pk);
                 return (
                   <label
                     key={member.id}
@@ -614,7 +626,7 @@ export function ProjectModal({
                 >
                   <input
                     type="checkbox"
-                    checked={editSelectedPics.includes(pk)}
+                    checked={draftSelectedPics.includes(pk)}
                     onChange={() => handleTogglePic(pk)}
                     className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
                   />
@@ -650,7 +662,7 @@ export function ProjectModal({
                 className="rounded border-[#5B52F0] text-[#5B52F0] focus:ring-[#5B52F0]"
               />
               <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
-              <span>Catat pergantian PIC ke Notes sebagai log Handover</span>
+              <span>Catat pergantian PIC ke Notes sebagai log Handover saat disimpan</span>
             </label>
             {recordHandoverLog && (
               <input
@@ -674,37 +686,81 @@ export function ProjectModal({
         </label>
         <textarea
           id="edit-notes"
-          rows={5}
-          value={editNotes}
-          onChange={(e) => setEditNotes(e.target.value)}
+          rows={4}
+          value={draft.notes || ''}
+          onChange={(e) => updateDraftField({ notes: e.target.value })}
           placeholder="Tulis catatan atau progres terbaru proyek..."
           className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
         />
       </div>
-      <div className="flex justify-end">
-        <button
-          type="submit"
-          className="px-3.5 py-1.5 bg-[#5B52F0] text-white text-xs font-semibold rounded-lg hover:bg-[#4C43DB] flex items-center gap-1.5 transition-colors"
-        >
-          <Check className="w-3.5 h-3.5" /> Terapkan ke Draft
-        </button>
-      </div>
     </form>
   );
 
+  const completedOrSkippedCount = draft.steps.filter(
+    (done, idx) => Boolean(done) || Boolean(draft.skippedSteps?.[idx])
+  ).length;
+
+  const toggleExpandedStep = (index: number) => {
+    setExpandedStepIndices((prev) => ({ ...prev, [index]: !prev[index] }));
+  };
+
   const renderTimelineSection = () => (
     <div>
-      <div className="flex items-center justify-between mb-4">
-        <h3 className="text-xs font-bold text-slate-700">14-Step SLA Timeline</h3>
-        <span className="text-xs text-slate-500 tabular-nums">
-          {completedStepsCount} / {draft.steps.length} tahap selesai
+      <div className="flex items-center justify-between gap-2 mb-3.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <h3 className="text-xs font-bold text-slate-700">14-Step SLA Timeline</h3>
+          <span className="hidden sm:inline text-[11px] text-slate-500 tabular-nums">
+            · {completedStepsCount}/{draft.steps.length} selesai
+          </span>
+        </div>
+
+        <span className="sm:hidden text-[11px] text-slate-500 tabular-nums shrink-0">
+          {completedStepsCount}/{draft.steps.length} selesai
         </span>
+
+        {completedOrSkippedCount > 0 && (
+          <div
+            role="group"
+            aria-label="Mode tampilan tahap selesai"
+            className="hidden sm:inline-flex items-center gap-0.5 bg-slate-200/70 p-0.5 rounded-lg shrink-0"
+          >
+            <button
+              type="button"
+              aria-pressed={compactCompleted}
+              onClick={() => {
+                setCompactCompleted(true);
+                setExpandedStepIndices({});
+              }}
+              className={cn(
+                'px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                compactCompleted
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              Ringkas
+            </button>
+            <button
+              type="button"
+              aria-pressed={!compactCompleted}
+              onClick={() => setCompactCompleted(false)}
+              className={cn(
+                'px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                !compactCompleted
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              Detail
+            </button>
+          </div>
+        )}
       </div>
 
       {draft.extendHistory && draft.extendHistory.length > 0 && (
         <div
           data-testid="extend-history-card"
-          className="mb-4 p-3 rounded-xl border border-amber-200/90 bg-amber-50/50 space-y-2"
+          className="mb-3.5 p-3 rounded-xl border border-amber-200/90 bg-amber-50/50 space-y-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
@@ -755,12 +811,12 @@ export function ProjectModal({
         </div>
       )}
 
-      <div className="relative pl-3">
-        <div className="absolute left-[23px] top-5 bottom-5 w-px bg-slate-200" />
-        <div className="space-y-3">
+      <div className="relative pl-0 sm:pl-3">
+        <div className="absolute left-[9px] sm:left-[23px] top-4 bottom-4 w-px bg-slate-200" />
+        <div className="space-y-2 sm:space-y-2.5">
           {SLA_STEPS.map((step, index) => {
-            const isSkipped = draft.skippedSteps?.[index];
-            const isCompleted = draft.steps[index];
+            const isSkipped = Boolean(draft.skippedSteps?.[index]);
+            const isCompleted = Boolean(draft.steps[index]);
             const isCurrent =
               !isSkipped &&
               !isCompleted &&
@@ -782,63 +838,148 @@ export function ProjectModal({
               status = 'ontime';
             }
 
+            const isCollapsibleStep = isCompleted || isSkipped;
+            const isCollapsed =
+              compactCompleted && isCollapsibleStep && !expandedStepIndices[index];
+            const delayDaysCount =
+              !isSkipped && status === 'delayed'
+                ? getWorkingDaysDelayed(targetDate, actualDate)
+                : 0;
+
             return (
               <div
                 key={index}
                 className={cn(
-                  'relative flex items-start gap-3',
-                  isSkipped && 'opacity-55 grayscale'
+                  'relative flex items-start gap-2 sm:gap-3',
+                  isSkipped && 'opacity-65 grayscale'
                 )}
               >
-                <div className="flex-shrink-0 relative z-10 mt-3">
+                <div className={cn('flex-shrink-0 relative z-10', isCollapsed ? 'mt-2.5' : 'mt-3')}>
                   {status === 'skipped' ? (
-                    <div className="w-6 h-6 rounded-full bg-slate-100 border border-slate-300 flex items-center justify-center ring-4 ring-[#F7F8FA]">
-                      <X className="w-3.5 h-3.5 text-slate-400" />
+                    <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-slate-100 border border-slate-300 flex items-center justify-center ring-3 sm:ring-4 ring-[#F7F8FA]">
+                      <X className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-400" />
                     </div>
                   ) : status === 'ontime' ? (
-                    <div className="w-6 h-6 rounded-full bg-emerald-100 border border-emerald-500 flex items-center justify-center ring-4 ring-[#F7F8FA]">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-emerald-100 border border-emerald-500 flex items-center justify-center ring-3 sm:ring-4 ring-[#F7F8FA]">
+                      <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600" />
                     </div>
                   ) : status === 'delayed' ? (
-                    <div className="w-6 h-6 rounded-full bg-rose-100 border border-rose-500 flex items-center justify-center ring-4 ring-[#F7F8FA]">
-                      <AlertCircle className="w-4 h-4 text-rose-600" />
+                    <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-rose-100 border border-rose-500 flex items-center justify-center ring-3 sm:ring-4 ring-[#F7F8FA]">
+                      <AlertCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-600" />
                     </div>
                   ) : isCurrent ? (
-                    <div className="w-6 h-6 rounded-full bg-[#EEF0FF] border-2 border-[#5B52F0] flex items-center justify-center ring-4 ring-[#F7F8FA]">
-                      <div className="w-2 h-2 rounded-full bg-[#5B52F0]" />
+                    <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-[#EEF0FF] border-2 border-[#5B52F0] flex items-center justify-center ring-3 sm:ring-4 ring-[#F7F8FA]">
+                      <div className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-[#5B52F0]" />
                     </div>
                   ) : (
-                    <div className="w-6 h-6 rounded-full bg-white border border-slate-300 flex items-center justify-center ring-4 ring-[#F7F8FA]" />
+                    <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-white border border-slate-300 flex items-center justify-center ring-3 sm:ring-4 ring-[#F7F8FA]" />
                   )}
                 </div>
 
-                <div className="flex-1 min-w-0 bg-white border border-slate-200/90 rounded-xl p-3.5 hover:border-slate-300 transition-colors">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                    <h4
-                      className={cn(
-                        'text-[13px] font-semibold flex flex-wrap items-center gap-2',
-                        status === 'delayed'
-                          ? 'text-rose-700'
-                          : status === 'skipped'
-                          ? 'text-slate-500 line-through'
-                          : 'text-slate-800'
-                      )}
-                    >
-                      <span className="font-mono text-[11px] text-slate-400">
-                        {String(index + 1).padStart(2, '0')}
-                      </span>
-                      <span>{step}</span>
-                      {draft.extendedSteps?.[index] && (
-                        <span className="text-[10px] font-semibold text-amber-600">· Extended</span>
-                      )}
-                    </h4>
+                {isCollapsed ? (
+                  <button
+                    type="button"
+                    onClick={() => toggleExpandedStep(index)}
+                    aria-expanded={false}
+                    aria-label={`Buka edit tahap ${String(index + 1).padStart(2, '0')} ${step}`}
+                    className="flex-1 min-w-0 bg-white border border-slate-200/80 hover:border-slate-300 rounded-xl px-3 py-2 text-left transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold">
+                        <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                          {String(index + 1).padStart(2, '0')}
+                        </span>
+                        <span
+                          className={cn(
+                            'truncate',
+                            status === 'delayed'
+                              ? 'text-rose-700'
+                              : status === 'skipped'
+                              ? 'text-slate-500 line-through'
+                              : 'text-slate-800'
+                          )}
+                        >
+                          {step}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500 flex flex-wrap items-center gap-x-1.5 tabular-nums">
+                        {isSkipped ? (
+                          <span>Di-skip</span>
+                        ) : (
+                          <>
+                            <span className="text-emerald-700 font-medium">
+                              Selesai {actualDate ? formatShortDate(actualDate) : ''}
+                            </span>
+                            {targetDate && (
+                              <>
+                                <span aria-hidden="true" className="text-slate-300">·</span>
+                                <span>Target {formatShortDate(targetDate)}</span>
+                              </>
+                            )}
+                            {delayDaysCount > 0 && (
+                              <>
+                                <span aria-hidden="true" className="text-slate-300">·</span>
+                                <span className="font-semibold text-rose-700">
+                                  Delay {delayDaysCount} hr
+                                </span>
+                              </>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                  </button>
+                ) : (
+                  <div
+                    className={cn(
+                      'flex-1 min-w-0 bg-white border rounded-xl p-3 sm:p-3.5 transition-colors',
+                      isCurrent
+                        ? 'border-[#5B52F0]/40 hover:border-[#5B52F0]/60'
+                        : 'border-slate-200/90 hover:border-slate-300'
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <h4
+                        className={cn(
+                          'text-[12.5px] sm:text-[13px] font-semibold flex flex-wrap items-center gap-1.5 leading-snug min-w-0',
+                          status === 'delayed'
+                            ? 'text-rose-700'
+                            : status === 'skipped'
+                            ? 'text-slate-500 line-through'
+                            : 'text-slate-800'
+                        )}
+                      >
+                        <span className="font-mono text-[11px] text-slate-400">
+                          {String(index + 1).padStart(2, '0')}
+                        </span>
+                        <span>{step}</span>
+                        {isCurrent && (
+                          <span className="text-[10px] font-semibold text-[#5B52F0]">· Aktif</span>
+                        )}
+                        {draft.extendedSteps?.[index] && (
+                          <span className="text-[10px] font-semibold text-amber-600">· Extended</span>
+                        )}
+                      </h4>
 
-                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+                      {compactCompleted && isCollapsibleStep && (
+                        <button
+                          type="button"
+                          onClick={() => toggleExpandedStep(index)}
+                          aria-label={`Ringkaskan tahap ${String(index + 1).padStart(2, '0')}`}
+                          className="p-1 -mr-1 -mt-0.5 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer shrink-0"
+                        >
+                          <ChevronUp className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 mb-2.5">
                       {!isSkipped && (
                         <label className="flex items-center gap-1.5 cursor-pointer">
                           <input
                             type="checkbox"
-                            checked={isCompleted || false}
+                            checked={isCompleted}
                             onChange={() => handleStepToggle(index)}
                             className="w-3.5 h-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
                           />
@@ -855,7 +996,7 @@ export function ProjectModal({
                       <label className="flex items-center gap-1.5 cursor-pointer group">
                         <input
                           type="checkbox"
-                          checked={isSkipped || false}
+                          checked={isSkipped}
                           onChange={() => handleToggleSkip(index)}
                           className="w-3.5 h-3.5 rounded border-slate-300 text-slate-600 focus:ring-slate-500 cursor-pointer"
                         />
@@ -877,83 +1018,85 @@ export function ProjectModal({
                         </label>
                       )}
                     </div>
-                  </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="px-2.5 py-2 rounded-lg border bg-[#FBFBFD] border-slate-200/80">
-                      <label className="text-[10px] font-semibold text-slate-400 block mb-0.5">
-                        Target Date
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <Clock className="w-3 h-3 text-slate-400 shrink-0" />
-                        <input
-                          type="date"
-                          disabled={isSkipped || false}
-                          value={targetDate || ''}
-                          onChange={(e) => handleTargetDateChange(index, e.target.value)}
-                          className="w-full text-xs font-medium text-slate-700 bg-transparent border-none p-0 focus:ring-0 outline-none disabled:opacity-50 cursor-pointer tabular-nums"
-                        />
+                    <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
+                      <div className="px-2 py-1.5 sm:px-2.5 sm:py-2 rounded-lg border bg-[#FBFBFD] border-slate-200/80 min-w-0">
+                        <label className="text-[10px] font-semibold text-slate-400 block mb-0.5">
+                          Target Date
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <Clock className="hidden sm:block w-3 h-3 text-slate-400 shrink-0" />
+                          <input
+                            type="date"
+                            disabled={isSkipped}
+                            value={targetDate || ''}
+                            onChange={(e) => handleTargetDateChange(index, e.target.value)}
+                            className="w-full min-w-0 text-[11px] sm:text-xs font-medium text-slate-700 bg-transparent border-none p-0 focus:ring-0 outline-none disabled:opacity-50 cursor-pointer tabular-nums"
+                          />
+                        </div>
+                        {draft.initialTargetDates?.[index] &&
+                          targetDate &&
+                          draft.initialTargetDates[index] !== targetDate && (
+                            <div className="mt-1 pt-1 border-t border-slate-200/70 flex items-center gap-1 text-[10px] font-medium text-amber-700 tabular-nums truncate">
+                              <History className="w-2.5 h-2.5 shrink-0" />
+                              <span className="truncate">
+                                Awal: {formatShortDate(draft.initialTargetDates[index])}
+                              </span>
+                            </div>
+                          )}
                       </div>
-                      {draft.initialTargetDates?.[index] &&
-                        targetDate &&
-                        draft.initialTargetDates[index] !== targetDate && (
-                          <div className="mt-1 pt-1 border-t border-slate-200/70 flex items-center gap-1 text-[10px] font-medium text-amber-700 tabular-nums">
-                            <History className="w-2.5 h-2.5 shrink-0" />
-                            <span>Rencana awal: {formatShortDate(draft.initialTargetDates[index])}</span>
-                          </div>
-                        )}
-                    </div>
 
-                    <div
-                      className={cn(
-                        'px-2.5 py-2 rounded-lg border',
-                        isSkipped
-                          ? 'bg-slate-50 border-slate-200'
-                          : status === 'delayed'
-                          ? 'bg-rose-50/70 border-rose-200'
-                          : status === 'ontime'
-                          ? 'bg-emerald-50/70 border-emerald-200'
-                          : 'bg-white border-slate-200'
-                      )}
-                    >
-                      <label
+                      <div
                         className={cn(
-                          'text-[10px] font-semibold block mb-0.5',
+                          'px-2 py-1.5 sm:px-2.5 sm:py-2 rounded-lg border min-w-0',
                           isSkipped
-                            ? 'text-slate-400'
+                            ? 'bg-slate-50 border-slate-200'
                             : status === 'delayed'
-                            ? 'text-rose-600'
+                            ? 'bg-rose-50/70 border-rose-200'
                             : status === 'ontime'
-                            ? 'text-emerald-600'
-                            : 'text-[#5B52F0]'
+                            ? 'bg-emerald-50/70 border-emerald-200'
+                            : 'bg-white border-slate-200'
                         )}
                       >
-                        Actual Date
-                      </label>
-                      <input
-                        type="date"
-                        disabled={isSkipped || false}
-                        value={actualDate || ''}
-                        onChange={(e) => handleDateChange(index, e.target.value)}
-                        className={cn(
-                          'w-full text-xs px-1.5 py-0.5 border rounded bg-white focus:outline-none focus:ring-2 transition-colors disabled:bg-slate-50 disabled:border-slate-200 disabled:text-slate-400 cursor-pointer tabular-nums',
-                          !isSkipped && status === 'delayed'
-                            ? 'border-rose-300 text-rose-700 focus:ring-rose-200'
-                            : !isSkipped && status === 'ontime'
-                            ? 'border-emerald-300 text-emerald-700 focus:ring-emerald-200'
-                            : 'border-slate-200 text-slate-700 focus:ring-[#5B52F0]/20'
-                        )}
-                      />
+                        <label
+                          className={cn(
+                            'text-[10px] font-semibold block mb-0.5',
+                            isSkipped
+                              ? 'text-slate-400'
+                              : status === 'delayed'
+                              ? 'text-rose-600'
+                              : status === 'ontime'
+                              ? 'text-emerald-600'
+                              : 'text-[#5B52F0]'
+                          )}
+                        >
+                          Actual Date
+                        </label>
+                        <input
+                          type="date"
+                          disabled={isSkipped}
+                          value={actualDate || ''}
+                          onChange={(e) => handleDateChange(index, e.target.value)}
+                          className={cn(
+                            'w-full min-w-0 text-[11px] sm:text-xs px-1 sm:px-1.5 py-0.5 border rounded bg-white focus:outline-none focus:ring-2 transition-colors disabled:bg-slate-50 disabled:border-slate-200 disabled:text-slate-400 cursor-pointer tabular-nums',
+                            !isSkipped && status === 'delayed'
+                              ? 'border-rose-300 text-rose-700 focus:ring-rose-200'
+                              : !isSkipped && status === 'ontime'
+                              ? 'border-emerald-300 text-emerald-700 focus:ring-emerald-200'
+                              : 'border-slate-200 text-slate-700 focus:ring-[#5B52F0]/20'
+                          )}
+                        />
+                      </div>
                     </div>
-                  </div>
 
-                  {!isSkipped && status === 'delayed' && (
-                    <div className="mt-2.5 text-[11px] font-semibold text-rose-700 bg-rose-50 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 border border-rose-200 tabular-nums">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                      Delay: {getWorkingDaysDelayed(targetDate, actualDate)} Hari Kerja
-                    </div>
-                  )}
-                </div>
+                    {!isSkipped && status === 'delayed' && (
+                      <div className="mt-2 text-[11px] font-semibold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-lg inline-flex items-center gap-1.5 border border-rose-200 tabular-nums">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        Delay: {delayDaysCount} Hari Kerja
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -962,49 +1105,177 @@ export function ProjectModal({
     </div>
   );
 
+  const getKpiScoreTone = (score: number) =>
+    score >= 85 ? 'text-emerald-700' : score >= 60 ? 'text-amber-700' : 'text-rose-700';
+
   const renderKPISection = () => (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
+    <div className="space-y-3 sm:space-y-4">
+      <div className="flex items-center justify-between gap-2">
         <h4 className="text-xs font-bold text-slate-700">Project KPI &amp; Quality Assessment</h4>
-        <span className="text-xs text-slate-500 tabular-nums">
-          Delay: {draft.delayDays} hari kerja
+        <span className="text-[11px] sm:text-xs text-slate-500 tabular-nums shrink-0">
+          Delay: <strong className={draft.delayDays > 0 ? 'text-rose-700 font-semibold' : 'text-slate-700 font-semibold'}>{draft.delayDays} hr</strong>
         </span>
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200/90">
-          <div className="text-[11px] font-semibold text-slate-500 mb-1">Timeline Accuracy</div>
-          <div className="text-xl font-bold text-slate-900 tabular-nums">
+
+      {/* 3 Auto-Calculated KPI Metrics (3 columns side-by-side even on mobile) */}
+      <div className="grid grid-cols-3 gap-2 sm:gap-3">
+        <div className="bg-white p-2.5 sm:p-3.5 rounded-xl border border-slate-200/90 min-w-0">
+          <div className="text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate">
+            <span className="sm:hidden">Timeline</span>
+            <span className="hidden sm:inline">Timeline Accuracy</span>
+          </div>
+          <div className={cn('text-lg sm:text-xl font-bold mt-0.5 sm:mt-1 tabular-nums', getKpiScoreTone(projectKPI.timeline))}>
             {projectKPI.timeline}%
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            Evaluasi akhir ketepatan penyelesaian proyek
+          <div className="hidden sm:block text-[11px] text-slate-400 mt-1">
+            Ketepatan penyelesaian proyek
           </div>
         </div>
 
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200/90">
-          <div className="text-[11px] font-semibold text-slate-500 mb-1">Speed</div>
-          <div className="text-xl font-bold text-slate-900 tabular-nums">{projectKPI.speed}%</div>
-          <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
-            Delay tercatat: {draft.delayDays} hari kerja
+        <div className="bg-white p-2.5 sm:p-3.5 rounded-xl border border-slate-200/90 min-w-0">
+          <div className="text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate">
+            Speed
+          </div>
+          <div className={cn('text-lg sm:text-xl font-bold mt-0.5 sm:mt-1 tabular-nums', getKpiScoreTone(projectKPI.speed))}>
+            {projectKPI.speed}%
+          </div>
+          <div className="hidden sm:block text-[11px] text-slate-400 mt-1 tabular-nums">
+            Delay tercatat: {draft.delayDays} hr kerja
           </div>
         </div>
 
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200/90">
-          <div className="text-[11px] font-semibold text-slate-500 mb-1">Sistem Compliance</div>
-          <div className="text-xl font-bold text-slate-900 tabular-nums">{projectKPI.comp}%</div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            Rasio stage yang selesai tepat waktu
+        <div className="bg-white p-2.5 sm:p-3.5 rounded-xl border border-slate-200/90 min-w-0">
+          <div className="text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate">
+            <span className="sm:hidden">Compliance</span>
+            <span className="hidden sm:inline">Sistem Compliance</span>
+          </div>
+          <div className={cn('text-lg sm:text-xl font-bold mt-0.5 sm:mt-1 tabular-nums', getKpiScoreTone(projectKPI.comp))}>
+            {projectKPI.comp}%
+          </div>
+          <div className="hidden sm:block text-[11px] text-slate-400 mt-1">
+            Stage selesai tepat waktu
           </div>
         </div>
+      </div>
 
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200/90">
-          <label
-            htmlFor="doc-revisions-input"
-            className="text-[11px] font-semibold text-slate-500 block mb-1.5"
+      {/* Editable Quality & Principle Inputs */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3.5">
+        {/* Benefit */}
+        <div className="bg-white p-3 sm:p-3.5 rounded-xl border border-slate-200/90">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label
+              htmlFor="benefit-select"
+              className="text-[11px] font-semibold text-slate-600"
+            >
+              Benefit Result
+            </label>
+            <span
+              data-testid="benefit-score"
+              className={cn(
+                'text-sm sm:text-base font-bold whitespace-nowrap tabular-nums',
+                draft.benefitResult ? getKpiScoreTone(projectKPI.benefit) : 'text-slate-400'
+              )}
+            >
+              {projectKPI.benefit}%
+            </span>
+          </div>
+          <select
+            id="benefit-select"
+            value={
+              draft.benefitResult?.startsWith('Other:')
+                ? 'Other'
+                : draft.benefitResult || ''
+            }
+            onChange={(e) => {
+              if (e.target.value === 'Other') updateDraftField({ benefitResult: 'Other: ' });
+              else updateDraftField({ benefitResult: e.target.value });
+            }}
+            className="w-full text-xs px-2.5 py-2 sm:py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 bg-white"
           >
-            Basic Principle (Doc Revisions)
-          </label>
-          <div className="flex items-center gap-2">
+            <option value="">Pilih hasil Benefit...</option>
+            <option value="Accepted">Accepted (100%)</option>
+            <option value="Not significant different">Not significant different (75%)</option>
+            <option value="Need Improvement">Need Improvement (40%)</option>
+            <option value="Other">Other (specify)</option>
+          </select>
+          {draft.benefitResult?.startsWith('Other:') && (
+            <input
+              type="text"
+              value={draft.benefitResult.replace('Other: ', '')}
+              onChange={(e) =>
+                updateDraftField({ benefitResult: 'Other: ' + e.target.value })
+              }
+              placeholder="Specify..."
+              className="w-full text-xs px-2.5 py-1.5 mt-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
+            />
+          )}
+        </div>
+
+        {/* Sensoric */}
+        <div className="bg-white p-3 sm:p-3.5 rounded-xl border border-slate-200/90">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label
+              htmlFor="sensoric-select"
+              className="text-[11px] font-semibold text-slate-600"
+            >
+              Sensoric Test Level
+            </label>
+            <span
+              data-testid="sensoric-score"
+              className={cn(
+                'text-sm sm:text-base font-bold whitespace-nowrap tabular-nums',
+                draft.sensoricResult ? getKpiScoreTone(projectKPI.sensoric) : 'text-slate-400'
+              )}
+            >
+              {projectKPI.sensoric}%
+            </span>
+          </div>
+          <select
+            id="sensoric-select"
+            value={
+              draft.sensoricResult?.startsWith('Other:')
+                ? 'Other'
+                : draft.sensoricResult || ''
+            }
+            onChange={(e) => {
+              if (e.target.value === 'Other') updateDraftField({ sensoricResult: 'Other: ' });
+              else updateDraftField({ sensoricResult: e.target.value });
+            }}
+            className="w-full text-xs px-2.5 py-2 sm:py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 bg-white"
+          >
+            <option value="">Pilih hasil Sensoric...</option>
+            <option value="Accepted">Accepted (100%)</option>
+            <option value="Not significant different">Not significant different (75%)</option>
+            <option value="Need Improvement">Need Improvement (40%)</option>
+            <option value="Other">Other (specify)</option>
+          </select>
+          {draft.sensoricResult?.startsWith('Other:') && (
+            <input
+              type="text"
+              value={draft.sensoricResult.replace('Other: ', '')}
+              onChange={(e) =>
+                updateDraftField({ sensoricResult: 'Other: ' + e.target.value })
+              }
+              placeholder="Specify..."
+              className="w-full text-xs px-2.5 py-1.5 mt-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
+            />
+          )}
+        </div>
+
+        {/* Basic Principle (Doc Revisions) */}
+        <div className="sm:col-span-2 bg-white p-3 sm:p-3.5 rounded-xl border border-slate-200/90 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <label
+              htmlFor="doc-revisions-input"
+              className="text-[11px] font-semibold text-slate-600 block"
+            >
+              Basic Principle (Doc Revisions)
+            </label>
+            <span className="text-[11px] text-slate-400">
+              Jumlah revisi dokumen kualitas proyek
+            </span>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
             <input
               id="doc-revisions-input"
               type="number"
@@ -1015,110 +1286,10 @@ export function ProjectModal({
                   documentRevisions: Math.max(0, parseInt(e.target.value, 10) || 0),
                 })
               }
-              className="w-20 text-sm px-2.5 py-1 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 tabular-nums"
+              className="w-18 text-sm text-center px-2 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 tabular-nums"
             />
-            <span className="text-lg font-bold text-slate-900 ml-auto tabular-nums">
+            <span className={cn('text-base sm:text-lg font-bold tabular-nums w-12 text-right', getKpiScoreTone(projectKPI.basic))}>
               {projectKPI.basic}%
-            </span>
-          </div>
-        </div>
-
-        {/* Benefit */}
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200/90">
-          <label
-            htmlFor="benefit-select"
-            className="text-[11px] font-semibold text-slate-500 block mb-1.5"
-          >
-            Benefit
-          </label>
-          <div className="flex items-start gap-2">
-            <div className="flex-1">
-              <select
-                id="benefit-select"
-                value={
-                  draft.benefitResult?.startsWith('Other:')
-                    ? 'Other'
-                    : draft.benefitResult || ''
-                }
-                onChange={(e) => {
-                  if (e.target.value === 'Other') updateDraftField({ benefitResult: 'Other: ' });
-                  else updateDraftField({ benefitResult: e.target.value });
-                }}
-                className="w-full text-xs px-2.5 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 bg-white"
-              >
-                <option value="">Select option...</option>
-                <option value="Accepted">Accepted (100%)</option>
-                <option value="Not significant different">Not significant different (75%)</option>
-                <option value="Need Improvement">Need Improvement (40%)</option>
-                <option value="Other">Other (specify)</option>
-              </select>
-              {draft.benefitResult?.startsWith('Other:') && (
-                <input
-                  type="text"
-                  value={draft.benefitResult.replace('Other: ', '')}
-                  onChange={(e) =>
-                    updateDraftField({ benefitResult: 'Other: ' + e.target.value })
-                  }
-                  placeholder="Specify..."
-                  className="w-full text-xs px-2.5 py-1.5 mt-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
-                />
-              )}
-            </div>
-            <span
-              data-testid="benefit-score"
-              className="text-base font-bold text-slate-900 ml-auto mt-0.5 whitespace-nowrap tabular-nums"
-            >
-              {projectKPI.benefit}%
-            </span>
-          </div>
-        </div>
-
-        {/* Sensoric */}
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200/90">
-          <label
-            htmlFor="sensoric-select"
-            className="text-[11px] font-semibold text-slate-500 block mb-1.5"
-          >
-            Sensoric Test Level
-          </label>
-          <div className="flex items-start gap-2">
-            <div className="flex-1">
-              <select
-                id="sensoric-select"
-                value={
-                  draft.sensoricResult?.startsWith('Other:')
-                    ? 'Other'
-                    : draft.sensoricResult || ''
-                }
-                onChange={(e) => {
-                  if (e.target.value === 'Other') updateDraftField({ sensoricResult: 'Other: ' });
-                  else updateDraftField({ sensoricResult: e.target.value });
-                }}
-                className="w-full text-xs px-2.5 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 bg-white"
-              >
-                <option value="">Select option...</option>
-                <option value="Accepted">Accepted (100%)</option>
-                <option value="Not significant different">Not significant different (75%)</option>
-                <option value="Need Improvement">Need Improvement (40%)</option>
-                <option value="Other">Other (specify)</option>
-              </select>
-              {draft.sensoricResult?.startsWith('Other:') && (
-                <input
-                  type="text"
-                  value={draft.sensoricResult.replace('Other: ', '')}
-                  onChange={(e) =>
-                    updateDraftField({ sensoricResult: 'Other: ' + e.target.value })
-                  }
-                  placeholder="Specify..."
-                  className="w-full text-xs px-2.5 py-1.5 mt-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
-                />
-              )}
-            </div>
-            <span
-              data-testid="sensoric-score"
-              className="text-base font-bold text-slate-900 ml-auto mt-0.5 whitespace-nowrap tabular-nums"
-            >
-              {projectKPI.sensoric}%
             </span>
           </div>
         </div>
@@ -1141,191 +1312,210 @@ export function ProjectModal({
         aria-label={`Detail Project ${draft.kodeProject}`}
         className="fixed right-0 top-0 bottom-0 z-50 w-full max-w-2xl bg-white shadow-2xl border-l border-slate-200 flex flex-col"
       >
-        {/* Top Control Bar: Metadata + Close */}
-        <div className="px-5 py-3 border-b border-slate-200/80 bg-[#FBFBFD] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0">
+        {/* Top Control Bar: Metadata + Progress + Close */}
+        <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 border-b border-slate-200/80 bg-[#FBFBFD] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-slate-500 min-w-0 truncate">
             <span className={cn('w-2 h-2 rounded-xs shrink-0', complexityDotColor)} />
-            <span className="font-mono font-semibold text-slate-800">{draft.kodeProject}</span>
+            <span className="font-mono font-semibold text-slate-800 shrink-0">{draft.kodeProject}</span>
             <span aria-hidden="true">·</span>
-            <span className="font-semibold text-slate-600">{draft.section}</span>
+            <span className="font-semibold text-slate-600 shrink-0">{draft.section}</span>
+            <span aria-hidden="true" className="hidden sm:inline">·</span>
+            <span className="hidden sm:inline shrink-0">{draft.kategori}</span>
             <span aria-hidden="true">·</span>
-            <span>{draft.kategori}</span>
+            <span className="font-semibold text-slate-700 tabular-nums shrink-0">
+              {draft.status === 'Hold/Cancel' ? 100 : draft.progress}%
+            </span>
           </div>
 
           <button
             type="button"
             onClick={requestClose}
             aria-label="Close project details"
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-lg transition-colors shrink-0"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-lg transition-colors shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Project Title & Persistent Quick Controls */}
-        <div className="px-5 py-4 border-b border-slate-200/80 bg-white shrink-0 space-y-3">
-          <div>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
-              {draft.namaProject}
-            </h2>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 text-xs text-slate-500">
-              <span>
-                <span className="font-semibold text-slate-700">PIC:</span> {draft.pic}
-              </span>
-              <span>
-                <span className="font-semibold text-slate-700">Req:</span> {draft.requestBy}
-              </span>
-              <span>
-                <span className="font-semibold text-slate-700">Status:</span> {draft.status}
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-            <div className="px-3 py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80">
-              <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
-                Target Completion
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
-                <input
-                  type="date"
-                  aria-label="Target Completion Date"
-                  value={draft.targetPenyelesaian.split('T')[0]}
-                  onChange={(e) => handleTargetCompletionChange(e.target.value)}
-                  className="font-semibold text-slate-800 text-xs w-full bg-transparent border-none p-0 focus:ring-0 outline-none tabular-nums"
-                />
-              </div>
-              {draft.initialTargetDate &&
-                draft.initialTargetDate.slice(0, 10) !== draft.targetPenyelesaian.slice(0, 10) && (
-                  <div className="mt-1 text-[10px] font-medium text-amber-700 tabular-nums">
-                    Awal: {formatShortDate(draft.initialTargetDate)}
-                  </div>
+        {/* Single-Scroll Body: Title + Quick Controls + Sticky Tabs + Tab Content */}
+        <div
+          data-testid="project-modal-scroll"
+          className="flex-1 overflow-y-auto bg-[#F7F8FA] min-h-0"
+        >
+          {/* Project Title & Compact Quick Controls (scrolls naturally to open space for SLA) */}
+          <div className="px-3.5 sm:px-5 py-3 sm:py-4 border-b border-slate-200/80 bg-white space-y-2.5 sm:space-y-3">
+            <div>
+              <h2
+                onClick={() => setIsTitleExpanded((prev) => !prev)}
+                className={cn(
+                  'text-[15px] sm:text-lg font-bold text-slate-900 leading-snug',
+                  !isTitleExpanded && 'line-clamp-2 sm:line-clamp-none cursor-pointer sm:cursor-auto'
                 )}
-            </div>
-
-            <div className="px-3 py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80">
-              <div className="flex items-center justify-between text-[10px] font-semibold text-slate-400 mb-1">
-                <span>Overall Progress</span>
-                <span className="text-slate-700 tabular-nums">
-                  {draft.status === 'Hold/Cancel' ? 100 : draft.progress}%
+              >
+                {draft.namaProject}
+              </h2>
+              <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-0.5 mt-1 text-[11px] sm:text-xs text-slate-500">
+                <span>
+                  <span className="font-semibold text-slate-700">PIC:</span> {draft.pic}
+                </span>
+                <span>
+                  <span className="font-semibold text-slate-700">Req:</span> {draft.requestBy}
+                </span>
+                <span>
+                  <span className="font-semibold text-slate-700">Status:</span> {draft.status}
                 </span>
               </div>
-              <div className="w-full h-1.5 bg-slate-200/80 rounded-full overflow-hidden">
-                <div
-                  className={cn(
-                    'h-full rounded-full transition-all duration-300',
-                    draft.status === 'Hold/Cancel'
-                      ? 'bg-slate-400'
-                      : draft.status === 'Overdue'
-                      ? 'bg-rose-500'
-                      : draft.status === 'Completed' || draft.progress === 100
-                      ? 'bg-emerald-500'
-                      : 'bg-amber-500'
-                  )}
-                  style={{
-                    width: `${draft.status === 'Hold/Cancel' ? 100 : draft.progress}%`,
-                  }}
-                />
-              </div>
             </div>
 
-            <div className="px-3 py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[10px] font-semibold text-slate-400">Hold / Cancel</div>
-                <div className="text-xs font-semibold text-slate-700 truncate">
-                  {draft.status === 'Hold/Cancel' ? 'Ditunda (Hold)' : 'Proyek Aktif'}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 pt-0.5">
+              {/* Target Completion */}
+              <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80 min-w-0">
+                <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
+                  Target Completion
+                </div>
+                <div className="flex items-center gap-1 sm:gap-1.5">
+                  <Clock className="hidden sm:block w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
+                  <input
+                    type="date"
+                    aria-label="Target Completion Date"
+                    value={draft.targetPenyelesaian.split('T')[0]}
+                    onChange={(e) => handleTargetCompletionChange(e.target.value)}
+                    className="font-semibold text-slate-800 text-[11px] sm:text-xs w-full min-w-0 bg-transparent border-none p-0 focus:ring-0 outline-none tabular-nums"
+                  />
+                </div>
+                {draft.initialTargetDate &&
+                  draft.initialTargetDate.slice(0, 10) !== draft.targetPenyelesaian.slice(0, 10) && (
+                    <div className="mt-0.5 text-[10px] font-medium text-amber-700 tabular-nums truncate">
+                      Awal: {formatShortDate(draft.initialTargetDate)}
+                    </div>
+                  )}
+              </div>
+
+              {/* Hold / Cancel (side-by-side with Target on mobile, 3rd on sm+) */}
+              <div className="order-2 sm:order-3 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80 flex items-center justify-between gap-2 min-w-0">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold text-slate-400">Hold / Cancel</div>
+                  <div className="text-[11px] sm:text-xs font-semibold text-slate-700 truncate">
+                    {draft.status === 'Hold/Cancel' ? 'Ditunda' : 'Proyek Aktif'}
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Hold or Cancel Project"
+                    checked={draft.status === 'Hold/Cancel'}
+                    onChange={handleToggleHoldCancel}
+                    className="sr-only peer"
+                  />
+                  <div className="w-8 sm:w-9 h-4.5 sm:h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 sm:after:h-4 sm:after:w-4 after:transition-all peer-checked:bg-slate-600" />
+                </label>
+              </div>
+
+              {/* Overall Progress (compact full-width bar on mobile, middle card on sm+) */}
+              <div className="order-3 sm:order-2 col-span-2 sm:col-span-1 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80 flex flex-col justify-center">
+                <div className="flex items-center justify-between text-[10px] font-semibold text-slate-400 mb-1">
+                  <span>Overall Progress</span>
+                  <span className="text-slate-700 tabular-nums">
+                    {draft.status === 'Hold/Cancel' ? 100 : draft.progress}%
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-slate-200/80 rounded-full overflow-hidden">
+                  <div
+                    className={cn(
+                      'h-full rounded-full transition-all duration-300',
+                      draft.status === 'Hold/Cancel'
+                        ? 'bg-slate-400'
+                        : draft.status === 'Overdue'
+                        ? 'bg-rose-500'
+                        : draft.status === 'Completed' || draft.progress === 100
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500'
+                    )}
+                    style={{
+                      width: `${draft.status === 'Hold/Cancel' ? 100 : draft.progress}%`,
+                    }}
+                  />
                 </div>
               </div>
-              <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                <input
-                  type="checkbox"
-                  aria-label="Hold or Cancel Project"
-                  checked={draft.status === 'Hold/Cancel'}
-                  onChange={handleToggleHoldCancel}
-                  className="sr-only peer"
-                />
-                <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-slate-600" />
-              </label>
             </div>
           </div>
-        </div>
 
-        {/* ClickUp Underline Tabs */}
-        <div
-          role="tablist"
-          aria-label="Bagian detail project"
-          className="px-5 border-b border-slate-200/80 bg-white flex items-center gap-5 shrink-0"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'timeline'}
-            onClick={() => setActiveTab('timeline')}
-            className={cn(
-              'py-2.5 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap',
-              activeTab === 'timeline'
-                ? 'border-[#5B52F0] text-[#4338CA]'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            )}
+          {/* Sticky ClickUp Underline Tabs */}
+          <div
+            role="tablist"
+            aria-label="Bagian detail project"
+            className="sticky top-0 z-20 px-3.5 sm:px-5 border-b border-slate-200/90 bg-white/95 backdrop-blur-[2px] flex items-center gap-4 sm:gap-5 overflow-x-auto"
           >
-            <ListChecks className="w-3.5 h-3.5" />
-            SLA Timeline
-            <span className="text-[11px] font-medium text-slate-400 tabular-nums">
-              ({completedStepsCount}/{draft.steps.length})
-            </span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'kpi'}
-            onClick={() => setActiveTab('kpi')}
-            className={cn(
-              'py-2.5 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap',
-              activeTab === 'kpi'
-                ? 'border-[#5B52F0] text-[#4338CA]'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            )}
-          >
-            <BarChart3 className="w-3.5 h-3.5" />
-            KPI &amp; Kualitas
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'info'}
-            onClick={() => setActiveTab('info')}
-            className={cn(
-              'py-2.5 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap',
-              activeTab === 'info'
-                ? 'border-[#5B52F0] text-[#4338CA]'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            )}
-          >
-            <FileText className="w-3.5 h-3.5" />
-            Info &amp; Catatan
-          </button>
-        </div>
-
-        {/* Scrollable Content Area */}
-        <div className="flex-1 overflow-y-auto p-5 bg-[#F7F8FA]">
-          {activeTab === 'timeline' && renderTimelineSection()}
-          {activeTab === 'kpi' && renderKPISection()}
-          {activeTab === 'info' && (
-            <div className="space-y-4">
-              {renderBasicInfoForm()}
-              {draft.notes && (
-                <div className="bg-amber-50/80 p-4 rounded-xl border border-amber-200/80">
-                  <span className="text-[11px] font-bold text-amber-800 block mb-1">
-                    Catatan Tersimpan Saat Ini
-                  </span>
-                  <p className="text-xs text-amber-950 whitespace-pre-line leading-relaxed">
-                    {draft.notes}
-                  </p>
-                </div>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'timeline'}
+              onClick={() => setActiveTab('timeline')}
+              className={cn(
+                'py-2.5 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer',
+                activeTab === 'timeline'
+                  ? 'border-[#5B52F0] text-[#4338CA]'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
               )}
-            </div>
-          )}
+            >
+              <ListChecks className="w-3.5 h-3.5" />
+              SLA Timeline
+              <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                ({completedStepsCount}/{draft.steps.length})
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'kpi'}
+              onClick={() => setActiveTab('kpi')}
+              className={cn(
+                'py-2.5 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer',
+                activeTab === 'kpi'
+                  ? 'border-[#5B52F0] text-[#4338CA]'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              )}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              KPI &amp; Kualitas
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'info'}
+              onClick={() => setActiveTab('info')}
+              className={cn(
+                'py-2.5 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer',
+                activeTab === 'info'
+                  ? 'border-[#5B52F0] text-[#4338CA]'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              )}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Info &amp; Catatan
+            </button>
+          </div>
+
+          {/* Tab Content Area */}
+          <div className="px-3.5 py-3.5 sm:p-5">
+            {activeTab === 'timeline' && renderTimelineSection()}
+            {activeTab === 'kpi' && renderKPISection()}
+            {activeTab === 'info' && (
+              <div className="space-y-3 sm:space-y-4">
+                {draft.notes && (
+                  <div className="bg-amber-50/80 p-3.5 sm:p-4 rounded-xl border border-amber-200/80">
+                    <span className="text-[11px] font-bold text-amber-800 block mb-1">
+                      Catatan Tersimpan Saat Ini
+                    </span>
+                    <p className="text-xs text-amber-950 whitespace-pre-line leading-relaxed">
+                      {draft.notes}
+                    </p>
+                  </div>
+                )}
+                {renderBasicInfoForm()}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Inline Unsaved Changes Guard */}
@@ -1333,7 +1523,7 @@ export function ProjectModal({
           <div
             role="alert"
             data-testid="project-unsaved-confirm"
-            className="px-5 py-3 bg-amber-50 border-t border-amber-200 flex flex-wrap items-center justify-between gap-2 shrink-0"
+            className="px-3.5 sm:px-5 py-2.5 sm:py-3 bg-amber-50 border-t border-amber-200 flex flex-wrap items-center justify-between gap-2 shrink-0"
           >
             <div className="flex items-center gap-2 text-xs font-semibold text-amber-800">
               <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
@@ -1343,7 +1533,7 @@ export function ProjectModal({
               <button
                 type="button"
                 onClick={() => setShowUnsavedConfirm(false)}
-                className="px-2.5 py-1.5 bg-white border border-amber-300 text-amber-800 text-xs font-semibold rounded-md hover:bg-amber-100 transition-colors"
+                className="px-2.5 py-1.5 bg-white border border-amber-300 text-amber-800 text-xs font-semibold rounded-md hover:bg-amber-100 transition-colors cursor-pointer"
               >
                 Kembali Edit
               </button>
@@ -1353,7 +1543,7 @@ export function ProjectModal({
                   setShowUnsavedConfirm(false);
                   onClose();
                 }}
-                className="px-2.5 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded-md hover:bg-amber-700 transition-colors"
+                className="px-2.5 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded-md hover:bg-amber-700 transition-colors cursor-pointer"
               >
                 Tutup Tanpa Simpan
               </button>
@@ -1362,7 +1552,7 @@ export function ProjectModal({
         )}
 
         {/* Footer with Explicit Save (1 Write per Save) */}
-        <div className="px-5 py-3.5 border-t border-slate-200/90 bg-white flex flex-wrap justify-between items-center gap-2 shrink-0">
+        <div className="px-3.5 sm:px-5 py-2.5 sm:py-3.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-slate-200/90 bg-white flex items-center justify-between gap-2 shrink-0">
           <div>
             {onDeleteProject &&
               (showDeleteConfirm ? (
@@ -1373,14 +1563,14 @@ export function ProjectModal({
                       onDeleteProject(project.id);
                       onClose();
                     }}
-                    className="px-3 py-1.5 bg-rose-600 text-white text-xs font-semibold rounded-lg hover:bg-rose-700 transition-colors"
+                    className="px-2.5 sm:px-3 py-1.5 bg-rose-600 text-white text-xs font-semibold rounded-lg hover:bg-rose-700 transition-colors cursor-pointer"
                   >
                     Hapus
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowDeleteConfirm(false)}
-                    className="px-3 py-1.5 bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-200 transition-colors"
+                    className="px-2.5 sm:px-3 py-1.5 bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-200 transition-colors cursor-pointer"
                   >
                     Batal
                   </button>
@@ -1389,14 +1579,14 @@ export function ProjectModal({
                 <button
                   type="button"
                   onClick={() => setShowDeleteConfirm(true)}
-                  className="px-3 py-1.5 bg-rose-50 text-rose-600 text-xs font-semibold rounded-lg hover:bg-rose-100 transition-colors"
+                  className="px-2.5 sm:px-3 py-1.5 bg-rose-50 text-rose-600 text-xs font-semibold rounded-lg hover:bg-rose-100 transition-colors cursor-pointer"
                 >
                   Delete
                 </button>
               ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             {savedNotice && !isDirty && (
               <span className="text-xs font-semibold text-emerald-600 flex items-center gap-1 mr-1">
                 <CheckCircle2 className="w-3.5 h-3.5" /> Tersimpan
@@ -1405,7 +1595,7 @@ export function ProjectModal({
             <button
               type="button"
               onClick={requestClose}
-              className="px-3.5 py-2 bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-200 transition-colors"
+              className="px-3 sm:px-3.5 py-2 bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-200 transition-colors cursor-pointer"
             >
               {isDirty ? 'Batal' : 'Tutup'}
             </button>
@@ -1413,10 +1603,11 @@ export function ProjectModal({
               type="button"
               disabled={!isDirty}
               onClick={handleSaveChanges}
-              className="px-4 py-2 bg-[#5B52F0] text-white text-xs font-semibold rounded-lg hover:bg-[#4C43DB] disabled:bg-slate-300 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors"
+              className="px-3.5 sm:px-4 py-2 bg-[#5B52F0] text-white text-xs font-semibold rounded-lg hover:bg-[#4C43DB] disabled:bg-slate-300 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" />
-              Simpan Perubahan
+              <span className="sm:hidden">Simpan</span>
+              <span className="hidden sm:inline">Simpan Perubahan</span>
             </button>
           </div>
         </div>

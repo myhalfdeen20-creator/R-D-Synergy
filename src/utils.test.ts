@@ -5,6 +5,7 @@ import {
   normalizeActualDates,
   recalculateProjectMetrics,
   resolveProjectStatusForActiveDelay,
+  getEffectiveProjectStatus,
   calculateDashboardStats,
   getQualitativeResultScore,
   getProjectKPI,
@@ -12,17 +13,20 @@ import {
   buildCumulativeMonthlyKPI,
   calculateOverallSLACompliance,
   extractPICs,
+  getMasterPICs,
   getSupportMonthKey,
   getMonthSupportData,
   getAvailableYears,
   buildYearlyBackup,
   parseYearlyBackup,
   applyYearlyBackup,
+  applyExcelImport,
   calculateStorageEstimate,
   filterManualKPIsForEmployees,
   formatBytes,
   deleteYearData,
 } from './utils';
+import { buildActionWatchlist } from './utils/dashboardAnalytics';
 import { Project, SLA_STEPS } from './types';
 
 function makeProject(overrides: Partial<Project> = {}): Project {
@@ -478,6 +482,7 @@ test('Option 2: active On-Going projects with delayDays > 0 resolve to Overdue w
   const onTimeActive = makeProject({
     id: 'OG-1',
     status: 'On-Going',
+    targetPenyelesaian: '2026-12-30',
     progress: 50,
     delayDays: 0,
   });
@@ -487,7 +492,11 @@ test('Option 2: active On-Going projects with delayDays > 0 resolve to Overdue w
     delayDays: 0,
   });
 
-  const stats = calculateDashboardStats([activeExtended, closedDelayed, onTimeActive, held]);
+  const referenceDate = new Date('2026-06-01T00:00:00Z');
+  const stats = calculateDashboardStats(
+    [activeExtended, closedDelayed, onTimeActive, held],
+    referenceDate
+  );
   assert.equal(stats.totalProjects, 4);
   assert.equal(stats.completedProjects, 1);
   assert.equal(stats.ongoingProjects, 1);
@@ -499,7 +508,85 @@ test('Option 2: active On-Going projects with delayDays > 0 resolve to Overdue w
   assert.equal(stats.overduePercentage, '25.0');
 });
 
+test('Prioritas 0: active On-Going project past targetPenyelesaian (delayDays=0) resolves uniformly as Overdue across status, stats, SLA compliance, and watchlist', () => {
+  const referenceDate = new Date('2026-08-01T00:00:00Z');
+  const pastDueOngoing = makeProject({
+    id: 'PAST-DUE-1',
+    status: 'On-Going',
+    targetPenyelesaian: '2026-07-01',
+    progress: 40,
+    delayDays: 0,
+    steps: [true, true, ...Array(12).fill(false)],
+    actualDates: {},
+  });
+  const healthyOngoing = makeProject({
+    id: 'ON-TIME-1',
+    status: 'On-Going',
+    targetPenyelesaian: '2026-10-15',
+    progress: 50,
+    delayDays: 0,
+    steps: [true, true, true, ...Array(11).fill(false)],
+    actualDates: {},
+  });
 
+  assert.equal(getEffectiveProjectStatus(pastDueOngoing, referenceDate), 'Overdue');
+  assert.equal(getEffectiveProjectStatus(healthyOngoing, referenceDate), 'On-Going');
 
+  const stats = calculateDashboardStats([pastDueOngoing, healthyOngoing], referenceDate);
+  assert.equal(stats.overdueProjects, 1);
+  assert.equal(stats.ongoingProjects, 1);
 
+  const slaCompliance = calculateOverallSLACompliance(
+    [pastDueOngoing, healthyOngoing],
+    referenceDate
+  );
+  assert.equal(slaCompliance, 50);
 
+  const watchlist = buildActionWatchlist([pastDueOngoing, healthyOngoing], referenceDate);
+  assert.equal(watchlist.counts.overdue, 1);
+  assert.equal(watchlist.items[0].project.id, 'PAST-DUE-1');
+  assert.equal(watchlist.items[0].primaryCategory, 'overdue');
+});
+
+test('Prioritas 0: getMasterPICs has no hardcoded fallback PICs and applyExcelImport merge mode scopes by section and year', () => {
+  assert.deepEqual(getMasterPICs([]), []);
+  assert.deepEqual(getMasterPICs([], ['yudi', 'aida']), ['AIDA', 'YUDI']);
+
+  const existing = [
+    makeProject({
+      id: 'MTPP-01',
+      kodeProject: 'PRJ-001',
+      section: 'MTPP',
+      targetPenyelesaian: '2026-05-10',
+      namaProject: 'Original MTPP',
+    }),
+    makeProject({
+      id: 'NPL-01',
+      kodeProject: 'PRJ-001',
+      section: 'NPL',
+      targetPenyelesaian: '2026-05-10',
+      namaProject: 'Original NPL',
+    }),
+  ];
+
+  const incoming = [
+    makeProject({
+      id: 'IMP-NEW-1',
+      kodeProject: 'PRJ-001',
+      section: 'MTPP',
+      targetPenyelesaian: '2026-05-20',
+      namaProject: 'Updated MTPP',
+    }),
+  ];
+
+  const res = applyExcelImport(existing, incoming, {
+    mode: 'merge',
+    section: 'MTPP',
+    year: '2026',
+  });
+  assert.equal(res.updated, 1);
+  assert.equal(res.added, 0);
+  assert.equal(res.projects.length, 2);
+  assert.equal(res.projects.find((p) => p.section === 'MTPP')?.namaProject, 'Updated MTPP');
+  assert.equal(res.projects.find((p) => p.section === 'NPL')?.namaProject, 'Original NPL');
+});

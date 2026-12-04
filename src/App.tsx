@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { Dashboard } from './components/Dashboard';
@@ -13,6 +13,7 @@ import { SupportDataForm } from './components/SupportDataForm';
 import { YearDataModal } from './components/YearDataModal';
 import { LoginScreen } from './components/LoginScreen';
 import { TeamManagement } from './components/TeamManagement';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import {
   AppView,
   Section,
@@ -29,9 +30,17 @@ import {
   buildYearlyBackup,
   calculateOverallSLACompliance,
   filterManualKPIsForEmployees,
+  filterProjectsByYear,
+  getEffectiveProjectStatus,
   getMasterPICs,
   getSupportMonthKey,
 } from './utils';
+import {
+  buildActiveBellAlerts,
+  classifySheetGroup,
+  getCurrentActiveStage,
+  isProjectExtended,
+} from './utils/dashboardAnalytics';
 import {
   canDeactivateUser,
   getAccessibleSections,
@@ -60,11 +69,51 @@ function resolveInitialUser(users: UserAccount[]): UserAccount | null {
   return stored && isUserActive(stored) ? stored : null;
 }
 
+function filterManualKPIsByYear(
+  manualKPIs: Record<string, EmployeeSupportData>,
+  year: string
+): Record<string, EmployeeSupportData> {
+  if (!year || year === 'All') return manualKPIs;
+  const scoped: Record<string, EmployeeSupportData> = {};
+  Object.entries(manualKPIs || {}).forEach(([emp, empData]) => {
+    const matched: EmployeeSupportData = {};
+    Object.entries(empData || {}).forEach(([monthKey, mData]) => {
+      if (monthKey.startsWith(`${year}-`)) {
+        matched[monthKey] = mData;
+      }
+    });
+    if (Object.keys(matched).length > 0) {
+      scoped[emp] = matched;
+    }
+  });
+  return scoped;
+}
+
 export default function App() {
   const [teamUsers, setTeamUsers] = useState<UserAccount[]>(() => dataStore.loadTeamDirectory());
+  const teamUsersRef = useRef<UserAccount[]>(teamUsers);
+  teamUsersRef.current = teamUsers;
+
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
     resolveInitialUser(dataStore.loadTeamDirectory())
   );
+
+  // Hydrate team directory via async contract on mount (ready for async Firestore `meta/teamDirectory`)
+  useEffect(() => {
+    let cancelled = false;
+    dataStore.loadTeamDirectoryAsync().then((loadedUsers) => {
+      if (cancelled) return;
+      setTeamUsers(loadedUsers);
+      setCurrentUser((prev) => {
+        if (!prev) return resolveInitialUser(loadedUsers);
+        const refreshed = getUserById(prev.id, loadedUsers);
+        return refreshed && isUserActive(refreshed) ? refreshed : null;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Year & user-scoped data (mirrors Firestore where() queries — no full-database reads)
   const [projects, setProjects] = useState<Project[]>([]);
@@ -81,9 +130,6 @@ export default function App() {
     manualKPIs: Record<string, EmployeeSupportData>;
   } | null>(null);
 
-  // Loaded on-demand ONLY when Manager opens Tim & Akun view (to compute cross-year active/closed counts)
-  const [allTeamProjects, setAllTeamProjects] = useState<Project[]>([]);
-
   const [currentSection, setCurrentSection] = useState<Section>(() => {
     const initial = resolveInitialUser(dataStore.loadTeamDirectory());
     if (!initial || hasAllSectionAccess(initial.role)) return 'All';
@@ -96,6 +142,8 @@ export default function App() {
   const [isYearModalOpen, setIsYearModalOpen] = useState(false);
   const [dashboardFilter, setDashboardFilter] = useState<string | null>(null);
   const [trackerPicFilter, setTrackerPicFilter] = useState<string>('');
+  const [initialProjectIdToOpen, setInitialProjectIdToOpen] = useState<string | null>(null);
+  const [supportTarget, setSupportTarget] = useState<{ emp: string; month: string } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
   // Persist lightweight UI session preferences locally (never writes project/KPI collections)
@@ -111,45 +159,69 @@ export default function App() {
     dataStore.persistCurrentUserId(currentUser ? currentUser.id : null);
   }, [currentUser]);
 
-  // Helper to fetch scoped projects & KPIs for the active user + year
+  // Helper to fetch scoped projects & KPIs for the active user + year (quota-efficient)
   const loadScopedYearData = useCallback(
-    async (user: UserAccount, year: string, usersList: UserAccount[] = teamUsers) => {
-      const [scopedProjects, years] = await Promise.all([
+    async (user: UserAccount, year: string, usersList: UserAccount[] = teamUsersRef.current) => {
+      // Section Head uses indexed `section` query (never hits Firestore 30-item `in` limit);
+      // PIC / Staff queries only their own 1 KPI doc; Manager/Admin queries the active year.
+      const kpiFilter = hasAllSectionAccess(user.role)
+        ? { year }
+        : user.role === 'Section Head' && user.section !== 'All'
+        ? { year, section: user.section }
+        : { year, employeeKeys: [user.picKey] };
+
+      const [scopedProjects, yearsMeta, rawKPIs] = await Promise.all([
         dataStore.listProjects({ year, user }),
-        dataStore.listAvailableYears(user),
+        dataStore.getYearsMetadata(),
+        dataStore.listKPIs(kpiFilter),
       ]);
 
-      const employeeKeys =
-        hasAllSectionAccess(user.role)
-          ? undefined
-          : getVisibleKPIEmployees(user, scopedProjects, usersList);
+      const scopedKPIs = hasAllSectionAccess(user.role)
+        ? rawKPIs
+        : filterManualKPIsForEmployees(
+            rawKPIs,
+            getVisibleKPIEmployees(user, scopedProjects, usersList)
+          );
 
-      const scopedKPIs = await dataStore.listKPIs({ year, employeeKeys });
-
-      return { scopedProjects, scopedKPIs, years };
+      return {
+        scopedProjects,
+        scopedKPIs,
+        years: yearsMeta.years,
+        customYears: yearsMeta.customYears,
+      };
     },
-    [teamUsers]
+    []
   );
 
   // Helper to fetch all-years scoped data ONLY for YearDataModal / JSON backup
   const loadAllYearsScopedData = useCallback(
-    async (user: UserAccount, usersList: UserAccount[] = teamUsers) => {
-      const allScopedProjects = await dataStore.listProjects({ year: 'All', user });
+    async (user: UserAccount, usersList: UserAccount[] = teamUsersRef.current) => {
+      const kpiFilter = hasAllSectionAccess(user.role)
+        ? { year: 'All' }
+        : user.role === 'Section Head' && user.section !== 'All'
+        ? { year: 'All', section: user.section }
+        : { year: 'All', employeeKeys: [user.picKey] };
+
+      const [allScopedProjects, rawKPIs] = await Promise.all([
+        dataStore.listProjects({ year: 'All', user }),
+        dataStore.listKPIs(kpiFilter),
+      ]);
+
       if (hasAllSectionAccess(user.role)) {
-        const allKPIs = await dataStore.listKPIs({ year: 'All' });
-        return { projects: allScopedProjects, manualKPIs: allKPIs };
+        return { projects: allScopedProjects, manualKPIs: rawKPIs };
       }
       const allowedEmployees = getVisibleKPIEmployees(user, allScopedProjects, usersList);
-      const scopedKPIs = filterManualKPIsForEmployees(
-        await dataStore.listKPIs({ year: 'All', employeeKeys: allowedEmployees }),
-        allowedEmployees
-      );
+      const scopedKPIs = filterManualKPIsForEmployees(rawKPIs, allowedEmployees);
       return { projects: allScopedProjects, manualKPIs: scopedKPIs };
     },
-    [teamUsers]
+    []
   );
 
-  // Load scoped active-year data when user or selectedYear changes
+  // Load scoped active-year data when user identity/role/section or selectedYear changes
+  const currentUserScopeKey = currentUser
+    ? `${currentUser.id}|${currentUser.role}|${currentUser.section}|${currentUser.picKey}`
+    : '';
+
   useEffect(() => {
     if (!currentUser) {
       setProjects([]);
@@ -161,19 +233,19 @@ export default function App() {
 
     let cancelled = false;
     loadScopedYearData(currentUser, selectedYear).then(
-      ({ scopedProjects, scopedKPIs, years }) => {
+      ({ scopedProjects, scopedKPIs, years, customYears: metaCustomYears }) => {
         if (cancelled) return;
         setProjects(scopedProjects);
         setManualKPIs(scopedKPIs);
         setAvailableYears(years);
-        setCustomYears(dataStore.loadCustomYears());
+        setCustomYears(metaCustomYears);
       }
     );
 
     return () => {
       cancelled = true;
     };
-  }, [currentUser, selectedYear, loadScopedYearData]);
+  }, [currentUserScopeKey, selectedYear, loadScopedYearData]);
 
   // Keep selectedYear valid whenever availableYears updates
   useEffect(() => {
@@ -194,23 +266,16 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isYearModalOpen, currentUser, loadAllYearsScopedData]);
+  }, [isYearModalOpen, currentUserScopeKey, loadAllYearsScopedData]);
 
-  // On-demand load for Team Management view (cross-year active vs closed counts)
-  useEffect(() => {
-    if (activeView !== 'team' || !currentUser || currentUser.role !== 'Manager R&D') return;
-    let cancelled = false;
-    dataStore.listProjects({ year: 'All' }).then((all) => {
-      if (!cancelled) {
-        setAllTeamProjects(all);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeView, currentUser, projects]);
-
-  const masterPICs = useMemo(() => getMasterPICs(projects), [projects]);
+  const masterPICs = useMemo(
+    () =>
+      getMasterPICs(
+        projects,
+        teamUsers.filter(isUserActive).map((u) => u.picKey)
+      ),
+    [projects, teamUsers]
+  );
   const [selectedKPIEmployee, setSelectedKPIEmployee] = useState<string>('');
 
   const permissions = useMemo(
@@ -250,17 +315,45 @@ export default function App() {
 
     if (dashboardFilter && dashboardFilter !== 'All') {
       if (dashboardFilter === 'Active') {
-        filtered = filtered.filter(
-          (p) => p.status !== 'Completed' && p.status !== 'Hold/Cancel'
+        filtered = filtered.filter((p) => {
+          const eff = getEffectiveProjectStatus(p);
+          return eff !== 'Completed' && eff !== 'Hold/Cancel';
+        });
+      } else if (dashboardFilter === 'Needs Attention') {
+        const alertIds = new Set(
+          buildActiveBellAlerts(filtered).map((item) => item.project.id)
         );
+        filtered = filtered.filter((p) => alertIds.has(p.id));
       } else if (dashboardFilter === 'Critical Delays') {
         filtered = filtered.filter(
-          (p) => p.status !== 'Hold/Cancel' && (p.delayDays > 0 || p.status === 'Overdue')
+          (p) =>
+            p.status !== 'Hold/Cancel' &&
+            (p.delayDays > 0 || getEffectiveProjectStatus(p) === 'Overdue')
         );
+      } else if (dashboardFilter === 'Extended') {
+        filtered = filtered.filter((p) => isProjectExtended(p));
+      } else if (dashboardFilter === 'Missing Review') {
+        filtered = filtered.filter(
+          (p) =>
+            p.status === 'Completed' &&
+            (!p.benefitResult?.trim() || !p.sensoricResult?.trim())
+        );
+      } else if (dashboardFilter === 'MAIN' || dashboardFilter === 'ADDITIONAL') {
+        filtered = filtered.filter((p) => classifySheetGroup(p) === dashboardFilter);
+      } else if (dashboardFilter.startsWith('Stage:')) {
+        const stageIdx = parseInt(dashboardFilter.slice('Stage:'.length), 10);
+        if (!Number.isNaN(stageIdx)) {
+          filtered = filtered.filter(
+            (p) =>
+              p.status !== 'Completed' &&
+              p.status !== 'Hold/Cancel' &&
+              getCurrentActiveStage(p).stageIndex === stageIdx
+          );
+        }
       } else if (['Heavy', 'Medium', 'Easy'].includes(dashboardFilter)) {
         filtered = filtered.filter((p) => p.kategori === dashboardFilter);
       } else {
-        filtered = filtered.filter((p) => p.status === dashboardFilter);
+        filtered = filtered.filter((p) => getEffectiveProjectStatus(p) === dashboardFilter);
       }
     }
 
@@ -277,17 +370,22 @@ export default function App() {
     return filtered;
   }, [baseProjects, currentSection, dashboardFilter, searchTerm]);
 
-  const slaCompliance = useMemo(
-    () => calculateOverallSLACompliance(baseProjects),
-    [baseProjects]
+  const sectionScopedProjects = useMemo(
+    () =>
+      currentSection === 'All'
+        ? baseProjects
+        : baseProjects.filter((p) => p.section === currentSection),
+    [baseProjects, currentSection]
   );
 
-  const delayedProjects = useMemo(
-    () =>
-      baseProjects.filter(
-        (p) => p.status !== 'Hold/Cancel' && (p.delayDays > 0 || p.status === 'Overdue')
-      ),
-    [baseProjects]
+  const slaCompliance = useMemo(
+    () => calculateOverallSLACompliance(sectionScopedProjects),
+    [sectionScopedProjects]
+  );
+
+  const activeBellAlerts = useMemo(
+    () => buildActiveBellAlerts(sectionScopedProjects),
+    [sectionScopedProjects]
   );
 
   const handleLogin = (user: UserAccount) => {
@@ -312,12 +410,17 @@ export default function App() {
     setTrackerPicFilter('');
   };
 
-  // Granular 1-write CRUD handlers (Firebase Firestore-ready)
+  // Granular 1-write CRUD handlers (Firebase Firestore-ready — ZERO full-DB scans on edits)
   const handleAddProject = async (newProject: Project) => {
     if (!currentUser) return;
     const saved = await dataStore.createProject(newProject);
-    const years = await dataStore.listAvailableYears(currentUser);
-    setAvailableYears(years);
+    setModalScopeData(null);
+
+    if (saved.year && /^\d{4}$/.test(saved.year)) {
+      setAvailableYears((prev) =>
+        prev.includes(saved.year!) ? prev : [...prev, saved.year!].sort()
+      );
+    }
 
     if (saved.year && saved.year !== selectedYear && selectedYear !== 'All') {
       setSelectedYear(saved.year);
@@ -329,8 +432,13 @@ export default function App() {
   const handleUpdateProject = async (updatedProject: Project) => {
     if (!currentUser) return;
     const saved = await dataStore.updateProject(updatedProject);
-    const years = await dataStore.listAvailableYears(currentUser);
-    setAvailableYears(years);
+    setModalScopeData(null);
+
+    if (saved.year && /^\d{4}$/.test(saved.year)) {
+      setAvailableYears((prev) =>
+        prev.includes(saved.year!) ? prev : [...prev, saved.year!].sort()
+      );
+    }
 
     if (selectedYear === 'All' || !saved.year || saved.year === selectedYear) {
       setProjects((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
@@ -343,9 +451,8 @@ export default function App() {
   const handleDeleteProject = async (projectId: string) => {
     if (!currentUser) return;
     await dataStore.deleteProject(projectId);
+    setModalScopeData(null);
     setProjects((prev) => prev.filter((p) => p.id !== projectId));
-    const years = await dataStore.listAvailableYears(currentUser);
-    setAvailableYears(years);
   };
 
   const handleSaveSupportData = async (
@@ -355,7 +462,11 @@ export default function App() {
     data: MonthData
   ) => {
     const targetYear = year === 'All' ? String(new Date().getFullYear()) : year;
-    await dataStore.saveEmployeeMonthKPI(emp, targetYear, month, data);
+    const matchedEmp = teamUsersRef.current.find(
+      (u) => u.picKey.trim().toUpperCase() === emp.trim().toUpperCase()
+    );
+    await dataStore.saveEmployeeMonthKPI(emp, targetYear, month, data, matchedEmp?.section);
+    setModalScopeData(null);
     const monthKey = getSupportMonthKey(targetYear, month);
     setManualKPIs((prev) => ({
       ...prev,
@@ -392,8 +503,9 @@ export default function App() {
     if (!currentUser) return { removedProjects: 0, removedKPIEntries: 0 };
     const result = await dataStore.deleteYear(yearToRemove);
 
-    let nextCustom = dataStore.loadCustomYears();
-    let nextYears = await dataStore.listAvailableYears(currentUser);
+    let meta = await dataStore.getYearsMetadata();
+    let nextCustom = meta.customYears;
+    let nextYears = meta.years;
 
     setBackupHistory((prev) => {
       const next = { ...prev };
@@ -417,13 +529,11 @@ export default function App() {
     setCustomYears(nextCustom);
     setAvailableYears(nextYears);
 
-    const [{ scopedProjects, scopedKPIs }, modalData] = await Promise.all([
-      loadScopedYearData(currentUser, nextSelectedYear),
-      loadAllYearsScopedData(currentUser),
-    ]);
-    setProjects(scopedProjects);
-    setManualKPIs(scopedKPIs);
+    // Fetch ONCE for YearDataModal and derive active-year state in memory (zero double-fetch)
+    const modalData = await loadAllYearsScopedData(currentUser);
     setModalScopeData(modalData);
+    setProjects(filterProjectsByYear(modalData.projects, nextSelectedYear));
+    setManualKPIs(filterManualKPIsByYear(modalData.manualKPIs, nextSelectedYear));
 
     return result;
   };
@@ -433,16 +543,35 @@ export default function App() {
     const sectionScope: Section =
       hasAllSectionAccess(currentUser.role) ? 'All' : currentUser.section;
 
-    const scopedProjects = await dataStore.listProjects({ year, user: currentUser });
+    let scopedProjects: Project[];
     let scopedKPIs: Record<string, EmployeeSupportData>;
-    if (hasAllSectionAccess(currentUser.role)) {
-      scopedKPIs = await dataStore.listKPIs({ year });
+
+    if (year === selectedYear) {
+      // Reuse active-year data already in memory (0 extra reads)
+      scopedProjects = baseProjects;
+      scopedKPIs = manualKPIs;
+    } else if (modalScopeData) {
+      // Reuse already-fetched YearDataModal data in memory (0 extra reads)
+      scopedProjects = filterProjectsByYear(modalScopeData.projects, year);
+      scopedKPIs = filterManualKPIsByYear(modalScopeData.manualKPIs, year);
     } else {
-      const allowedEmployees = getVisibleKPIEmployees(currentUser, scopedProjects, teamUsers);
-      scopedKPIs = filterManualKPIsForEmployees(
-        await dataStore.listKPIs({ year, employeeKeys: allowedEmployees }),
-        allowedEmployees
-      );
+      const kpiFilter = hasAllSectionAccess(currentUser.role)
+        ? { year }
+        : currentUser.role === 'Section Head' && currentUser.section !== 'All'
+        ? { year, section: currentUser.section }
+        : { year, employeeKeys: [currentUser.picKey] };
+
+      const [fetchedProjects, rawKPIs] = await Promise.all([
+        dataStore.listProjects({ year, user: currentUser }),
+        dataStore.listKPIs(kpiFilter),
+      ]);
+      scopedProjects = fetchedProjects;
+      scopedKPIs = hasAllSectionAccess(currentUser.role)
+        ? rawKPIs
+        : filterManualKPIsForEmployees(
+            rawKPIs,
+            getVisibleKPIEmployees(currentUser, fetchedProjects, teamUsersRef.current)
+          );
     }
 
     const payload = buildYearlyBackup(year, scopedProjects, scopedKPIs, sectionScope);
@@ -476,15 +605,16 @@ export default function App() {
       setSelectedYear(nextYear);
     }
 
-    const [{ scopedProjects, scopedKPIs, years }, modalData] = await Promise.all([
-      loadScopedYearData(currentUser, nextYear),
+    // Fetch ONCE for YearDataModal + meta/years and derive active-year state in memory (zero double-fetch)
+    const [meta, modalData] = await Promise.all([
+      dataStore.getYearsMetadata(),
       loadAllYearsScopedData(currentUser),
     ]);
-    setProjects(scopedProjects);
-    setManualKPIs(scopedKPIs);
-    setAvailableYears(years);
-    setCustomYears(dataStore.loadCustomYears());
+    setAvailableYears(meta.years);
+    setCustomYears(meta.customYears);
     setModalScopeData(modalData);
+    setProjects(filterProjectsByYear(modalData.projects, nextYear));
+    setManualKPIs(filterManualKPIsByYear(modalData.manualKPIs, nextYear));
   };
 
   const handleImportExcelProjects = async (
@@ -493,6 +623,7 @@ export default function App() {
   ): Promise<{ added: number; updated: number; total: number }> => {
     if (!currentUser) return { added: 0, updated: 0, total: 0 };
     const result = await dataStore.importProjects(importedProjects, options);
+    setModalScopeData(null);
     const nextYear =
       options.year && /^\d{4}$/.test(options.year) ? options.year : selectedYear;
 
@@ -500,14 +631,12 @@ export default function App() {
       setSelectedYear(nextYear);
     }
 
-    const { scopedProjects, scopedKPIs, years } = await loadScopedYearData(
-      currentUser,
-      nextYear
-    );
+    const { scopedProjects, scopedKPIs, years, customYears: metaCustomYears } =
+      await loadScopedYearData(currentUser, nextYear);
     setProjects(scopedProjects);
     setManualKPIs(scopedKPIs);
     setAvailableYears(years);
-    setCustomYears(dataStore.loadCustomYears());
+    setCustomYears(metaCustomYears);
     return result;
   };
 
@@ -598,14 +727,13 @@ export default function App() {
     }
 
     if (currentUser) {
-      const [{ scopedProjects, scopedKPIs, years }, allUpdatedProjects] = await Promise.all([
-        loadScopedYearData(currentUser, selectedYear, savedUsers),
-        dataStore.listProjects({ year: 'All' }),
-      ]);
+      setModalScopeData(null);
+      const { scopedProjects, scopedKPIs, years, customYears: metaCustomYears } =
+        await loadScopedYearData(currentUser, selectedYear, savedUsers);
       setProjects(scopedProjects);
       setManualKPIs(scopedKPIs);
       setAvailableYears(years);
-      setAllTeamProjects(allUpdatedProjects);
+      setCustomYears(metaCustomYears);
     }
 
     return handoverSummary;
@@ -625,8 +753,20 @@ export default function App() {
   const sectionScope: Section =
     hasAllSectionAccess(currentUser.role) ? 'All' : currentUser.section;
 
+  const handleViewChange = (view: AppView) => {
+    setActiveView(view);
+    if (view === 'dashboard') {
+      setDashboardFilter(null);
+      setTrackerPicFilter('');
+    }
+    if (view !== 'support') {
+      setSupportTarget(null);
+    }
+    setIsSidebarOpen(false);
+  };
+
   return (
-    <div className="flex h-screen w-full bg-[#F7F8FA] font-sans text-slate-800 overflow-hidden">
+    <div className="flex h-screen h-dvh w-full bg-[#F7F8FA] font-sans text-slate-800 overflow-hidden">
       <Sidebar
         currentSection={currentSection}
         accessibleSections={accessibleSections}
@@ -638,20 +778,13 @@ export default function App() {
           setTrackerPicFilter('');
         }}
         activeView={activeView}
-        onViewChange={(view) => {
-          setActiveView(view);
-          if (view === 'dashboard') {
-            setDashboardFilter(null);
-            setTrackerPicFilter('');
-          }
-          setIsSidebarOpen(false);
-        }}
+        onViewChange={handleViewChange}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         slaCompliance={slaCompliance}
         canManageTeam={permissions.canManageTeam}
       />
-      <main className="flex-1 flex flex-col overflow-hidden w-full">
+      <main className="flex-1 flex flex-col overflow-hidden w-full min-w-0">
         <Header
           currentUser={currentUser}
           permissions={permissions}
@@ -667,11 +800,20 @@ export default function App() {
           onYearChange={setSelectedYear}
           activeView={activeView}
           currentSection={currentSection}
-          delayedProjects={delayedProjects}
+          activeAlerts={activeBellAlerts}
+          onOpenAlertProject={(project) => {
+            setDashboardFilter(null);
+            if (accessibleSections.includes(project.section)) {
+              setCurrentSection(project.section);
+            }
+            setTrackerPicFilter('');
+            setInitialProjectIdToOpen(project.id);
+            setActiveView('tracker');
+          }}
           onNavigateToDelays={() => {
             setCurrentSection(hasAllSectionAccess(currentUser.role) ? 'All' : currentUser.section);
             setTrackerPicFilter('');
-            setDashboardFilter('Critical Delays');
+            setDashboardFilter('Needs Attention');
             setActiveView('tracker');
           }}
           onOpenYearManager={() => setIsYearModalOpen(true)}
@@ -689,6 +831,7 @@ export default function App() {
               setCurrentSection(sec);
             }}
             manualKPIs={manualKPIs}
+            teamUsers={teamUsers}
             onNavigateToProjects={(filter, section, pic) => {
               setDashboardFilter(filter);
               if (section && accessibleSections.includes(section)) {
@@ -696,6 +839,19 @@ export default function App() {
               }
               setTrackerPicFilter(currentUser.role === 'PIC / Staff' ? '' : pic || '');
               setActiveView('tracker');
+            }}
+            onOpenProject={(project) => {
+              setDashboardFilter(null);
+              if (accessibleSections.includes(project.section)) {
+                setCurrentSection(project.section);
+              }
+              setTrackerPicFilter('');
+              setInitialProjectIdToOpen(project.id);
+              setActiveView('tracker');
+            }}
+            onNavigateToSupport={(picKey, month) => {
+              setSupportTarget({ emp: picKey, month });
+              setActiveView('support');
             }}
           />
         ) : activeView === 'tracker' ? (
@@ -715,6 +871,8 @@ export default function App() {
             dashboardFilter={dashboardFilter}
             onClearFilter={() => setDashboardFilter(null)}
             initialPicFilter={trackerPicFilter}
+            initialSelectedProjectId={initialProjectIdToOpen}
+            onConsumeInitialProject={() => setInitialProjectIdToOpen(null)}
             teamUsers={teamUsers}
           />
         ) : activeView === 'support' ? (
@@ -725,12 +883,16 @@ export default function App() {
             allowedEmployees={visibleKPIEmployees}
             canEditBehavior={permissions.canEditBehaviorScore}
             onUpdate={handleSaveSupportData}
+            initialEmployee={supportTarget?.emp}
+            initialMonth={supportTarget?.month}
+            onConsumeInitialTarget={() => setSupportTarget(null)}
             teamUsers={teamUsers}
           />
         ) : activeView === 'team' && permissions.canManageTeam ? (
           <TeamManagement
             users={teamUsers}
-            allProjects={allTeamProjects}
+            allProjects={baseProjects}
+            selectedYear={selectedYear}
             currentUserId={currentUser.id}
             onSaveUsers={handleSaveTeamUsers}
             onDeactivateWithHandover={handleDeactivateWithHandover}
@@ -746,6 +908,11 @@ export default function App() {
             teamUsers={teamUsers}
           />
         )}
+        <MobileBottomNav
+          activeView={activeView}
+          canManageTeam={permissions.canManageTeam}
+          onViewChange={handleViewChange}
+        />
       </main>
       <YearDataModal
         isOpen={isYearModalOpen}

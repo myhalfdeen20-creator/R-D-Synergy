@@ -145,7 +145,19 @@ export interface EmployeeYearKPIDoc {
   id: string;
   picKey: string;
   year: string;
+  /** Indexed section for Firestore section-scoped queries without hitting 30-item `in` limit */
+  section?: Section;
   months: Record<string, MonthData>;
+  updatedAt: string;
+}
+
+/**
+ * Lightweight metadata document (`meta/years` in Firestore) so year dropdowns
+ * cost 1 read total instead of scanning all projects & KPIs across every year.
+ */
+export interface YearsMetadataDoc {
+  years: string[];
+  customYears: string[];
   updatedAt: string;
 }
 

@@ -78,13 +78,16 @@ export function normalizeActualDates(
 }
 
 export function getDefaultTargetDates(targetPenyelesaian: string): string[] {
-  const finalDate = new Date(targetPenyelesaian);
+  const isValid = isValidISODate(targetPenyelesaian);
+  const finalDate = isValid
+    ? new Date(`${targetPenyelesaian.trim().slice(0, 10)}T00:00:00Z`)
+    : new Date(NaN);
   const isValidDate = !Number.isNaN(finalDate.getTime());
   const targetDates: string[] = [];
   for (let i = SLA_STEPS.length - 1; i >= 0; i--) {
     if (isValidDate) {
-      const d = new Date(finalDate);
-      d.setDate(d.getDate() - (SLA_STEPS.length - 1 - i) * 3);
+      const d = new Date(finalDate.getTime());
+      d.setUTCDate(d.getUTCDate() - (SLA_STEPS.length - 1 - i) * 3);
       targetDates[i] = d.toISOString().split('T')[0];
     } else {
       targetDates[i] = '';
@@ -94,26 +97,23 @@ export function getDefaultTargetDates(targetPenyelesaian: string): string[] {
 }
 
 export function getWorkingDaysDelayed(targetDateStr: string, actualDateStr: string): number {
-  if (!targetDateStr || !actualDateStr) return 0;
-  const target = new Date(targetDateStr);
-  const actual = new Date(actualDateStr);
+  if (!isValidISODate(targetDateStr) || !isValidISODate(actualDateStr)) return 0;
+  const target = new Date(`${targetDateStr.trim().slice(0, 10)}T00:00:00Z`);
+  const actual = new Date(`${actualDateStr.trim().slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(target.getTime()) || Number.isNaN(actual.getTime())) return 0;
-
-  target.setHours(0, 0, 0, 0);
-  actual.setHours(0, 0, 0, 0);
 
   if (actual <= target) return 0;
 
   let count = 0;
-  const cur = new Date(target);
-  cur.setDate(cur.getDate() + 1);
+  const cur = new Date(target.getTime());
+  cur.setUTCDate(cur.getUTCDate() + 1);
 
   while (cur <= actual) {
-    const day = cur.getDay();
+    const day = cur.getUTCDay();
     if (day !== 0 && day !== 6) {
       count++;
     }
-    cur.setDate(cur.getDate() + 1);
+    cur.setUTCDate(cur.getUTCDate() + 1);
   }
   return count;
 }
@@ -126,6 +126,42 @@ export function resolveProjectStatusForActiveDelay(
     return 'Overdue';
   }
   return status;
+}
+
+export function isProjectPastTargetDate(
+  project: Pick<Project, 'status' | 'targetPenyelesaian'>,
+  referenceDate: Date = new Date()
+): boolean {
+  if (project.status === 'Completed' || project.status === 'Hold/Cancel') {
+    return false;
+  }
+  if (!project.targetPenyelesaian || !isValidISODate(project.targetPenyelesaian)) {
+    return false;
+  }
+  const targetUtc = new Date(`${project.targetPenyelesaian.trim().slice(0, 10)}T00:00:00Z`).getTime();
+  const refUtc = Date.UTC(
+    referenceDate.getUTCFullYear(),
+    referenceDate.getUTCMonth(),
+    referenceDate.getUTCDate()
+  );
+  return targetUtc < refUtc;
+}
+
+/**
+ * Single source of truth for effective project status across Dashboard, Watchlist,
+ * SLA Compliance, and Projects Hub filters.
+ * Active projects past their targetPenyelesaian date or with delayDays > 0 resolve to 'Overdue'.
+ */
+export function getEffectiveProjectStatus(
+  project: Pick<Project, 'status' | 'delayDays' | 'targetPenyelesaian'>,
+  referenceDate: Date = new Date()
+): Project['status'] {
+  const delay = Math.max(0, Math.round(project.delayDays || 0));
+  const byDelay = resolveProjectStatusForActiveDelay(project.status, delay);
+  if (byDelay === 'On-Going' && isProjectPastTargetDate(project, referenceDate)) {
+    return 'Overdue';
+  }
+  return byDelay;
 }
 
 export function getExtendDelayDays(project: Project): number {
@@ -375,11 +411,16 @@ export function extractPICs(picString: string): string[] {
     .filter(Boolean);
 }
 
-export function getMasterPICs(projects: Project[]): string[] {
-  const pics = new Set<string>(['MELIA', 'NAUFAL', 'YUDI']);
+export function getMasterPICs(projects: Project[], extraPicKeys: string[] = []): string[] {
+  const pics = new Set<string>();
+  extraPicKeys.forEach((pk) => {
+    const norm = pk.trim().toUpperCase();
+    if (norm && norm !== 'TBD') pics.add(norm);
+  });
   projects.forEach((p) => {
-    extractPICs(p.pic).forEach((pic) => {
-      if (pic !== 'TBD') pics.add(pic);
+    const keys = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
+    keys.forEach((pic) => {
+      if (pic && pic !== 'TBD') pics.add(pic);
     });
   });
   return Array.from(pics).sort();
@@ -415,10 +456,16 @@ export function filterProjectsByYear(projects: Project[], year: string): Project
   return projects.filter((p) => (extractYearFromDate(p.targetPenyelesaian) || p.year || '') === year);
 }
 
-export function calculateOverallSLACompliance(projects: Project[]): number {
+export function calculateOverallSLACompliance(
+  projects: Project[],
+  referenceDate: Date = new Date()
+): number {
   const evaluable = projects.filter((p) => p.status !== 'Hold/Cancel');
   if (evaluable.length === 0) return 0;
-  const onTimeCount = evaluable.filter((p) => (p.delayDays || 0) <= 0 && p.status !== 'Overdue').length;
+  const onTimeCount = evaluable.filter((p) => {
+    const effectiveStatus = getEffectiveProjectStatus(p, referenceDate);
+    return (p.delayDays || 0) <= 0 && effectiveStatus !== 'Overdue';
+  }).length;
   return Number(((onTimeCount / evaluable.length) * 100).toFixed(1));
 }
 
@@ -444,7 +491,10 @@ export interface DashboardStats {
   holdCancelPercentage: string;
 }
 
-export function calculateDashboardStats(projects: Project[]): DashboardStats {
+export function calculateDashboardStats(
+  projects: Project[],
+  referenceDate: Date = new Date()
+): DashboardStats {
   const totalProjects = projects.length;
   let completedProjects = 0;
   let ongoingProjects = 0;
@@ -464,7 +514,7 @@ export function calculateDashboardStats(projects: Project[]): DashboardStats {
 
   projects.forEach((p) => {
     const delay = Math.max(0, Math.round(p.delayDays || 0));
-    const effectiveStatus = resolveProjectStatusForActiveDelay(p.status, delay);
+    const effectiveStatus = getEffectiveProjectStatus(p, referenceDate);
 
     if (effectiveStatus === 'Completed') completedProjects++;
     else if (effectiveStatus === 'On-Going') ongoingProjects++;
@@ -1187,17 +1237,21 @@ export function applyExcelImport(
   }
 
   const result = [...currentProjects];
-  const indexByCode = new Map<string, number>();
+  const makeMergeKey = (p: Pick<Project, 'section' | 'year' | 'targetPenyelesaian' | 'kodeProject'>) => {
+    const yr = extractYearFromDate(p.targetPenyelesaian) || p.year || '';
+    return `${p.section}|${yr}|${p.kodeProject.trim().toUpperCase()}`;
+  };
+  const indexByScopeCode = new Map<string, number>();
   result.forEach((p, idx) => {
-    indexByCode.set(p.kodeProject.trim().toUpperCase(), idx);
+    indexByScopeCode.set(makeMergeKey(p), idx);
   });
 
   let added = 0;
   let updated = 0;
 
   normalizedImported.forEach((incoming) => {
-    const key = incoming.kodeProject.trim().toUpperCase();
-    const existingIdx = indexByCode.get(key);
+    const key = makeMergeKey(incoming);
+    const existingIdx = indexByScopeCode.get(key);
     if (existingIdx !== undefined) {
       const existing = result[existingIdx];
       result[existingIdx] = normalizeProject({
@@ -1212,7 +1266,7 @@ export function applyExcelImport(
       });
       updated++;
     } else {
-      indexByCode.set(key, result.length);
+      indexByScopeCode.set(key, result.length);
       result.push(incoming);
       added++;
     }
