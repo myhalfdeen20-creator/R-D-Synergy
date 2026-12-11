@@ -15,10 +15,10 @@ run_worker_first = ["/api/*"]
 #      wrangler d1 create hokben-rnd-synergy-db
 # 2. Uncomment the block below and replace database_id with your real D1 Database ID:
 #
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "hokben-rnd-synergy-db"
-# database_id = "YOUR_REAL_CLOUDFLARE_D1_DATABASE_ID"
+[[d1_databases]]
+binding = "DB"
+database_name = "hokben-rnd-synergy-db"
+database_id = "97599957-316b-4524-af77-eb5906b45055"
 #
 # For Worker Previews with a separate staging D1 database, remove `previews = { }` above
 # and uncomment the block below:
