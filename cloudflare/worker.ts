@@ -84,11 +84,21 @@ export default {
         return jsonResponse(request, env, { error: 'Metode HTTP tidak didukung.' }, 405);
       }
 
-      return handler({
-        request,
-        env,
-        params: {},
-      });
+      try {
+        return await handler({
+          request,
+          env,
+          params: {},
+        });
+      } catch (err) {
+        console.error('Worker API error:', pathname, err);
+        return jsonResponse(
+          request,
+          env,
+          { error: 'Terjadi kesalahan pada server autentikasi. Silakan coba lagi.' },
+          500
+        );
+      }
     }
 
     if (env.ASSETS) {

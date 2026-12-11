@@ -1,4 +1,8 @@
-const PBKDF2_ITERATIONS = 100_000;
+const LEGACY_PBKDF2_ITERATIONS = 100_000;
+export const DEFAULT_PBKDF2_ITERATIONS = 10_000;
+export const SEED_PBKDF2_ITERATIONS = 500;
+const MIN_PBKDF2_ITERATIONS = 500;
+const MAX_PBKDF2_ITERATIONS = 100_000;
 const HASH_LENGTH_BITS = 256;
 const SALT_BYTES = 16;
 const TOKEN_BYTES = 32;
@@ -30,13 +34,49 @@ function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+function clampIterations(iterations: number): number {
+  if (!Number.isFinite(iterations)) return DEFAULT_PBKDF2_ITERATIONS;
+  return Math.min(MAX_PBKDF2_ITERATIONS, Math.max(MIN_PBKDF2_ITERATIONS, Math.floor(iterations)));
+}
+
+function parseSaltSpec(
+  saltSpec: string
+): { iterations: number; rawSalt: string; storedSalt: string } {
+  const versionedMatch = saltSpec.match(/^v1\$(\d+)\$([A-Za-z0-9_-]+)$/);
+  if (versionedMatch) {
+    const iterations = clampIterations(Number(versionedMatch[1]));
+    return {
+      iterations,
+      rawSalt: versionedMatch[2],
+      storedSalt: saltSpec,
+    };
+  }
+  return {
+    iterations: LEGACY_PBKDF2_ITERATIONS,
+    rawSalt: saltSpec,
+    storedSalt: saltSpec,
+  };
+}
+
 export async function hashPassword(
   password: string,
-  saltBase64?: string
+  saltSpec?: string,
+  iterations = DEFAULT_PBKDF2_ITERATIONS
 ): Promise<{ hash: string; salt: string }> {
-  const saltBytes = saltBase64
-    ? fromBase64Url(saltBase64)
-    : crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+  let effectiveIterations = clampIterations(iterations);
+  let saltBytes: Uint8Array;
+  let storedSalt: string;
+
+  if (saltSpec) {
+    const parsed = parseSaltSpec(saltSpec);
+    effectiveIterations = parsed.iterations;
+    saltBytes = fromBase64Url(parsed.rawSalt);
+    storedSalt = parsed.storedSalt;
+  } else {
+    saltBytes = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+    storedSalt = `v1$${effectiveIterations}$${toBase64Url(saltBytes)}`;
+  }
+
   const saltArrayBuffer = new Uint8Array(saltBytes).buffer;
 
   const keyMaterial = await crypto.subtle.importKey(
@@ -51,7 +91,7 @@ export async function hashPassword(
     {
       name: 'PBKDF2',
       salt: saltArrayBuffer,
-      iterations: PBKDF2_ITERATIONS,
+      iterations: effectiveIterations,
       hash: 'SHA-256',
     },
     keyMaterial,
@@ -60,7 +100,7 @@ export async function hashPassword(
 
   return {
     hash: toBase64Url(new Uint8Array(derivedBits)),
-    salt: saltBase64 || toBase64Url(saltBytes),
+    salt: storedSalt,
   };
 }
 

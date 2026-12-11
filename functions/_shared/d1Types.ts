@@ -8,6 +8,9 @@ export interface D1PreparedStatement {
 export interface D1Database {
   prepare(query: string): D1PreparedStatement;
   exec(query: string): Promise<{ count: number; duration: number }>;
+  batch?<T = Record<string, unknown>>(
+    statements: D1PreparedStatement[]
+  ): Promise<Array<{ results?: T[]; success: boolean }>>;
 }
 
 export interface CloudflareEnv {

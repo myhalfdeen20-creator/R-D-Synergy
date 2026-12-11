@@ -71,5 +71,13 @@ export function createNodeSqliteD1Adapter(sqlite: DatabaseSync): D1Database {
       sqlite.exec(query);
       return { count: 1, duration: 0 };
     },
+    async batch<T = Record<string, unknown>>(statements: D1PreparedStatement[]) {
+      const results: Array<{ results?: T[]; success: boolean }> = [];
+      for (const stmt of statements) {
+        const res = await stmt.run();
+        results.push({ success: res.success });
+      }
+      return results;
+    },
   };
 }

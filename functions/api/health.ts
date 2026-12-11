@@ -8,8 +8,23 @@ export const onRequestOptions = async (ctx: PagesFunctionContext<CloudflareEnv>)
 
 export const onRequestGet = async (ctx: PagesFunctionContext<CloudflareEnv>) => {
   if (!ctx.env.DB) {
-    return jsonResponse(ctx.request, ctx.env, { ok: false, engine: 'cloudflare-d1' }, 503);
+    return jsonResponse(
+      ctx.request,
+      ctx.env,
+      { ok: false, engine: 'cloudflare-d1', error: 'Binding D1 (DB) belum dikonfigurasi.' },
+      503
+    );
   }
-  await ensureSeeded(ctx.env.DB, ctx.env.DEFAULT_USER_PASSWORD);
-  return jsonResponse(ctx.request, ctx.env, { ok: true, engine: 'cloudflare-d1' }, 200);
+  try {
+    await ensureSeeded(ctx.env.DB, ctx.env.DEFAULT_USER_PASSWORD);
+    return jsonResponse(ctx.request, ctx.env, { ok: true, engine: 'cloudflare-d1' }, 200);
+  } catch (err) {
+    console.error('Health check failed:', err);
+    return jsonResponse(
+      ctx.request,
+      ctx.env,
+      { ok: false, engine: 'cloudflare-d1', error: 'Gagal menginisialisasi database D1.' },
+      500
+    );
+  }
 };

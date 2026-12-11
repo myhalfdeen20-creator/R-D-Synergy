@@ -6,12 +6,13 @@ import {
 } from '../../src/auth/users';
 import { AccountStatus, Role, Section, UserAccount } from '../../src/types';
 import {
+  SEED_PBKDF2_ITERATIONS,
   generateSessionToken,
   hashPassword,
   hashSessionToken,
   verifyPassword,
 } from './crypto';
-import { D1Database } from './d1Types';
+import { D1Database, D1PreparedStatement } from './d1Types';
 
 const FALLBACK_INITIAL_PASSWORD = ['1234', '5678'].join('');
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -23,8 +24,21 @@ const VALID_ROLES = new Set<Role>(['Manager R&D', 'Admin R&D', 'Section Head', '
 const VALID_SECTIONS = new Set<Section>(['All', 'NPL', 'RTL', 'IMP', 'MTPP', 'LAB', 'ADM']);
 
 // Constant dummy hash/salt to equalize login timing when a username does not exist
-const DUMMY_SALT = 'AAAAAAAAAAAAAAAAAAAAAA';
+const DUMMY_SALT = 'v1$10000$AAAAAAAAAAAAAAAAAAAAAA';
 const DUMMY_HASH = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+const seededDbs = new WeakSet<D1Database>();
+
+async function runBatch(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
+  if (statements.length === 0) return;
+  if (typeof db.batch === 'function') {
+    await db.batch(statements);
+    return;
+  }
+  for (const stmt of statements) {
+    await stmt.run();
+  }
+}
 
 interface UserRow {
   id: string;
@@ -87,8 +101,8 @@ function sanitizeUserRow(row: UserRow): UserAccount {
 }
 
 export async function ensureSchema(db: D1Database): Promise<void> {
-  await db
-    .prepare(
+  await runBatch(db, [
+    db.prepare(
       `CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -110,19 +124,10 @@ export async function ensureSchema(db: D1Database): Promise<void> {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       )`
-    )
-    .run();
-
-  await db
-    .prepare(`CREATE INDEX IF NOT EXISTS idx_users_username ON users (username)`)
-    .run();
-
-  await db
-    .prepare(`CREATE INDEX IF NOT EXISTS idx_users_status ON users (status)`)
-    .run();
-
-  await db
-    .prepare(
+    ),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_users_username ON users (username)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_users_status ON users (status)`),
+    db.prepare(
       `CREATE TABLE IF NOT EXISTS sessions (
         token_hash TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
@@ -130,48 +135,51 @@ export async function ensureSchema(db: D1Database): Promise<void> {
         created_at TEXT NOT NULL,
         FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
       )`
-    )
-    .run();
-
-  await db
-    .prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions (user_id)`)
-    .run();
-
-  await db
-    .prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions (expires_at)`)
-    .run();
-
-  await db
-    .prepare(
+    ),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions (user_id)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions (expires_at)`),
+    db.prepare(
       `CREATE TABLE IF NOT EXISTS login_attempts (
         attempt_key TEXT PRIMARY KEY,
         failed_count INTEGER NOT NULL DEFAULT 0,
         window_started_at INTEGER NOT NULL,
         locked_until INTEGER NOT NULL DEFAULT 0
       )`
-    )
-    .run();
+    ),
+  ]);
 }
 
 export async function ensureSeeded(
   db: D1Database,
   envDefaultPassword?: string
 ): Promise<void> {
+  if (seededDbs.has(db)) {
+    return;
+  }
+
   await ensureSchema(db);
   const countRow = await db
     .prepare(`SELECT COUNT(*) AS count FROM users`)
     .first<{ count: number }>();
 
   if (countRow && Number(countRow.count) > 0) {
+    seededDbs.add(db);
     return;
   }
 
   const initialPassword = resolveInitialPassword(envDefaultPassword);
   const nowIso = new Date().toISOString();
 
+  // Seeded default accounts enforce mandatory password change on first login (must_change_password = 1),
+  // so using SEED_PBKDF2_ITERATIONS with unique per-user salts keeps cold-start seeding well within
+  // Cloudflare Workers Free Plan CPU limits.
   const hashedEntries = await Promise.all(
     USER_ACCOUNTS.map(async (account) => {
-      const { hash, salt } = await hashPassword(initialPassword);
+      const { hash, salt } = await hashPassword(
+        initialPassword,
+        undefined,
+        SEED_PBKDF2_ITERATIONS
+      );
       return {
         account,
         username: getUserUsername(account),
@@ -181,17 +189,16 @@ export async function ensureSeeded(
     })
   );
 
-  for (const entry of hashedEntries) {
-    const { account, username, hash, salt } = entry;
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO users (
-          id, username, full_name, pic_key, role, section, title, initials,
-          nik, email, status, resigned_at, joined_at,
-          password_hash, password_salt, must_change_password,
-          last_login_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
+  const insertSql = `INSERT OR IGNORE INTO users (
+    id, username, full_name, pic_key, role, section, title, initials,
+    nik, email, status, resigned_at, joined_at,
+    password_hash, password_salt, must_change_password,
+    last_login_at, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+  const statements = hashedEntries.map(({ account, username, hash, salt }) =>
+    db
+      .prepare(insertSql)
       .bind(
         account.id,
         username,
@@ -213,8 +220,10 @@ export async function ensureSeeded(
         nowIso,
         nowIso
       )
-      .run();
-  }
+  );
+
+  await runBatch(db, statements);
+  seededDbs.add(db);
 }
 
 async function recordFailedAttempt(
@@ -260,8 +269,6 @@ export async function loginWithPassword(
     envDefaultPassword?: string;
   }
 ): Promise<AuthActionResult<{ token: string; expiresAt: number; user: UserAccount }>> {
-  await ensureSeeded(db, params.envDefaultPassword);
-
   if (typeof params.username !== 'string' || typeof params.password !== 'string') {
     return { ok: false, status: 400, error: 'Masukkan username dan kata sandi.' };
   }
@@ -275,6 +282,8 @@ export async function loginWithPassword(
   if (rawUsername.length > 64 || password.length > 128) {
     return { ok: false, status: 400, error: 'Format username atau kata sandi tidak valid.' };
   }
+
+  await ensureSeeded(db, params.envDefaultPassword);
 
   const normalizedUsername = normalizeUsernameInput(rawUsername);
   if (!normalizedUsername) {
