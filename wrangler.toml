@@ -1,8 +1,6 @@
 name = "r-d-synergy"
 main = "cloudflare/worker.ts"
 compatibility_date = "2026-01-01"
-# Worker Previews configuration (triggered automatically on non-main branches)
-previews = { }
 
 [assets]
 directory = "./dist"
@@ -10,21 +8,13 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
-# Cloudflare D1 database binding for R&D Synergy 2.0 authentication & user directory
-# 1. Create database in Cloudflare Dashboard (Storage & Databases -> D1) or via CLI:
-#      wrangler d1 create hokben-rnd-synergy-db
-# 2. Uncomment the block below and replace database_id with your real D1 Database ID:
-#
+# Production Cloudflare D1 database binding
 [[d1_databases]]
 binding = "DB"
 database_name = "hokben-rnd-synergy-db"
 database_id = "97599957-316b-4524-af77-eb5906b45055"
 
-# Untuk Preview dengan database D1 staging terpisah:
-# 1. Buat database staging: wrangler d1 create hokben-rnd-synergy-db-staging
-# 2. Hapus baris `previews = { }` di atas
-# 3. Uncomment blok di bawah ini dan ganti database_id dengan UUID staging yang asli:
-#
+# Preview / Staging Cloudflare D1 database binding
 [[previews.d1_databases]]
 binding = "DB"
 database_name = "hokben-rnd-synergy-db-staging"
