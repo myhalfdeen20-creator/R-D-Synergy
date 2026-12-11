@@ -1,4 +1,4 @@
-name = "rnd-synergy"
+name = "r-d-synergy"
 main = "cloudflare/worker.ts"
 compatibility_date = "2026-01-01"
 
