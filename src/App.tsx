@@ -54,8 +54,9 @@ import {
   hasAllSectionAccess,
   isUserActive,
 } from './auth/users';
-import { dataStore } from './services/dataStore';
+import { apiDataStore as dataStore } from './services/apiDataStore';
 import {
+  fetchAuthenticatedUser,
   fetchDatabaseUsers,
   logoutSession,
   resetMemberPassword,
@@ -78,6 +79,7 @@ export default function App() {
   teamUsersRef.current = teamUsers;
 
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [isRestoringSession, setIsRestoringSession] = useState(true);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const [dismissedPasswordPrompt, setDismissedPasswordPrompt] = useState(false);
 
@@ -115,7 +117,7 @@ export default function App() {
   const [supportTarget, setSupportTarget] = useState<{ emp: string; month: string } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
-  // Persist lightweight UI preferences locally (auth session token stays strictly in memory)
+  // Persist lightweight UI preferences locally (session auth stays in HttpOnly cookie + memory)
   useEffect(() => {
     dataStore.persistSelectedYear(selectedYear);
   }, [selectedYear]);
@@ -123,6 +125,38 @@ export default function App() {
   useEffect(() => {
     dataStore.persistBackupHistory(backupHistory);
   }, [backupHistory]);
+
+  // Automatically restore authenticated session from HttpOnly cookie on page reload (F5)
+  useEffect(() => {
+    let cancelled = false;
+    fetchAuthenticatedUser()
+      .then((restoredUser) => {
+        if (cancelled || !restoredUser) return;
+        setCurrentUser(restoredUser);
+        setCurrentSection(hasAllSectionAccess(restoredUser.role) ? 'All' : restoredUser.section);
+        void fetchDatabaseUsers()
+          .then(async (dbUsers) => {
+            if (cancelled || dbUsers.length === 0) return;
+            setTeamUsers(dbUsers);
+            await dataStore.saveTeamDirectory(dbUsers);
+            const refreshed = getUserById(restoredUser.id, dbUsers);
+            if (!cancelled && refreshed && isUserActive(refreshed)) {
+              setCurrentUser(refreshed);
+            }
+          })
+          .catch(() => {
+            // Keep cached team directory if unavailable
+          });
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsRestoringSession(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const currentUserScopeKey = currentUser
     ? `${currentUser.id}|${currentUser.role}|${currentUser.section}|${currentUser.picKey}`
@@ -976,6 +1010,15 @@ export default function App() {
     return handoverSummary;
   };
 
+  if (isRestoringSession) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F7F8FA] text-slate-600 gap-3 px-4">
+        <div className="w-8 h-8 rounded-full border-2 border-[#5B52F0]/25 border-t-[#5B52F0] animate-spin" />
+        <p className="text-xs font-medium text-slate-500">Memeriksa sesi login...</p>
+      </div>
+    );
+  }
+
   if (!currentUser || !permissions) {
     return <LoginScreen onLoginSuccess={handleLogin} />;
   }
@@ -1234,6 +1277,8 @@ export default function App() {
         availableYears={availableYears}
         customYears={customYears}
         yearStats={yearsMetadata?.yearStats}
+        databaseBytes={yearsMetadata?.databaseBytes}
+        storageLimitBytes={yearsMetadata?.storageLimitBytes}
         activeYearProjects={baseProjects}
         activeYearKPIs={manualKPIs}
         backupHistory={backupHistory}

@@ -1,6 +1,7 @@
 import { loginWithPassword } from '../../_shared/authStore';
 import { CloudflareEnv, PagesFunctionContext } from '../../_shared/d1Types';
 import {
+  buildSessionCookieHeader,
   corsPreflightResponse,
   getClientIp,
   jsonResponse,
@@ -42,5 +43,11 @@ export const onRequestPost = async (ctx: PagesFunctionContext<CloudflareEnv>) =>
     );
   }
 
-  return jsonResponse(ctx.request, ctx.env, result.data, 200);
+  const maxAgeSeconds = Math.max(
+    60,
+    Math.floor((result.data.expiresAt - Date.now()) / 1000)
+  );
+  return jsonResponse(ctx.request, ctx.env, result.data, 200, {
+    'Set-Cookie': buildSessionCookieHeader(ctx.request, result.data.token, maxAgeSeconds),
+  });
 };

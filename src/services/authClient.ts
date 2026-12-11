@@ -26,10 +26,9 @@ async function apiRequest<T>(
   options: {
     method?: 'GET' | 'POST' | 'PUT';
     body?: unknown;
-    requireAuth?: boolean;
   } = {}
 ): Promise<T> {
-  const { method = 'GET', body, requireAuth = false } = options;
+  const { method = 'GET', body } = options;
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
@@ -41,14 +40,13 @@ async function apiRequest<T>(
 
   if (memoryAuthToken) {
     headers['Authorization'] = `Bearer ${memoryAuthToken}`;
-  } else if (requireAuth) {
-    throw new Error('Sesi login belum aktif. Silakan masuk terlebih dahulu.');
   }
 
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
       method,
+      credentials: 'include',
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
@@ -89,14 +87,17 @@ export async function loginWithCredentials(
 export async function logoutSession(): Promise<void> {
   const token = getAuthToken();
   setAuthToken(null);
-  if (!token) return;
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
   try {
     await fetch(`${API_BASE}/api/auth/logout`, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'X-Requested-With': 'XMLHttpRequest',
-      },
+      credentials: 'include',
+      headers,
     });
   } catch {
     // Best-effort server session revocation
@@ -104,12 +105,17 @@ export async function logoutSession(): Promise<void> {
 }
 
 export async function fetchAuthenticatedUser(): Promise<UserAccount | null> {
-  if (!getAuthToken()) return null;
   try {
-    const data = await apiRequest<{ user: UserAccount }>('/api/auth/me', {
-      method: 'GET',
-      requireAuth: true,
-    });
+    const data = await apiRequest<{ authenticated?: boolean; user: UserAccount | null }>(
+      '/api/auth/me?optional=1',
+      {
+        method: 'GET',
+      }
+    );
+    if (!data.user) {
+      setAuthToken(null);
+      return null;
+    }
     return data.user;
   } catch {
     setAuthToken(null);
@@ -124,7 +130,6 @@ export async function changeCurrentUserPassword(
   const data = await apiRequest<{ user: UserAccount }>('/api/auth/change-password', {
     method: 'POST',
     body: { currentPassword, newPassword },
-    requireAuth: true,
   });
   return data.user;
 }
@@ -135,14 +140,12 @@ export async function resetMemberPassword(
   return apiRequest<{ userId: string; username: string }>('/api/auth/reset-password', {
     method: 'POST',
     body: { userId },
-    requireAuth: true,
   });
 }
 
 export async function fetchDatabaseUsers(): Promise<UserAccount[]> {
   const data = await apiRequest<{ users: UserAccount[] }>('/api/users', {
     method: 'GET',
-    requireAuth: true,
   });
   return data.users;
 }
@@ -151,7 +154,6 @@ export async function syncDatabaseUsers(users: UserAccount[]): Promise<UserAccou
   const data = await apiRequest<{ users: UserAccount[] }>('/api/users', {
     method: 'PUT',
     body: { users },
-    requireAuth: true,
   });
   return data.users;
 }

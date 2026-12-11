@@ -24,11 +24,11 @@ import {
   YearStatSummary,
 } from '../types';
 import {
+  CLOUDFLARE_D1_FREE_LIMIT_BYTES,
   countEmployeeYearKPIDocuments,
   countKPIEntriesForYear,
   estimateYearStorageBytes,
   filterProjectsByYear,
-  FIRESTORE_FREE_LIMIT_BYTES,
   formatBytes,
   parseYearlyBackup,
 } from '../utils';
@@ -41,8 +41,12 @@ interface YearDataModalProps {
   selectedYear: string;
   availableYears: string[];
   customYears: string[];
-  /** Pre-computed per-year summary from lightweight `meta/years` doc (0 project/KPI scans) */
+  /** Pre-computed per-year summary from Cloudflare D1 `/api/years` */
   yearStats?: Record<string, YearStatSummary>;
+  /** Actual Cloudflare D1 database size in bytes (when reported by backend) */
+  databaseBytes?: number;
+  /** Cloudflare D1 storage limit in bytes (default 500 MB Free plan) */
+  storageLimitBytes?: number;
   /** Currently loaded active-year data (fallback for section-scoped users) */
   activeYearProjects: Project[];
   activeYearKPIs: Record<string, EmployeeSupportData>;
@@ -80,6 +84,8 @@ export function YearDataModal({
   availableYears,
   customYears,
   yearStats: metaYearStats,
+  databaseBytes,
+  storageLimitBytes,
   activeYearProjects,
   activeYearKPIs,
   backupHistory,
@@ -189,7 +195,7 @@ export function YearDataModal({
         kpiEntryCount = metaStat.kpiEntryCount;
         kpiDocCount = metaStat.kpiDocCount;
         rawBytes = metaStat.rawBytes;
-        estimatedBytes = metaStat.estimatedFirestoreBytes;
+        estimatedBytes = metaStat.estimatedD1Bytes ?? metaStat.estimatedFirestoreBytes;
       } else if (isActiveYear) {
         const yrProjs = filterProjectsByYear(activeYearProjects, yr);
         projectCount = yrProjs.length;
@@ -197,7 +203,7 @@ export function YearDataModal({
         kpiDocCount = countEmployeeYearKPIDocuments(activeYearKPIs, yr);
         const bytesInfo = estimateYearStorageBytes(yr, yrProjs, activeYearKPIs);
         rawBytes = bytesInfo.rawBytes;
-        estimatedBytes = bytesInfo.estimatedFirestoreBytes;
+        estimatedBytes = bytesInfo.estimatedD1Bytes;
       } else {
         isExact = false;
       }
@@ -236,26 +242,33 @@ export function YearDataModal({
 
   const storageEstimate = useMemo(() => {
     let rawBytes = 0;
-    let estimatedFirestoreBytes = 0;
+    let estimatedD1Bytes = 0;
     let projectDocuments = 0;
     let kpiDocuments = 0;
 
     yearCards.forEach((card) => {
       if (!card.isExact) return;
       rawBytes += card.rawBytes;
-      estimatedFirestoreBytes += card.estimatedBytes;
+      estimatedD1Bytes += card.estimatedBytes;
       projectDocuments += card.projectCount;
       kpiDocuments += card.kpiDocCount;
     });
 
-    const limitBytes = FIRESTORE_FREE_LIMIT_BYTES;
-    const percentUsed = limitBytes > 0 ? (estimatedFirestoreBytes / limitBytes) * 100 : 0;
+    const isActualDbBytes =
+      !isSectionScoped && typeof databaseBytes === 'number' && databaseBytes > 0;
+    const usedBytes = isActualDbBytes ? databaseBytes : estimatedD1Bytes;
+    const limitBytes =
+      typeof storageLimitBytes === 'number' && storageLimitBytes > 0
+        ? storageLimitBytes
+        : CLOUDFLARE_D1_FREE_LIMIT_BYTES;
+    const percentUsed = limitBytes > 0 ? (usedBytes / limitBytes) * 100 : 0;
     const status: 'safe' | 'warning' | 'critical' =
       percentUsed >= 90 ? 'critical' : percentUsed >= 70 ? 'warning' : 'safe';
 
     return {
       rawBytes,
-      estimatedFirestoreBytes,
+      usedBytes,
+      isActualDbBytes,
       limitBytes,
       percentUsed,
       totalDocuments: projectDocuments + kpiDocuments,
@@ -263,7 +276,7 @@ export function YearDataModal({
       kpiDocuments,
       status,
     };
-  }, [yearCards]);
+  }, [yearCards, isSectionScoped, databaseBytes, storageLimitBytes]);
 
   const pendingDeleteStats = useMemo(() => {
     if (!pendingDeleteYear) return null;
@@ -307,10 +320,7 @@ export function YearDataModal({
       ? '<0.01%'
       : `${storageEstimate.percentUsed.toFixed(2)}%`;
 
-  const remainingBytes = Math.max(
-    0,
-    storageEstimate.limitBytes - storageEstimate.estimatedFirestoreBytes
-  );
+  const remainingBytes = Math.max(0, storageEstimate.limitBytes - storageEstimate.usedBytes);
 
   const handleAddYearSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -493,12 +503,12 @@ export function YearDataModal({
                 <HardDrive className="w-4 h-4 text-[#5B52F0] shrink-0" />
                 <div>
                   <h3 className="text-sm font-bold text-slate-800">
-                    Kapasitas Penyimpanan Data
+                    Kapasitas Penyimpanan Cloudflare D1
                   </h3>
                   <p className="text-[11px] text-slate-500">
                     {isSectionScoped
-                      ? `Ringkasan data aktif Tahun ${selectedYear} (Section ${sectionScope})`
-                      : 'Ringkasan total arsip proyek dan KPI seluruh periode tersimpan'}
+                      ? `Ringkasan data aktif Tahun ${selectedYear} (Section ${sectionScope}) · Database Cloudflare D1`
+                      : 'Database Cloudflare D1 (batas 500 MB / database) · Proyek & KPI seluruh periode'}
                   </p>
                 </div>
               </div>
@@ -512,13 +522,15 @@ export function YearDataModal({
             <div className="space-y-1.5">
               <div className="flex items-baseline justify-between text-xs">
                 <span className="font-semibold text-slate-800 tabular-nums">
-                  ~{formatBytes(storageEstimate.estimatedFirestoreBytes)}{' '}
+                  {storageEstimate.isActualDbBytes ? '' : '~'}
+                  {formatBytes(storageEstimate.usedBytes)}{' '}
                   <span className="font-normal text-slate-500">
                     dari {formatBytes(storageEstimate.limitBytes)} ({formattedPercent})
                   </span>
                 </span>
                 <span className="text-[11px] text-slate-500 tabular-nums">
-                  Sisa: ~{formatBytes(remainingBytes)}
+                  Sisa: {storageEstimate.isActualDbBytes ? '' : '~'}
+                  {formatBytes(remainingBytes)}
                 </span>
               </div>
               <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
@@ -526,7 +538,7 @@ export function YearDataModal({
                   className={`h-full rounded-full transition-all ${statusMeta.barClass}`}
                   style={{
                     width: `${
-                      storageEstimate.estimatedFirestoreBytes > 0
+                      storageEstimate.usedBytes > 0
                         ? Math.max(1.5, Math.min(100, storageEstimate.percentUsed))
                         : 0
                     }%`,
@@ -537,16 +549,16 @@ export function YearDataModal({
 
             <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
               <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
-                <p className="text-[11px] font-medium text-slate-500">Ukuran Arsip</p>
+                <p className="text-[11px] font-medium text-slate-500">Ukuran Data</p>
                 <p className="font-semibold text-slate-900 mt-0.5 tabular-nums">
                   {formatBytes(storageEstimate.rawBytes)}
                 </p>
               </div>
               <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
-                <p className="text-[11px] font-medium text-slate-500">Total Dokumen</p>
+                <p className="text-[11px] font-medium text-slate-500">Total Baris D1</p>
                 <p className="font-semibold text-slate-900 mt-0.5 tabular-nums">
                   {storageEstimate.totalDocuments}{' '}
-                  <span className="text-[11px] font-normal text-slate-500">dok</span>
+                  <span className="text-[11px] font-normal text-slate-500">baris</span>
                 </p>
               </div>
               <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">

@@ -1270,8 +1270,11 @@ export function applyYearlyBackup(
   return { projects: nextProjects, manualKPIs: nextKPIs };
 }
 
-export const FIRESTORE_FREE_LIMIT_BYTES = 1024 * 1024 * 1024; // 1 GiB
-export const FIRESTORE_INDEX_OVERHEAD_MULTIPLIER = 2;
+export const CLOUDFLARE_D1_FREE_LIMIT_BYTES = 500 * 1024 * 1024; // 500 MB per D1 database (Free plan)
+export const CLOUDFLARE_D1_OVERHEAD_MULTIPLIER = 1.25; // SQLite B-tree pages + index overhead
+/** Backwards-compatible aliases */
+export const FIRESTORE_FREE_LIMIT_BYTES = CLOUDFLARE_D1_FREE_LIMIT_BYTES;
+export const FIRESTORE_INDEX_OVERHEAD_MULTIPLIER = CLOUDFLARE_D1_OVERHEAD_MULTIPLIER;
 
 const utf8Encoder = new TextEncoder();
 
@@ -1298,7 +1301,7 @@ export function estimateYearStorageBytes(
   year: string,
   projects: Project[],
   manualKPIs: Record<string, EmployeeSupportData>
-): { rawBytes: number; estimatedFirestoreBytes: number } {
+): { rawBytes: number; estimatedD1Bytes: number; estimatedFirestoreBytes: number } {
   const yearProjects = filterProjectsByYear(projects, year);
   const yearKPIs: Record<string, EmployeeSupportData> = {};
   Object.entries(manualKPIs).forEach(([emp, empData]) => {
@@ -1315,9 +1318,11 @@ export function estimateYearStorageBytes(
   const rawBytes =
     (yearProjects.length > 0 ? estimateUtf8Bytes(yearProjects) : 0) +
     (Object.keys(yearKPIs).length > 0 ? estimateUtf8Bytes(yearKPIs) : 0);
+  const estimatedD1Bytes = Math.round(rawBytes * CLOUDFLARE_D1_OVERHEAD_MULTIPLIER);
   return {
     rawBytes,
-    estimatedFirestoreBytes: rawBytes * FIRESTORE_INDEX_OVERHEAD_MULTIPLIER,
+    estimatedD1Bytes,
+    estimatedFirestoreBytes: estimatedD1Bytes,
   };
 }
 
@@ -1343,16 +1348,16 @@ export function countEmployeeYearKPIDocuments(
 export function calculateStorageEstimate(
   projects: Project[],
   manualKPIs: Record<string, EmployeeSupportData>,
-  limitBytes: number = FIRESTORE_FREE_LIMIT_BYTES
+  limitBytes: number = CLOUDFLARE_D1_FREE_LIMIT_BYTES
 ): StorageEstimate {
   const projectBytes = projects.length > 0 ? estimateUtf8Bytes(projects) : 0;
-  // 1 Firestore document per employee per year (packs all 12 months into 1 doc, saving ~92% reads)
+  // 1 D1 row per employee per year (packs all 12 months into months_json)
   const kpiDocuments = countEmployeeYearKPIDocuments(manualKPIs, 'All');
   const kpiBytes = kpiDocuments > 0 ? estimateUtf8Bytes(manualKPIs) : 0;
 
   const rawBytes = projectBytes + kpiBytes;
-  const estimatedFirestoreBytes = rawBytes * FIRESTORE_INDEX_OVERHEAD_MULTIPLIER;
-  const percentUsed = limitBytes > 0 ? (estimatedFirestoreBytes / limitBytes) * 100 : 0;
+  const estimatedD1Bytes = Math.round(rawBytes * CLOUDFLARE_D1_OVERHEAD_MULTIPLIER);
+  const percentUsed = limitBytes > 0 ? (estimatedD1Bytes / limitBytes) * 100 : 0;
 
   let status: StorageEstimate['status'] = 'safe';
   if (percentUsed >= 90) status = 'critical';
@@ -1360,7 +1365,7 @@ export function calculateStorageEstimate(
 
   return {
     rawBytes,
-    estimatedFirestoreBytes,
+    estimatedFirestoreBytes: estimatedD1Bytes,
     limitBytes,
     percentUsed,
     totalDocuments: projects.length + kpiDocuments,

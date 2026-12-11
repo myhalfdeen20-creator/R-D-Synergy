@@ -331,7 +331,7 @@ test('applyYearlyBackup replace mode only replaces target year and preserves all
   assert.equal(merged.manualKPIs.MELIA['2028-Mar']?.docScore, 88);
 });
 
-test('calculateStorageEstimate computes Firestore overhead, document counts, status thresholds, and formatBytes', () => {
+test('calculateStorageEstimate computes Cloudflare D1 overhead, row counts, status thresholds, and formatBytes', () => {
   const projects = [
     makeProject({ id: 'S1', targetPenyelesaian: '2026-01-10' }),
     makeProject({ id: 'S2', targetPenyelesaian: '2026-02-10' }),
@@ -345,7 +345,8 @@ test('calculateStorageEstimate computes Firestore overhead, document counts, sta
   assert.equal(est.projectDocuments, 2);
   assert.equal(est.kpiDocuments, 1);
   assert.equal(est.totalDocuments, 3);
-  assert.equal(est.estimatedFirestoreBytes, est.rawBytes * 2);
+  assert.equal(est.limitBytes, 500 * 1024 * 1024);
+  assert.equal(est.estimatedFirestoreBytes, Math.round(est.rawBytes * 1.25));
   assert.equal(est.status, 'safe');
   assert.ok(est.rawBytes > 200);
 

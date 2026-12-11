@@ -190,17 +190,25 @@ export interface YearStatSummary {
   kpiDocCount: number;
   kpiEntryCount: number;
   rawBytes: number;
+  /** Estimated Cloudflare D1 (SQLite) storage bytes including B-tree/index overhead */
+  estimatedD1Bytes?: number;
+  /** Backwards-compatible alias mirroring estimatedD1Bytes */
   estimatedFirestoreBytes: number;
 }
 
 /**
- * Lightweight metadata document (`meta/years` in Firestore) so year dropdowns
- * and YearDataModal summaries cost 1 read total instead of scanning all projects & KPIs across every year.
+ * Lightweight metadata document returned by `/api/years` so year dropdowns
+ * and YearDataModal summaries display Cloudflare D1 usage cleanly.
  */
 export interface YearsMetadataDoc {
   years: string[];
   customYears: string[];
   yearStats?: Record<string, YearStatSummary>;
+  storageEngine?: 'cloudflare-d1' | 'local';
+  /** Actual SQLite/D1 database size in bytes (via PRAGMA page_count * page_size) when available */
+  databaseBytes?: number;
+  /** Cloudflare D1 per-database storage limit in bytes (500 MB on Free plan) */
+  storageLimitBytes?: number;
   updatedAt: string;
 }
 

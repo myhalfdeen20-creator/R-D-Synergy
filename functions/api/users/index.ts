@@ -5,6 +5,7 @@ import {
   getBearerToken,
   jsonResponse,
   readJsonBody,
+  verifyCookieCsrf,
 } from '../../_shared/http';
 
 export const onRequestOptions = async (ctx: PagesFunctionContext<CloudflareEnv>) => {
@@ -38,6 +39,14 @@ export const onRequestGet = async (ctx: PagesFunctionContext<CloudflareEnv>) => 
 };
 
 export const onRequestPut = async (ctx: PagesFunctionContext<CloudflareEnv>) => {
+  if (!verifyCookieCsrf(ctx.request, ctx.env)) {
+    return jsonResponse(
+      ctx.request,
+      ctx.env,
+      { error: 'Permintaan ditolak demi keamanan sesi.' },
+      403
+    );
+  }
   if (!ctx.env.DB) {
     return jsonResponse(
       ctx.request,

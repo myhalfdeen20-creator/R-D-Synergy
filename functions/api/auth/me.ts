@@ -1,8 +1,9 @@
 import { getAuthenticatedUser } from '../../_shared/authStore';
 import { CloudflareEnv, PagesFunctionContext } from '../../_shared/d1Types';
 import {
+  buildClearSessionCookieHeader,
   corsPreflightResponse,
-  getBearerToken,
+  getAuthTokenWithSource,
   jsonResponse,
 } from '../../_shared/http';
 
@@ -20,15 +21,36 @@ export const onRequestGet = async (ctx: PagesFunctionContext<CloudflareEnv>) => 
     );
   }
 
-  const token = getBearerToken(ctx.request);
+  const url = new URL(ctx.request.url);
+  const isOptional = url.searchParams.get('optional') === '1';
+  const { token, source } = getAuthTokenWithSource(ctx.request);
   const session = await getAuthenticatedUser(
     ctx.env.DB,
     token,
     ctx.env.DEFAULT_USER_PASSWORD
   );
   if (!session) {
-    return jsonResponse(ctx.request, ctx.env, { error: 'Sesi tidak valid.' }, 401);
+    const clearHeaders =
+      source === 'cookie'
+        ? { 'Set-Cookie': buildClearSessionCookieHeader(ctx.request) }
+        : undefined;
+    if (isOptional) {
+      return jsonResponse(
+        ctx.request,
+        ctx.env,
+        { authenticated: false, user: null },
+        200,
+        clearHeaders
+      );
+    }
+    return jsonResponse(
+      ctx.request,
+      ctx.env,
+      { error: 'Sesi tidak valid.' },
+      401,
+      clearHeaders
+    );
   }
 
-  return jsonResponse(ctx.request, ctx.env, { user: session.user }, 200);
+  return jsonResponse(ctx.request, ctx.env, { authenticated: true, user: session.user }, 200);
 };

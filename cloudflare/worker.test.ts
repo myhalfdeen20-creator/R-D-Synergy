@@ -107,3 +107,224 @@ test('non-API routes delegate to ASSETS and invalid API routes/methods return 40
   );
   assert.equal(optionsRes.status, 204);
 });
+
+test('workspace D1 endpoints require Bearer auth and persist projects, KPIs, and years end-to-end', async () => {
+  const env = createTestEnv(true);
+
+  const unauthProjects = await worker.fetch(new Request('https://example.workers.dev/api/projects'), env);
+  assert.equal(unauthProjects.status, 401);
+
+  const loginRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'dyah', password: ['1234', '5678'].join('') }),
+    }),
+    env
+  );
+  const { token } = (await loginRes.json()) as { token: string };
+  const authHeaders = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
+
+  // Seeded projects & years metadata load cleanly
+  const projectsRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects?year=2026', { headers: authHeaders }),
+    env
+  );
+  assert.equal(projectsRes.status, 200);
+  const projectsBody = (await projectsRes.json()) as { projects: Array<{ id: string }> };
+  assert.ok(projectsBody.projects.length > 0);
+
+  const yearsRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/years', { headers: authHeaders }),
+    env
+  );
+  assert.equal(yearsRes.status, 200);
+  const yearsBody = (await yearsRes.json()) as { metadata: { years: string[] } };
+  assert.ok(yearsBody.metadata.years.includes('2026'));
+
+  // Create and delete a project via Worker API
+  const createRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        project: {
+          id: 'worker-proj-1',
+          kodeProject: 'MTPP26-WKR-01',
+          namaProject: 'Worker E2E Project',
+          section: 'MTPP',
+          pic: 'YUDI',
+          priority: 'High',
+          status: 'On Progress',
+          targetPenyelesaian: '2026-10-10',
+          year: '2026',
+          steps: [],
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(createRes.status, 201);
+
+  // Save & read KPI entry via Worker API
+  const saveKpiRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/kpis', {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        picKey: 'YUDI',
+        year: '2026',
+        month: 'Feb',
+        section: 'MTPP',
+        data: {
+          behavior: { resp: 4, pos: 4, exc: 4, compas: 4, team: 4 },
+          kaizenEntries: [],
+          slaEntries: [],
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(saveKpiRes.status, 200);
+
+  const listKpiRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/kpis?year=2026', { headers: authHeaders }),
+    env
+  );
+  assert.equal(listKpiRes.status, 200);
+  const kpiBody = (await listKpiRes.json()) as { manualKPIs: Record<string, Record<string, unknown>> };
+  assert.ok(kpiBody.manualKPIs.YUDI?.['2026-Feb']);
+
+  const delRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects/worker-proj-1', {
+      method: 'DELETE',
+      headers: authHeaders,
+    }),
+    env
+  );
+  assert.equal(delRes.status, 200);
+});
+
+test('worker supports HttpOnly cookie session persistence, CSRF protection, split cold seed, and Cloudflare D1 storage metrics', async () => {
+  const env = createTestEnv(true);
+
+  // 1. Cold staging DB: first /api/health seeds auth only (splits CPU load under 10ms)
+  const coldHealth1 = await worker.fetch(new Request('https://example.workers.dev/api/health'), env);
+  assert.equal(coldHealth1.status, 200);
+  const coldBody1 = (await coldHealth1.json()) as {
+    ok: boolean;
+    authReady: boolean;
+    workspaceSeeded: boolean;
+  };
+  assert.equal(coldBody1.ok, true);
+  assert.equal(coldBody1.authReady, true);
+  assert.equal(coldBody1.workspaceSeeded, false);
+
+  // Second /api/health sees users already exist and seeds workspace cleanly
+  const coldHealth2 = await worker.fetch(new Request('https://example.workers.dev/api/health'), env);
+  assert.equal(coldHealth2.status, 200);
+  const coldBody2 = (await coldHealth2.json()) as { workspaceSeeded: boolean };
+  assert.equal(coldBody2.workspaceSeeded, true);
+
+  // 2. Login over HTTPS emits HttpOnly; Secure; SameSite=None; Partitioned cookie
+  const loginRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'dyah', password: ['1234', '5678'].join('') }),
+    }),
+    env
+  );
+  assert.equal(loginRes.status, 200);
+  const setCookie = loginRes.headers.get('Set-Cookie') || '';
+  assert.match(setCookie, /rd_synergy_session=/);
+  assert.match(setCookie, /HttpOnly/i);
+  assert.match(setCookie, /Secure/i);
+  assert.match(setCookie, /SameSite=None/i);
+  assert.match(setCookie, /Partitioned/i);
+  const cookiePair = setCookie.split(';')[0];
+
+  // 3. Simulate F5 refresh: authenticate /api/auth/me and /api/years using ONLY the HttpOnly cookie
+  const meRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/auth/me', {
+      headers: { Cookie: cookiePair },
+    }),
+    env
+  );
+  assert.equal(meRes.status, 200);
+  const meBody = (await meRes.json()) as { user: { username: string } };
+  assert.equal(meBody.user.username, 'dyah');
+
+  const yearsRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/years', {
+      headers: { Cookie: cookiePair },
+    }),
+    env
+  );
+  assert.equal(yearsRes.status, 200);
+  const yearsBody = (await yearsRes.json()) as {
+    metadata: {
+      storageEngine?: string;
+      storageLimitBytes?: number;
+      databaseBytes?: number;
+    };
+  };
+  assert.equal(yearsBody.metadata.storageEngine, 'cloudflare-d1');
+  assert.equal(yearsBody.metadata.storageLimitBytes, 500 * 1024 * 1024);
+  assert.ok((yearsBody.metadata.databaseBytes || 0) > 0);
+
+  // 4. CSRF check: cookie-authenticated mutation WITHOUT X-Requested-With or same-origin Origin must return 403
+  const csrfBlockedRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/years', {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example.com',
+      },
+      body: JSON.stringify({ year: '2028' }),
+    }),
+    env
+  );
+  assert.equal(csrfBlockedRes.status, 403);
+
+  // With X-Requested-With: XMLHttpRequest, cookie mutation succeeds
+  const csrfAllowedRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/years', {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: JSON.stringify({ year: '2028' }),
+    }),
+    env
+  );
+  assert.equal(csrfAllowedRes.status, 200);
+
+  // 5. Logout revokes session & clears cookie
+  const logoutRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+    }),
+    env
+  );
+  assert.equal(logoutRes.status, 200);
+  assert.match(logoutRes.headers.get('Set-Cookie') || '', /Max-Age=0/i);
+
+  const meAfterLogout = await worker.fetch(
+    new Request('https://example.workers.dev/api/auth/me', {
+      headers: { Cookie: cookiePair },
+    }),
+    env
+  );
+  assert.equal(meAfterLogout.status, 401);
+});
