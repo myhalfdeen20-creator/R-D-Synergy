@@ -23,7 +23,7 @@ database_id = "97599957-316b-4524-af77-eb5906b45055"
 # For Worker Previews with a separate staging D1 database, remove `previews = { }` above
 # and uncomment the block below:
 #
-# [[previews.d1_databases]]
-# binding = "DB"
-# database_name = "hokben-rnd-synergy-db-staging"
-# database_id = "YOUR_STAGING_CLOUDFLARE_D1_DATABASE_ID"
+[[previews.d1_databases]]
+binding = "DB"
+database_name = "hokben-rnd-synergy-db-staging"
+database_id = "<uuid-database-staging>"
