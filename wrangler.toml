@@ -25,7 +25,8 @@ database_id = "97599957-316b-4524-af77-eb5906b45055"
 # 2. Hapus baris `previews = { }` di atas
 # 3. Uncomment blok di bawah ini dan ganti database_id dengan UUID staging yang asli:
 #
-# [[previews.d1_databases]]
-# binding = "DB"
-# database_name = "hokben-rnd-synergy-db-staging"
-# database_id = "<uuid-database-staging>"
+[[previews.d1_databases]]
+binding = "DB"
+database_name = "hokben-rnd-synergy-db-staging"
+database_id = "6cce90a7-035d-48b7-bcff-c24839515ec7"
+
