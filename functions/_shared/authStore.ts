@@ -101,52 +101,65 @@ function sanitizeUserRow(row: UserRow): UserAccount {
 }
 
 export async function ensureSchema(db: D1Database): Promise<void> {
-  await runBatch(db, [
-    db.prepare(
-      `CREATE TABLE IF NOT EXISTS users (
-        id TEXT PRIMARY KEY,
-        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-        full_name TEXT NOT NULL,
-        pic_key TEXT NOT NULL UNIQUE,
-        role TEXT NOT NULL,
-        section TEXT NOT NULL,
-        title TEXT NOT NULL,
-        initials TEXT NOT NULL,
-        nik TEXT,
-        email TEXT,
-        status TEXT NOT NULL DEFAULT 'active',
-        resigned_at TEXT,
-        joined_at TEXT,
-        password_hash TEXT NOT NULL,
-        password_salt TEXT NOT NULL,
-        must_change_password INTEGER NOT NULL DEFAULT 1,
-        last_login_at TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )`
-    ),
-    db.prepare(`CREATE INDEX IF NOT EXISTS idx_users_username ON users (username)`),
-    db.prepare(`CREATE INDEX IF NOT EXISTS idx_users_status ON users (status)`),
-    db.prepare(
-      `CREATE TABLE IF NOT EXISTS sessions (
-        token_hash TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        expires_at INTEGER NOT NULL,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
-      )`
-    ),
-    db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions (user_id)`),
-    db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions (expires_at)`),
-    db.prepare(
-      `CREATE TABLE IF NOT EXISTS login_attempts (
-        attempt_key TEXT PRIMARY KEY,
-        failed_count INTEGER NOT NULL DEFAULT 0,
-        window_started_at INTEGER NOT NULL,
-        locked_until INTEGER NOT NULL DEFAULT 0
-      )`
-    ),
-  ]);
+  const existingTables = await db
+    .prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'sessions', 'login_attempts')`
+    )
+    .all<{ name: string }>();
+
+  const tableNames = new Set((existingTables.results || []).map((r) => r.name));
+  if (
+    tableNames.has('users') &&
+    tableNames.has('sessions') &&
+    tableNames.has('login_attempts')
+  ) {
+    return;
+  }
+
+  const ddlStatements = [
+    `CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      full_name TEXT NOT NULL,
+      pic_key TEXT NOT NULL UNIQUE,
+      role TEXT NOT NULL,
+      section TEXT NOT NULL,
+      title TEXT NOT NULL,
+      initials TEXT NOT NULL,
+      nik TEXT,
+      email TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      resigned_at TEXT,
+      joined_at TEXT,
+      password_hash TEXT NOT NULL,
+      password_salt TEXT NOT NULL,
+      must_change_password INTEGER NOT NULL DEFAULT 1,
+      last_login_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_users_username ON users (username)`,
+    `CREATE INDEX IF NOT EXISTS idx_users_status ON users (status)`,
+    `CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions (user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions (expires_at)`,
+    `CREATE TABLE IF NOT EXISTS login_attempts (
+      attempt_key TEXT PRIMARY KEY,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      window_started_at INTEGER NOT NULL,
+      locked_until INTEGER NOT NULL DEFAULT 0
+    )`,
+  ];
+
+  for (const sql of ddlStatements) {
+    await db.prepare(sql).run();
+  }
 }
 
 export async function ensureSeeded(

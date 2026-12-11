@@ -20,10 +20,21 @@ export const onRequestGet = async (ctx: PagesFunctionContext<CloudflareEnv>) => 
     return jsonResponse(ctx.request, ctx.env, { ok: true, engine: 'cloudflare-d1' }, 200);
   } catch (err) {
     console.error('Health check failed:', err);
+    const detail =
+      err instanceof Error
+        ? `${err.name}: ${err.message}`
+        : typeof err === 'string'
+          ? err
+          : 'Unknown error';
     return jsonResponse(
       ctx.request,
       ctx.env,
-      { ok: false, engine: 'cloudflare-d1', error: 'Gagal menginisialisasi database D1.' },
+      {
+        ok: false,
+        engine: 'cloudflare-d1',
+        error: 'Gagal menginisialisasi database D1.',
+        detail: detail.slice(0, 300),
+      },
       500
     );
   }
