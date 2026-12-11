@@ -3,26 +3,33 @@ import { ArrowUpRight, Users } from 'lucide-react';
 import { Section } from '../../types';
 import { TeamWorkloadRow } from '../../utils/dashboardAnalytics';
 import { cn } from '../../utils';
+import { useIsDesktop } from '../../hooks/useIsDesktop';
 
 interface TeamWorkloadPanelProps {
   rows: TeamWorkloadRow[];
+  periodLabel?: string;
   onInspectPIC: (picKey: string, section?: Section) => void;
 }
 
-export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps) {
+export function TeamWorkloadPanel({
+  rows,
+  periodLabel = 'YTD',
+  onInspectPIC,
+}: TeamWorkloadPanelProps) {
+  const isDesktop = useIsDesktop();
   const maxWeightedLoad = Math.max(1, ...rows.map((r) => r.weightedActiveLoad));
 
   return (
     <section
       aria-label="Team Workload & Capacity Matrix"
-      className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5 sm:gap-4"
+      className="bg-white border border-slate-200/80 rounded-xl p-5 sm:p-6 flex flex-col gap-4"
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
-          <h2 className="text-[15px] font-bold text-slate-900">
+          <h2 className="text-[15px] font-semibold text-slate-900">
             Beban Kerja &amp; Kapasitas Tim (per PIC)
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 mt-1">
             Bobot beban aktif dihitung berdasarkan kompleksitas (Heavy = 3, Medium = 2, Easy = 1) untuk deteksi overload
           </p>
         </div>
@@ -48,10 +55,9 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
           <p className="text-sm font-semibold text-slate-700">Belum ada data PIC pada cakupan filter ini</p>
           <p className="text-xs text-slate-500">Pilih cakupan Section atau Periode lain untuk melihat distribusi beban tim.</p>
         </div>
-      ) : (
-        <>
-          {/* Mobile Card List (< md) */}
-          <div className="md:hidden divide-y divide-slate-100 -mx-4">
+      ) : !isDesktop ? (
+        /* Mobile Card List (< md) */
+        <div className="divide-y divide-slate-100 -mx-5 sm:-mx-6">
             {rows.map((row) => {
               const heavyWidth = ((row.activeHeavy * 3) / maxWeightedLoad) * 100;
               const medWidth = ((row.activeMedium * 2) / maxWeightedLoad) * 100;
@@ -77,11 +83,11 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
                   type="button"
                   onClick={() => onInspectPIC(row.picKey, row.section)}
                   aria-label={`Lihat project ${row.fullName}`}
-                  className="w-full px-4 py-3.5 text-left hover:bg-slate-50/80 active:bg-slate-100/70 transition-colors flex flex-col gap-2.5 cursor-pointer"
+                  className="w-full px-5 sm:px-6 py-3.5 text-left hover:bg-slate-50/80 active:bg-slate-100/70 transition-colors flex flex-col gap-2.5 cursor-pointer"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-full bg-[#EEF0FF] text-[#4338CA] text-xs font-bold flex items-center justify-center shrink-0">
+                      <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold flex items-center justify-center shrink-0">
                         {row.initials}
                       </div>
                       <div className="min-w-0">
@@ -95,10 +101,10 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
                       </div>
                     </div>
                     <div className="text-right shrink-0 tabular-nums">
-                      <div className="text-xs font-bold text-slate-900">
+                      <div className="text-xs font-semibold text-slate-900">
                         {row.weightedActiveLoad} pt
                       </div>
-                      <div className={cn('text-[11px] font-semibold', loadTextColor)}>
+                      <div className={cn('text-[11px] font-medium', loadTextColor)}>
                         Beban {row.loadLevel}
                       </div>
                     </div>
@@ -111,7 +117,7 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
                         {row.activeHeavy}H · {row.activeMedium}M · {row.activeEasy}E
                       </span>
                     </div>
-                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden flex">
+                    <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden flex">
                       {row.activeHeavy > 0 && (
                         <div className="h-full bg-red-500" style={{ width: `${heavyWidth}%` }} />
                       )}
@@ -149,7 +155,7 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-[10px] text-slate-500">KPI YTD</div>
+                      <div className="text-[10px] text-slate-500">KPI {periodLabel}</div>
                       <div className={cn('text-xs font-bold mt-0.5', kpiColor)}>
                         {row.kpiYtd.toFixed(1)}
                       </div>
@@ -158,20 +164,20 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
                 </button>
               );
             })}
-          </div>
-
-          {/* Desktop Table (>= md) */}
-          <div className="hidden md:block overflow-x-auto -mx-5 px-5">
+        </div>
+      ) : (
+        /* Desktop Table (>= md) */
+        <div className="overflow-x-auto -mx-5 sm:-mx-6 px-5 sm:px-6">
             <table className="w-full text-left border-collapse min-w-[780px]">
               <thead>
-                <tr className="border-b border-slate-100 text-[11px] font-semibold text-slate-500">
-                  <th className="py-2 pr-3">PIC / Anggota Tim</th>
-                  <th className="py-2 px-3">Beban Aktif (H / M / E)</th>
-                  <th className="py-2 px-3 text-right">Bobot &amp; Status</th>
-                  <th className="py-2 px-3 text-right">Overdue</th>
-                  <th className="py-2 px-3 text-right">Selesai</th>
-                  <th className="py-2 px-3 text-right">On-Time SLA</th>
-                  <th className="py-2 pl-3 text-right">KPI YTD</th>
+                <tr className="border-b border-slate-100 text-[11px] font-medium text-slate-500">
+                  <th className="py-2.5 pr-3 font-medium">PIC / Anggota Tim</th>
+                  <th className="py-2.5 px-3 font-medium">Beban Aktif (H / M / E)</th>
+                  <th className="py-2.5 px-3 text-right font-medium">Bobot &amp; Status</th>
+                  <th className="py-2.5 px-3 text-right font-medium">Overdue</th>
+                  <th className="py-2.5 px-3 text-right font-medium">Selesai</th>
+                  <th className="py-2.5 px-3 text-right font-medium">On-Time SLA</th>
+                  <th className="py-2.5 pl-3 text-right font-medium">KPI {periodLabel}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -197,19 +203,19 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
                   return (
                     <tr
                       key={row.picKey}
-                      className="hover:bg-slate-50/80 transition-colors group"
+                      className="hover:bg-slate-50/70 transition-colors group"
                     >
-                      <td className="py-2.5 pr-3">
+                      <td className="py-3 pr-3">
                         <button
                           type="button"
                           onClick={() => onInspectPIC(row.picKey, row.section)}
                           className="flex items-center gap-2.5 text-left focus:outline-none cursor-pointer"
                         >
-                          <div className="w-7 h-7 rounded-full bg-[#EEF0FF] text-[#4338CA] text-[11px] font-bold flex items-center justify-center shrink-0">
+                          <div className="w-7 h-7 rounded-full bg-slate-100 text-slate-700 group-hover:bg-[#EEF0FF] group-hover:text-[#4338CA] text-[11px] font-semibold flex items-center justify-center shrink-0 transition-colors">
                             {row.initials}
                           </div>
                           <div className="min-w-0">
-                            <div className="text-xs font-semibold text-slate-900 group-hover:text-[#5B52F0] transition-colors flex items-center gap-1">
+                            <div className="text-[13px] font-medium text-slate-900 group-hover:text-[#5B52F0] transition-colors flex items-center gap-1">
                               <span className="truncate">{row.fullName}</span>
                               <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 text-[#5B52F0] transition-opacity shrink-0" />
                             </div>
@@ -220,14 +226,14 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
                         </button>
                       </td>
 
-                      <td className="py-2.5 px-3 w-[230px]">
-                        <div className="flex items-center justify-between text-[11px] text-slate-600 tabular-nums mb-1">
+                      <td className="py-3 px-3 w-[230px]">
+                        <div className="flex items-center justify-between text-[11px] text-slate-600 tabular-nums mb-1.5">
                           <span>{row.activeCount} aktif</span>
-                          <span className="text-slate-500">
+                          <span className="text-slate-400">
                             {row.activeHeavy}H · {row.activeMedium}M · {row.activeEasy}E
                           </span>
                         </div>
-                        <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden flex">
+                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden flex">
                           {row.activeHeavy > 0 && (
                             <div
                               className="h-full bg-red-500"
@@ -249,16 +255,16 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
                         </div>
                       </td>
 
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap tabular-nums">
-                        <div className="text-xs font-bold text-slate-900">
+                      <td className="py-3 px-3 text-right whitespace-nowrap tabular-nums">
+                        <div className="text-xs font-semibold text-slate-900">
                           {row.weightedActiveLoad} pt
                         </div>
-                        <div className={cn('text-[11px] font-semibold', loadTextColor)}>
+                        <div className={cn('text-[11px] font-medium', loadTextColor)}>
                           Beban {row.loadLevel}
                         </div>
                       </td>
 
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap tabular-nums">
+                      <td className="py-3 px-3 text-right whitespace-nowrap tabular-nums">
                         <span
                           className={cn(
                             'text-xs font-semibold',
@@ -269,16 +275,16 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
                         </span>
                       </td>
 
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap tabular-nums text-xs font-semibold text-slate-800">
+                      <td className="py-3 px-3 text-right whitespace-nowrap tabular-nums text-xs font-medium text-slate-700">
                         {row.completedCount}
                       </td>
 
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap tabular-nums text-xs font-semibold text-slate-700">
+                      <td className="py-3 px-3 text-right whitespace-nowrap tabular-nums text-xs font-medium text-slate-700">
                         {row.onTimeRate.toFixed(1)}%
                       </td>
 
-                      <td className="py-2.5 pl-3 text-right whitespace-nowrap tabular-nums">
-                        <span className={cn('text-xs font-bold', kpiColor)}>
+                      <td className="py-3 pl-3 text-right whitespace-nowrap tabular-nums">
+                        <span className={cn('text-xs font-semibold', kpiColor)}>
                           {row.kpiYtd.toFixed(1)}
                         </span>
                       </td>
@@ -288,7 +294,6 @@ export function TeamWorkloadPanel({ rows, onInspectPIC }: TeamWorkloadPanelProps
               </tbody>
             </table>
           </div>
-        </>
       )}
     </section>
   );

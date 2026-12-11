@@ -89,13 +89,35 @@ export function getDaysUntilDate(
   return Math.round(diffMs / (1000 * 60 * 60 * 24));
 }
 
+export function getPeriodMonthBounds(
+  period: DashboardPeriodFilter,
+  referenceDate: Date = new Date()
+): { startMonth: number; endMonth: number } {
+  const curMonth = referenceDate.getMonth(); // 0..11
+  switch (period) {
+    case 'Q1':
+      return { startMonth: 0, endMonth: 2 };
+    case 'Q2':
+      return { startMonth: 3, endMonth: 5 };
+    case 'Q3':
+      return { startMonth: 6, endMonth: 8 };
+    case 'Q4':
+      return { startMonth: 9, endMonth: 11 };
+    case 'CURRENT_MONTH':
+      return { startMonth: curMonth, endMonth: curMonth };
+    case 'FULL_YEAR':
+    default:
+      return { startMonth: 0, endMonth: 11 };
+  }
+}
+
 export function filterProjectsByScopeAndPeriod(
   projects: Project[],
   scope: DashboardScopeFilter,
   period: DashboardPeriodFilter,
   referenceDate: Date = new Date()
 ): Project[] {
-  const currentMonth = referenceDate.getMonth() + 1; // 1..12
+  const { startMonth, endMonth } = getPeriodMonthBounds(period, referenceDate);
 
   return projects.filter((p) => {
     if (scope !== 'ALL' && classifySheetGroup(p) !== scope) {
@@ -110,15 +132,10 @@ export function filterProjectsByScopeAndPeriod(
       return false;
     }
 
-    const monthNum = parseInt(p.targetPenyelesaian.slice(5, 7), 10);
-    if (Number.isNaN(monthNum)) return false;
+    const monthIdx = parseInt(p.targetPenyelesaian.slice(5, 7), 10) - 1;
+    if (Number.isNaN(monthIdx)) return false;
 
-    if (period === 'CURRENT_MONTH') return monthNum === currentMonth;
-    if (period === 'Q1') return monthNum >= 1 && monthNum <= 3;
-    if (period === 'Q2') return monthNum >= 4 && monthNum <= 6;
-    if (period === 'Q3') return monthNum >= 7 && monthNum <= 9;
-    if (period === 'Q4') return monthNum >= 10 && monthNum <= 12;
-    return true;
+    return monthIdx >= startMonth && monthIdx <= endMonth;
   });
 }
 
@@ -374,46 +391,53 @@ export function buildKPITrendSeries(
   selectedYear: string,
   activePICs: string[],
   mode: KPITrendMode,
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  period: DashboardPeriodFilter = 'FULL_YEAR'
 ): { points: KPITrendPoint[]; cutoffMonthIndex: number; latestScore: number } {
-  const cutoffMonthIndex = resolveTrendCutoffMonthIndex(
+  const { startMonth, endMonth } = getPeriodMonthBounds(period, referenceDate);
+  const rawCutoff = resolveTrendCutoffMonthIndex(
     projects,
     manualKPIs,
     selectedYear,
     activePICs,
     referenceDate
   );
+  const cutoffMonthIndex = Math.min(endMonth, rawCutoff);
 
   const picMonthlyScores: Record<string, number[]> = {};
   const picCumulativeScores: Record<string, number[]> = {};
 
   activePICs.forEach((pic) => {
     let sumTotal = 0;
-    const monthly: number[] = [];
-    const cumulative: number[] = [];
+    const monthly: number[] = Array(12).fill(0);
+    const cumulative: number[] = Array(12).fill(0);
 
-    MONTHS.forEach((month, idx) => {
+    for (let idx = startMonth; idx <= endMonth; idx++) {
+      const month = MONTHS[idx];
       const supportData = getMonthSupportData(manualKPIs, pic, selectedYear, month);
       const kpi = calculateEmployeeKPI(projects, pic, supportData, month, selectedYear);
-      monthly.push(kpi.totalScore);
+      monthly[idx] = kpi.totalScore;
       sumTotal += kpi.totalScore;
-      cumulative.push(sumTotal / (idx + 1));
-    });
+      cumulative[idx] = sumTotal / (idx - startMonth + 1);
+    }
 
     picMonthlyScores[pic] = monthly;
     picCumulativeScores[pic] = cumulative;
   });
 
-  const points: KPITrendPoint[] = MONTHS.map((month, idx) => {
+  const points: KPITrendPoint[] = [];
+  for (let idx = startMonth; idx <= endMonth; idx++) {
+    const month = MONTHS[idx];
     const isFuture = idx > cutoffMonthIndex;
     if (isFuture || activePICs.length === 0) {
-      return {
+      points.push({
         name: month,
         monthIndex: idx,
         score: isFuture ? null : 0,
         ideal: 80,
         isFuture,
-      };
+      });
+      continue;
     }
 
     let monthSum = 0;
@@ -422,16 +446,19 @@ export function buildKPITrendSeries(
       monthSum += series?.[idx] || 0;
     });
 
-    return {
+    points.push({
       name: month,
       monthIndex: idx,
       score: Number((monthSum / activePICs.length).toFixed(1)),
       ideal: 80,
       isFuture: false,
-    };
-  });
+    });
+  }
 
-  const latestPoint = points[cutoffMonthIndex];
+  const latestPoint =
+    cutoffMonthIndex >= startMonth
+      ? points.find((pt) => pt.monthIndex === cutoffMonthIndex)
+      : undefined;
   const latestScore = latestPoint?.score ?? 0;
 
   return { points, cutoffMonthIndex, latestScore };
@@ -462,7 +489,8 @@ export function buildTeamWorkloadMatrix(
   manualKPIs: Record<string, EmployeeSupportData>,
   selectedYear: string,
   teamUsers: UserAccount[] = [],
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  period: DashboardPeriodFilter = 'FULL_YEAR'
 ): TeamWorkloadRow[] {
   const picSet = new Set<string>();
   projects.forEach((p) => {
@@ -472,13 +500,15 @@ export function buildTeamWorkloadMatrix(
   });
 
   const picList = Array.from(picSet);
-  const cutoffMonthIndex = resolveTrendCutoffMonthIndex(
+  const { startMonth, endMonth } = getPeriodMonthBounds(period, referenceDate);
+  const rawCutoff = resolveTrendCutoffMonthIndex(
     projects,
     manualKPIs,
     selectedYear,
     picList,
     referenceDate
   );
+  const effectiveEndMonth = Math.min(endMonth, rawCutoff);
 
   const rows: TeamWorkloadRow[] = picList.map((picKey) => {
     const empProjects = projects.filter((p) => extractPICs(p.pic).includes(picKey));
@@ -515,10 +545,11 @@ export function buildTeamWorkloadMatrix(
         ? 'Normal'
         : 'Ringan';
 
-    // YTD KPI through cutoffMonthIndex
+    // Period-scoped KPI through effectiveEndMonth
     let kpiSum = 0;
-    const monthsEvaluated = cutoffMonthIndex + 1;
-    for (let m = 0; m <= cutoffMonthIndex; m++) {
+    const monthsEvaluated =
+      effectiveEndMonth >= startMonth ? effectiveEndMonth - startMonth + 1 : 0;
+    for (let m = startMonth; m <= effectiveEndMonth; m++) {
       const monthName = MONTHS[m];
       const support = getMonthSupportData(manualKPIs, picKey, selectedYear, monthName);
       kpiSum += calculateEmployeeKPI(projects, picKey, support, monthName, selectedYear).totalScore;
@@ -563,6 +594,102 @@ export function buildTeamWorkloadMatrix(
   return rows;
 }
 
+/**
+ * Lightweight O(N) workload summary (skips 12-month KPI calculation)
+ * used by the Overview executive summary banner so overloaded PICs are surfaced immediately.
+ */
+export function buildLightweightTeamLoadSummary(
+  projects: Project[],
+  teamUsers: UserAccount[] = [],
+  referenceDate: Date = new Date()
+): TeamWorkloadRow[] {
+  const byPic = new Map<
+    string,
+    {
+      total: number;
+      active: number;
+      heavy: number;
+      medium: number;
+      easy: number;
+      overdue: number;
+      completed: number;
+      holdCancel: number;
+      firstSection: Section;
+    }
+  >();
+
+  projects.forEach((p) => {
+    const status = getEffectiveProjectStatus(p, referenceDate);
+    extractPICs(p.pic).forEach((picKey) => {
+      if (!picKey || picKey === 'TBD') return;
+      const entry = byPic.get(picKey) || {
+        total: 0,
+        active: 0,
+        heavy: 0,
+        medium: 0,
+        easy: 0,
+        overdue: 0,
+        completed: 0,
+        holdCancel: 0,
+        firstSection: p.section || 'All',
+      };
+      entry.total += 1;
+      if (status === 'Completed') entry.completed += 1;
+      else if (status === 'Hold/Cancel') entry.holdCancel += 1;
+      else {
+        entry.active += 1;
+        if (status === 'Overdue') entry.overdue += 1;
+        if (p.kategori === 'Heavy') entry.heavy += 1;
+        else if (p.kategori === 'Medium') entry.medium += 1;
+        else entry.easy += 1;
+      }
+      byPic.set(picKey, entry);
+    });
+  });
+
+  const rows: TeamWorkloadRow[] = Array.from(byPic.entries()).map(([picKey, stat]) => {
+    const user = getUserByPicKey(picKey, teamUsers);
+    const weightedActiveLoad = stat.heavy * 3 + stat.medium * 2 + stat.easy;
+    const loadLevel: TeamWorkloadRow['loadLevel'] =
+      weightedActiveLoad >= 10 || stat.overdue >= 2
+        ? 'Tinggi'
+        : weightedActiveLoad >= 4
+        ? 'Normal'
+        : 'Ringan';
+    const section = user?.section && user.section !== 'All' ? user.section : stat.firstSection;
+    return {
+      picKey,
+      fullName: user?.fullName || picKey,
+      initials: user?.initials || picKey.slice(0, 2).toUpperCase(),
+      section,
+      roleTitle: user?.title || (section !== 'All' ? `PIC · ${section}` : 'PIC'),
+      totalProjects: stat.total,
+      activeCount: stat.active,
+      activeHeavy: stat.heavy,
+      activeMedium: stat.medium,
+      activeEasy: stat.easy,
+      weightedActiveLoad,
+      loadLevel,
+      overdueCount: stat.overdue,
+      completedCount: stat.completed,
+      holdCancelCount: stat.holdCancel,
+      onTimeRate: 0,
+      kpiYtd: 0,
+    };
+  });
+
+  rows.sort(
+    (a, b) =>
+      b.weightedActiveLoad - a.weightedActiveLoad ||
+      b.overdueCount - a.overdueCount ||
+      b.totalProjects - a.totalProjects ||
+      a.picKey.localeCompare(b.picKey)
+  );
+
+  return rows;
+}
+
+
 export interface SectionHealthRow {
   section: WorkSection;
   totalProjects: number;
@@ -582,7 +709,8 @@ export function buildSectionHealthScorecard(
   manualKPIs: Record<string, EmployeeSupportData>,
   selectedYear: string,
   accessibleSections: Section[],
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  period: DashboardPeriodFilter = 'FULL_YEAR'
 ): SectionHealthRow[] {
   const sectionsToInclude: WorkSection[] = accessibleSections.includes('All')
     ? WORK_SECTIONS
@@ -618,7 +746,15 @@ export function buildSectionHealthScorecard(
     const picArray = Array.from(pics);
     const { latestScore } =
       picArray.length > 0
-        ? buildKPITrendSeries(secProjects, manualKPIs, selectedYear, picArray, 'cumulative', referenceDate)
+        ? buildKPITrendSeries(
+            secProjects,
+            manualKPIs,
+            selectedYear,
+            picArray,
+            'cumulative',
+            referenceDate,
+            period
+          )
         : { latestScore: 0 };
 
     return {
@@ -817,16 +953,19 @@ export function buildKPIGovernanceAudit(
   selectedYear: string,
   activePICs: string[],
   teamUsers: UserAccount[] = [],
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  period: DashboardPeriodFilter = 'FULL_YEAR'
 ): KPIGovernanceAudit {
-  const cutoffMonthIndex = resolveTrendCutoffMonthIndex(
+  const { startMonth, endMonth } = getPeriodMonthBounds(period, referenceDate);
+  const rawCutoff = resolveTrendCutoffMonthIndex(
     projects,
     manualKPIs,
     selectedYear,
     activePICs,
     referenceDate
   );
-  const referenceMonthName = MONTHS[cutoffMonthIndex] || MONTHS[0];
+  const referenceMonthIndex = Math.max(startMonth, Math.min(endMonth, rawCutoff));
+  const referenceMonthName = MONTHS[referenceMonthIndex] || MONTHS[0];
 
   const missingQualitativeProjects: MissingQualitativeProject[] = [];
   let missingBenefitCount = 0;

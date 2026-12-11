@@ -15,17 +15,17 @@ export function PortfolioMixPanel({
   const maxReq = Math.max(1, ...mix.topRequesters.map((r) => r.total));
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
       {/* Main vs Additional Composition */}
       <section
         aria-label="Komposisi Main vs Additional"
-        className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4"
+        className="bg-white border border-slate-200/80 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-4"
       >
         <div>
-          <h2 className="text-[15px] font-bold text-slate-900">
+          <h2 className="text-[15px] font-semibold text-slate-900">
             Komposisi Main vs Additional
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 mt-1">
             Rasio project terencana tahunan (MAIN) dibandingkan permintaan tambahan ad-hoc (ADDITIONAL)
           </p>
 
@@ -49,7 +49,7 @@ export function PortfolioMixPanel({
                 <ArrowUpRight className="w-3 h-3 text-slate-400" />
               </button>
             </div>
-            <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden flex">
+            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden flex">
               {total > 0 && (
                 <>
                   <div
@@ -67,7 +67,7 @@ export function PortfolioMixPanel({
 
           {/* Sub-group Breakdown */}
           <div className="mt-5 pt-4 border-t border-slate-100">
-            <div className="text-[11px] font-semibold text-slate-500 mb-2.5">
+            <div className="text-[11px] font-medium text-slate-500 mb-2.5">
               Rincian Sub-Kelompok Project
             </div>
             {mix.groupBreakdown.length === 0 ? (
@@ -77,7 +77,7 @@ export function PortfolioMixPanel({
                 {mix.groupBreakdown.map((grp) => (
                   <div
                     key={grp.group}
-                    className="py-1.5 flex items-center justify-between text-xs tabular-nums"
+                    className="py-2 flex items-center justify-between text-xs tabular-nums"
                   >
                     <div className="flex items-center gap-2">
                       <span
@@ -110,13 +110,13 @@ export function PortfolioMixPanel({
       {/* Top Requesters */}
       <section
         aria-label="Sumber Permintaan Project Terbanyak"
-        className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4"
+        className="bg-white border border-slate-200/80 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-4"
       >
         <div>
-          <h2 className="text-[15px] font-bold text-slate-900">
+          <h2 className="text-[15px] font-semibold text-slate-900">
             Sumber Permintaan Terbanyak (Request By)
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5 mb-5">
+          <p className="text-xs text-slate-500 mt-1 mb-5">
             Distribusi permintaan lintas unit kerja untuk evaluasi prioritas &amp; alokasi resource
           </p>
 

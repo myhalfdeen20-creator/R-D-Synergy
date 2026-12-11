@@ -1,0 +1,807 @@
+import {
+  USER_ACCOUNTS,
+  getUserUsername,
+  normalizeUsernameInput,
+  suggestUniqueUsername,
+} from '../../src/auth/users';
+import { AccountStatus, Role, Section, UserAccount } from '../../src/types';
+import {
+  generateSessionToken,
+  hashPassword,
+  hashSessionToken,
+  verifyPassword,
+} from './crypto';
+import { D1Database } from './d1Types';
+
+const FALLBACK_INITIAL_PASSWORD = ['1234', '5678'].join('');
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const RATE_LIMIT_MAX_FAILURES = 8;
+const RATE_LIMIT_LOCK_MS = 15 * 60 * 1000;
+
+const VALID_ROLES = new Set<Role>(['Manager R&D', 'Admin R&D', 'Section Head', 'PIC / Staff']);
+const VALID_SECTIONS = new Set<Section>(['All', 'NPL', 'RTL', 'IMP', 'MTPP', 'LAB', 'ADM']);
+
+// Constant dummy hash/salt to equalize login timing when a username does not exist
+const DUMMY_SALT = 'AAAAAAAAAAAAAAAAAAAAAA';
+const DUMMY_HASH = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+interface UserRow {
+  id: string;
+  username: string;
+  full_name: string;
+  pic_key: string;
+  role: Role;
+  section: Section;
+  title: string;
+  initials: string;
+  nik: string | null;
+  email: string | null;
+  status: AccountStatus;
+  resigned_at: string | null;
+  joined_at: string | null;
+  password_hash: string;
+  password_salt: string;
+  must_change_password: number;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface LoginAttemptRow {
+  attempt_key: string;
+  failed_count: number;
+  window_started_at: number;
+  locked_until: number;
+}
+
+export interface AuthActionResult<T = Record<string, unknown>> {
+  ok: boolean;
+  status: number;
+  error?: string;
+  data?: T;
+}
+
+export function resolveInitialPassword(envPassword?: string): string {
+  const cleaned = typeof envPassword === 'string' ? envPassword.trim() : '';
+  return cleaned.length >= 8 ? cleaned : FALLBACK_INITIAL_PASSWORD;
+}
+
+function sanitizeUserRow(row: UserRow): UserAccount {
+  return {
+    id: row.id,
+    username: row.username,
+    fullName: row.full_name,
+    picKey: row.pic_key,
+    role: row.role,
+    section: row.section,
+    title: row.title,
+    initials: row.initials,
+    ...(row.nik ? { nik: row.nik } : {}),
+    ...(row.email ? { email: row.email } : {}),
+    status: row.status === 'inactive' ? 'inactive' : 'active',
+    ...(row.resigned_at ? { resignedAt: row.resigned_at } : {}),
+    ...(row.joined_at ? { joinedAt: row.joined_at } : {}),
+    mustChangePassword: Boolean(row.must_change_password),
+  };
+}
+
+export async function ensureSchema(db: D1Database): Promise<void> {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        full_name TEXT NOT NULL,
+        pic_key TEXT NOT NULL UNIQUE,
+        role TEXT NOT NULL,
+        section TEXT NOT NULL,
+        title TEXT NOT NULL,
+        initials TEXT NOT NULL,
+        nik TEXT,
+        email TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        resigned_at TEXT,
+        joined_at TEXT,
+        password_hash TEXT NOT NULL,
+        password_salt TEXT NOT NULL,
+        must_change_password INTEGER NOT NULL DEFAULT 1,
+        last_login_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    )
+    .run();
+
+  await db
+    .prepare(`CREATE INDEX IF NOT EXISTS idx_users_username ON users (username)`)
+    .run();
+
+  await db
+    .prepare(`CREATE INDEX IF NOT EXISTS idx_users_status ON users (status)`)
+    .run();
+
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+      )`
+    )
+    .run();
+
+  await db
+    .prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions (user_id)`)
+    .run();
+
+  await db
+    .prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions (expires_at)`)
+    .run();
+
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS login_attempts (
+        attempt_key TEXT PRIMARY KEY,
+        failed_count INTEGER NOT NULL DEFAULT 0,
+        window_started_at INTEGER NOT NULL,
+        locked_until INTEGER NOT NULL DEFAULT 0
+      )`
+    )
+    .run();
+}
+
+export async function ensureSeeded(
+  db: D1Database,
+  envDefaultPassword?: string
+): Promise<void> {
+  await ensureSchema(db);
+  const countRow = await db
+    .prepare(`SELECT COUNT(*) AS count FROM users`)
+    .first<{ count: number }>();
+
+  if (countRow && Number(countRow.count) > 0) {
+    return;
+  }
+
+  const initialPassword = resolveInitialPassword(envDefaultPassword);
+  const nowIso = new Date().toISOString();
+
+  const hashedEntries = await Promise.all(
+    USER_ACCOUNTS.map(async (account) => {
+      const { hash, salt } = await hashPassword(initialPassword);
+      return {
+        account,
+        username: getUserUsername(account),
+        hash,
+        salt,
+      };
+    })
+  );
+
+  for (const entry of hashedEntries) {
+    const { account, username, hash, salt } = entry;
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO users (
+          id, username, full_name, pic_key, role, section, title, initials,
+          nik, email, status, resigned_at, joined_at,
+          password_hash, password_salt, must_change_password,
+          last_login_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        account.id,
+        username,
+        account.fullName,
+        account.picKey.trim().toUpperCase(),
+        account.role,
+        account.section,
+        account.title,
+        account.initials,
+        account.nik ?? null,
+        account.email ?? null,
+        account.status === 'inactive' ? 'inactive' : 'active',
+        account.resignedAt ?? null,
+        account.joinedAt ?? null,
+        hash,
+        salt,
+        1,
+        null,
+        nowIso,
+        nowIso
+      )
+      .run();
+  }
+}
+
+async function recordFailedAttempt(
+  db: D1Database,
+  attemptKey: string,
+  nowMs: number
+): Promise<void> {
+  const existing = await db
+    .prepare(
+      `SELECT attempt_key, failed_count, window_started_at, locked_until
+       FROM login_attempts
+       WHERE attempt_key = ?`
+    )
+    .bind(attemptKey)
+    .first<LoginAttemptRow>();
+
+  const withinWindow =
+    existing && nowMs - Number(existing.window_started_at) <= RATE_LIMIT_WINDOW_MS;
+  const nextCount = withinWindow ? Number(existing.failed_count) + 1 : 1;
+  const nextWindowStart = withinWindow ? Number(existing.window_started_at) : nowMs;
+  const nextLockedUntil =
+    nextCount >= RATE_LIMIT_MAX_FAILURES ? nowMs + RATE_LIMIT_LOCK_MS : 0;
+
+  await db
+    .prepare(
+      `INSERT INTO login_attempts (attempt_key, failed_count, window_started_at, locked_until)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(attempt_key) DO UPDATE SET
+         failed_count = excluded.failed_count,
+         window_started_at = excluded.window_started_at,
+         locked_until = excluded.locked_until`
+    )
+    .bind(attemptKey, nextCount, nextWindowStart, nextLockedUntil)
+    .run();
+}
+
+export async function loginWithPassword(
+  db: D1Database,
+  params: {
+    username: unknown;
+    password: unknown;
+    clientIp?: string;
+    envDefaultPassword?: string;
+  }
+): Promise<AuthActionResult<{ token: string; expiresAt: number; user: UserAccount }>> {
+  await ensureSeeded(db, params.envDefaultPassword);
+
+  if (typeof params.username !== 'string' || typeof params.password !== 'string') {
+    return { ok: false, status: 400, error: 'Masukkan username dan kata sandi.' };
+  }
+
+  const rawUsername = params.username.trim();
+  const password = params.password;
+
+  if (!rawUsername || !password) {
+    return { ok: false, status: 400, error: 'Username dan kata sandi wajib diisi.' };
+  }
+  if (rawUsername.length > 64 || password.length > 128) {
+    return { ok: false, status: 400, error: 'Format username atau kata sandi tidak valid.' };
+  }
+
+  const normalizedUsername = normalizeUsernameInput(rawUsername);
+  if (!normalizedUsername) {
+    return { ok: false, status: 401, error: 'Username atau kata sandi salah.' };
+  }
+
+  const nowMs = Date.now();
+  const attemptKey = `${normalizedUsername}::${(params.clientIp || 'local').slice(0, 64)}`;
+
+  const attempt = await db
+    .prepare(
+      `SELECT attempt_key, failed_count, window_started_at, locked_until
+       FROM login_attempts
+       WHERE attempt_key = ?`
+    )
+    .bind(attemptKey)
+    .first<LoginAttemptRow>();
+
+  if (attempt && Number(attempt.locked_until) > nowMs) {
+    const remainingMinutes = Math.max(
+      1,
+      Math.ceil((Number(attempt.locked_until) - nowMs) / 60_000)
+    );
+    return {
+      ok: false,
+      status: 429,
+      error: `Terlalu banyak percobaan gagal. Coba lagi dalam ${remainingMinutes} menit.`,
+    };
+  }
+
+  const userRow = await db
+    .prepare(`SELECT * FROM users WHERE LOWER(username) = ? LIMIT 1`)
+    .bind(normalizedUsername)
+    .first<UserRow>();
+
+  if (!userRow) {
+    await verifyPassword(password, DUMMY_HASH, DUMMY_SALT);
+    await recordFailedAttempt(db, attemptKey, nowMs);
+    return { ok: false, status: 401, error: 'Username atau kata sandi salah.' };
+  }
+
+  const passwordValid = await verifyPassword(
+    password,
+    userRow.password_hash,
+    userRow.password_salt
+  );
+
+  if (!passwordValid) {
+    await recordFailedAttempt(db, attemptKey, nowMs);
+    return { ok: false, status: 401, error: 'Username atau kata sandi salah.' };
+  }
+
+  if (userRow.status === 'inactive') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Akun Anda berstatus nonaktif. Hubungi Manager R&D.',
+    };
+  }
+
+  await db
+    .prepare(`DELETE FROM login_attempts WHERE attempt_key = ?`)
+    .bind(attemptKey)
+    .run();
+
+  await db
+    .prepare(`DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?`)
+    .bind(userRow.id, nowMs)
+    .run();
+
+  const token = generateSessionToken();
+  const tokenHash = await hashSessionToken(token);
+  const expiresAt = nowMs + SESSION_TTL_MS;
+  const nowIso = new Date(nowMs).toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+       VALUES (?, ?, ?, ?)`
+    )
+    .bind(tokenHash, userRow.id, expiresAt, nowIso)
+    .run();
+
+  await db
+    .prepare(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`)
+    .bind(nowIso, nowIso, userRow.id)
+    .run();
+
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      token,
+      expiresAt,
+      user: sanitizeUserRow(userRow),
+    },
+  };
+}
+
+export async function getAuthenticatedUser(
+  db: D1Database,
+  bearerToken: string | null,
+  envDefaultPassword?: string
+): Promise<{ user: UserAccount; tokenHash: string } | null> {
+  if (!bearerToken) return null;
+  await ensureSeeded(db, envDefaultPassword);
+
+  const tokenHash = await hashSessionToken(bearerToken);
+  const nowMs = Date.now();
+
+  const row = await db
+    .prepare(
+      `SELECT u.*
+       FROM sessions s
+       INNER JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ? AND s.expires_at > ?
+       LIMIT 1`
+    )
+    .bind(tokenHash, nowMs)
+    .first<UserRow>();
+
+  if (!row || row.status === 'inactive') {
+    return null;
+  }
+
+  return {
+    user: sanitizeUserRow(row),
+    tokenHash,
+  };
+}
+
+export async function revokeSession(
+  db: D1Database,
+  bearerToken: string | null
+): Promise<void> {
+  if (!bearerToken) return;
+  await ensureSchema(db);
+  const tokenHash = await hashSessionToken(bearerToken);
+  await db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(tokenHash).run();
+}
+
+export async function changeUserPassword(
+  db: D1Database,
+  params: {
+    bearerToken: string | null;
+    currentPassword: unknown;
+    newPassword: unknown;
+    envDefaultPassword?: string;
+  }
+): Promise<AuthActionResult<{ user: UserAccount }>> {
+  const session = await getAuthenticatedUser(
+    db,
+    params.bearerToken,
+    params.envDefaultPassword
+  );
+  if (!session) {
+    return { ok: false, status: 401, error: 'Sesi login tidak valid atau telah berakhir.' };
+  }
+
+  if (typeof params.currentPassword !== 'string' || typeof params.newPassword !== 'string') {
+    return { ok: false, status: 400, error: 'Lengkapi kata sandi saat ini dan kata sandi baru.' };
+  }
+
+  const currentPassword = params.currentPassword;
+  const newPassword = params.newPassword;
+
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    return { ok: false, status: 400, error: 'Kata sandi baru minimal 8 karakter.' };
+  }
+  if (currentPassword === newPassword) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Kata sandi baru harus berbeda dari kata sandi saat ini.',
+    };
+  }
+
+  const row = await db
+    .prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`)
+    .bind(session.user.id)
+    .first<UserRow>();
+
+  if (!row) {
+    return { ok: false, status: 404, error: 'Akun tidak ditemukan.' };
+  }
+
+  const matchesCurrent = await verifyPassword(
+    currentPassword,
+    row.password_hash,
+    row.password_salt
+  );
+  if (!matchesCurrent) {
+    return { ok: false, status: 401, error: 'Kata sandi saat ini tidak sesuai.' };
+  }
+
+  const { hash, salt } = await hashPassword(newPassword);
+  const nowIso = new Date().toISOString();
+
+  await db
+    .prepare(
+      `UPDATE users
+       SET password_hash = ?, password_salt = ?, must_change_password = 0, updated_at = ?
+       WHERE id = ?`
+    )
+    .bind(hash, salt, nowIso, row.id)
+    .run();
+
+  // Revoke other active sessions while keeping the current session signed in
+  await db
+    .prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`)
+    .bind(row.id, session.tokenHash)
+    .run();
+
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      user: {
+        ...session.user,
+        mustChangePassword: false,
+      },
+    },
+  };
+}
+
+export async function resetUserPasswordByManager(
+  db: D1Database,
+  params: {
+    bearerToken: string | null;
+    targetUserId: unknown;
+    envDefaultPassword?: string;
+  }
+): Promise<AuthActionResult<{ userId: string; username: string }>> {
+  const session = await getAuthenticatedUser(
+    db,
+    params.bearerToken,
+    params.envDefaultPassword
+  );
+  if (!session) {
+    return { ok: false, status: 401, error: 'Sesi login tidak valid.' };
+  }
+  if (session.user.role !== 'Manager R&D') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Hanya Manager R&D yang dapat mereset kata sandi akun.',
+    };
+  }
+  if (typeof params.targetUserId !== 'string' || !params.targetUserId.trim()) {
+    return { ok: false, status: 400, error: 'ID akun target tidak valid.' };
+  }
+
+  const targetRow = await db
+    .prepare(`SELECT id, username FROM users WHERE id = ? LIMIT 1`)
+    .bind(params.targetUserId.trim())
+    .first<{ id: string; username: string }>();
+
+  if (!targetRow) {
+    return { ok: false, status: 404, error: 'Akun target tidak ditemukan di database.' };
+  }
+
+  const initialPassword = resolveInitialPassword(params.envDefaultPassword);
+  const { hash, salt } = await hashPassword(initialPassword);
+  const nowIso = new Date().toISOString();
+
+  await db
+    .prepare(
+      `UPDATE users
+       SET password_hash = ?, password_salt = ?, must_change_password = 1, updated_at = ?
+       WHERE id = ?`
+    )
+    .bind(hash, salt, nowIso, targetRow.id)
+    .run();
+
+  // Revoke all active sessions of the reset user (unless manager reset themselves, keep current)
+  if (targetRow.id === session.user.id) {
+    await db
+      .prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`)
+      .bind(targetRow.id, session.tokenHash)
+      .run();
+  } else {
+    await db
+      .prepare(`DELETE FROM sessions WHERE user_id = ?`)
+      .bind(targetRow.id)
+      .run();
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      userId: targetRow.id,
+      username: targetRow.username,
+    },
+  };
+}
+
+export async function listUsersDirectory(
+  db: D1Database,
+  bearerToken: string | null,
+  envDefaultPassword?: string
+): Promise<AuthActionResult<{ users: UserAccount[] }>> {
+  const session = await getAuthenticatedUser(db, bearerToken, envDefaultPassword);
+  if (!session) {
+    return { ok: false, status: 401, error: 'Autentikasi diperlukan untuk membaca direktori tim.' };
+  }
+
+  const { results } = await db
+    .prepare(`SELECT * FROM users ORDER BY created_at ASC, full_name ASC`)
+    .all<UserRow>();
+
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      users: results.map(sanitizeUserRow),
+    },
+  };
+}
+
+export async function syncUsersDirectory(
+  db: D1Database,
+  params: {
+    bearerToken: string | null;
+    users: unknown;
+    envDefaultPassword?: string;
+  }
+): Promise<AuthActionResult<{ users: UserAccount[] }>> {
+  const session = await getAuthenticatedUser(
+    db,
+    params.bearerToken,
+    params.envDefaultPassword
+  );
+  if (!session) {
+    return { ok: false, status: 401, error: 'Sesi login tidak valid.' };
+  }
+  if (session.user.role !== 'Manager R&D') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Hanya Manager R&D yang dapat mengelola direktori akun.',
+    };
+  }
+  if (!Array.isArray(params.users) || params.users.length === 0 || params.users.length > 200) {
+    return { ok: false, status: 400, error: 'Payload direktori pengguna tidak valid.' };
+  }
+
+  const existingResult = await db.prepare(`SELECT * FROM users`).all<UserRow>();
+  const existingById = new Map<string, UserRow>(existingResult.results.map((r) => [r.id, r]));
+
+  const sanitizedIncoming: UserAccount[] = [];
+  const seenIds = new Set<string>();
+  const seenPicKeys = new Set<string>();
+  const seenUsernames = new Set<string>();
+
+  for (const item of params.users) {
+    if (!item || typeof item !== 'object') {
+      return { ok: false, status: 400, error: 'Format entri akun tidak valid.' };
+    }
+    const raw = item as Partial<UserAccount>;
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    const fullName = typeof raw.fullName === 'string' ? raw.fullName.trim() : '';
+    const picKey = typeof raw.picKey === 'string' ? raw.picKey.trim().toUpperCase() : '';
+    const role = raw.role as Role;
+    const section = raw.section as Section;
+    const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+    const initials = typeof raw.initials === 'string' ? raw.initials.trim().toUpperCase().slice(0, 2) : '';
+
+    if (
+      !id ||
+      id.length > 80 ||
+      fullName.length < 2 ||
+      fullName.length > 120 ||
+      picKey.length < 2 ||
+      picKey.length > 40 ||
+      !VALID_ROLES.has(role) ||
+      !VALID_SECTIONS.has(section)
+    ) {
+      return { ok: false, status: 400, error: `Data akun "${fullName || id}" tidak lengkap atau tidak valid.` };
+    }
+
+    if (seenIds.has(id) || seenPicKeys.has(picKey)) {
+      return { ok: false, status: 400, error: `Duplikasi ID atau kode PIC (${picKey}).` };
+    }
+
+    const explicitUsername = raw.username ? normalizeUsernameInput(raw.username) : '';
+    const existingRow = existingById.get(id);
+    let resolvedUsername =
+      explicitUsername ||
+      existingRow?.username ||
+      suggestUniqueUsername(fullName, sanitizedIncoming, id);
+
+    if (!resolvedUsername) {
+      resolvedUsername = normalizeUsernameInput(picKey) || normalizeUsernameInput(id);
+    }
+
+    // Guarantee unique 1-word username
+    if (seenUsernames.has(resolvedUsername)) {
+      let seq = 2;
+      while (seenUsernames.has(`${resolvedUsername}${seq}`)) {
+        seq += 1;
+      }
+      resolvedUsername = `${resolvedUsername}${seq}`;
+    }
+
+    seenIds.add(id);
+    seenPicKeys.add(picKey);
+    seenUsernames.add(resolvedUsername);
+
+    sanitizedIncoming.push({
+      id,
+      username: resolvedUsername,
+      fullName,
+      picKey,
+      role,
+      section,
+      title: title || role,
+      initials: initials || fullName.slice(0, 2).toUpperCase(),
+      nik: typeof raw.nik === 'string' && raw.nik.trim() ? raw.nik.trim().slice(0, 40) : undefined,
+      email:
+        typeof raw.email === 'string' && raw.email.trim()
+          ? raw.email.trim().slice(0, 120)
+          : undefined,
+      status: raw.status === 'inactive' ? 'inactive' : 'active',
+      resignedAt:
+        typeof raw.resignedAt === 'string' && raw.resignedAt.trim()
+          ? raw.resignedAt.trim().slice(0, 32)
+          : undefined,
+      joinedAt:
+        typeof raw.joinedAt === 'string' && raw.joinedAt.trim()
+          ? raw.joinedAt.trim().slice(0, 32)
+          : undefined,
+    });
+  }
+
+  // Ensure at least one active Manager R&D remains
+  const activeManagers = sanitizedIncoming.filter(
+    (u) => u.role === 'Manager R&D' && u.status !== 'inactive'
+  );
+  if (activeManagers.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Minimal satu Manager R&D aktif harus tetap dipertahankan.',
+    };
+  }
+
+  const initialPassword = resolveInitialPassword(params.envDefaultPassword);
+  const nowIso = new Date().toISOString();
+
+  for (const user of sanitizedIncoming) {
+    const existing = existingById.get(user.id);
+    if (existing) {
+      await db
+        .prepare(
+          `UPDATE users
+           SET username = ?, full_name = ?, pic_key = ?, role = ?, section = ?,
+               title = ?, initials = ?, nik = ?, email = ?, status = ?,
+               resigned_at = ?, joined_at = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .bind(
+          user.username!,
+          user.fullName,
+          user.picKey,
+          user.role,
+          user.section,
+          user.title,
+          user.initials,
+          user.nik ?? null,
+          user.email ?? null,
+          user.status || 'active',
+          user.resignedAt ?? null,
+          user.joinedAt ?? null,
+          nowIso,
+          user.id
+        )
+        .run();
+
+      if (user.status === 'inactive') {
+        await db.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(user.id).run();
+      }
+    } else {
+      const { hash, salt } = await hashPassword(initialPassword);
+      await db
+        .prepare(
+          `INSERT INTO users (
+            id, username, full_name, pic_key, role, section, title, initials,
+            nik, email, status, resigned_at, joined_at,
+            password_hash, password_salt, must_change_password,
+            last_login_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          user.id,
+          user.username!,
+          user.fullName,
+          user.picKey,
+          user.role,
+          user.section,
+          user.title,
+          user.initials,
+          user.nik ?? null,
+          user.email ?? null,
+          user.status || 'active',
+          user.resignedAt ?? null,
+          user.joinedAt ?? null,
+          hash,
+          salt,
+          1,
+          null,
+          nowIso,
+          nowIso
+        )
+        .run();
+    }
+  }
+
+  const refreshed = await db
+    .prepare(`SELECT * FROM users ORDER BY created_at ASC, full_name ASC`)
+    .all<UserRow>();
+
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      users: refreshed.results.map(sanitizeUserRow),
+    },
+  };
+}

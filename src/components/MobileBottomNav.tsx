@@ -65,7 +65,7 @@ export function MobileBottomNav({
   return (
     <nav
       aria-label="Navigasi utama mobile"
-      className="lg:hidden shrink-0 bg-white border-t border-slate-200/90 z-30 pb-[env(safe-area-inset-bottom)]"
+      className="md:hidden shrink-0 bg-white border-t border-slate-200/90 z-30 pb-[env(safe-area-inset-bottom)]"
     >
       <div
         className={cn(

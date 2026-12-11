@@ -4,17 +4,13 @@ import { AppView, Section } from '../types';
 import {
   LayoutDashboard,
   ListTodo,
-  TestTube,
-  Package,
-  Settings,
-  Beaker,
-  FlaskConical,
-  ClipboardList,
   Layers,
   UserCheck,
   Database,
   Users,
-  X,
+  Archive,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -25,8 +21,10 @@ interface SidebarProps {
   activeView: AppView;
   onViewChange: (view: AppView) => void;
   canManageTeam?: boolean;
-  isOpen: boolean;
-  onClose: () => void;
+  canOpenYearManager?: boolean;
+  onOpenYearManager?: () => void;
+  isCollapsed: boolean;
+  onToggleCollapse: () => void;
   slaCompliance: number;
 }
 
@@ -34,66 +32,14 @@ const SECTIONS: {
   id: Section;
   label: string;
   shortCode: string;
-  icon: React.ElementType;
-  badgeBg: string;
-  badgeText: string;
 }[] = [
-  {
-    id: 'All',
-    label: 'All Projects',
-    shortCode: 'ALL',
-    icon: ListTodo,
-    badgeBg: 'bg-slate-200/90',
-    badgeText: 'text-slate-700',
-  },
-  {
-    id: 'NPL',
-    label: 'Section NPL',
-    shortCode: 'NPL',
-    icon: Package,
-    badgeBg: 'bg-blue-100',
-    badgeText: 'text-blue-700',
-  },
-  {
-    id: 'RTL',
-    label: 'Section RTL',
-    shortCode: 'RTL',
-    icon: Settings,
-    badgeBg: 'bg-emerald-100',
-    badgeText: 'text-emerald-700',
-  },
-  {
-    id: 'IMP',
-    label: 'Section IMP',
-    shortCode: 'IMP',
-    icon: TestTube,
-    badgeBg: 'bg-amber-100',
-    badgeText: 'text-amber-700',
-  },
-  {
-    id: 'MTPP',
-    label: 'Section MTPP',
-    shortCode: 'MTP',
-    icon: Beaker,
-    badgeBg: 'bg-violet-100',
-    badgeText: 'text-violet-700',
-  },
-  {
-    id: 'LAB',
-    label: 'Section LAB',
-    shortCode: 'LAB',
-    icon: FlaskConical,
-    badgeBg: 'bg-cyan-100',
-    badgeText: 'text-cyan-700',
-  },
-  {
-    id: 'ADM',
-    label: 'Section ADM',
-    shortCode: 'ADM',
-    icon: ClipboardList,
-    badgeBg: 'bg-rose-100',
-    badgeText: 'text-rose-700',
-  },
+  { id: 'All', label: 'Semua Proyek', shortCode: 'AL' },
+  { id: 'NPL', label: 'Section NPL', shortCode: 'NP' },
+  { id: 'RTL', label: 'Section RTL', shortCode: 'RT' },
+  { id: 'IMP', label: 'Section IMP', shortCode: 'IM' },
+  { id: 'MTPP', label: 'Section MTPP', shortCode: 'MT' },
+  { id: 'LAB', label: 'Section LAB', shortCode: 'LA' },
+  { id: 'ADM', label: 'Section ADM', shortCode: 'AD' },
 ];
 
 export function Sidebar({
@@ -104,8 +50,10 @@ export function Sidebar({
   activeView,
   onViewChange,
   canManageTeam = false,
-  isOpen,
-  onClose,
+  canOpenYearManager = false,
+  onOpenYearManager,
+  isCollapsed,
+  onToggleCollapse,
   slaCompliance,
 }: SidebarProps) {
   const visibleSections = SECTIONS.filter((s) => accessibleSections.includes(s.id));
@@ -137,134 +85,200 @@ export function Sidebar({
       : 'text-rose-700';
 
   return (
-    <>
-      {isOpen && (
-        <div
-          className="fixed inset-0 bg-slate-900/30 backdrop-blur-[1px] z-40 lg:hidden"
-          onClick={onClose}
-        />
+    <aside
+      aria-label="Navigasi utama desktop"
+      className={cn(
+        'hidden md:flex flex-col shrink-0 bg-[#FAFAFC] border-r border-slate-200/80 text-slate-700 transition-[width] duration-200 ease-out',
+        isCollapsed ? 'w-[60px]' : 'w-56'
       )}
-      <aside
+    >
+      {/* Brand Workspace Header + Desktop Collapse Toggle */}
+      <div
         className={cn(
-          'fixed inset-y-0 left-0 z-50 w-64 lg:w-60 bg-[#FBFBFD] border-r border-slate-200/90 text-slate-700 flex flex-col shrink-0 transition-transform duration-200 ease-out lg:static lg:translate-x-0 shadow-xl lg:shadow-none',
-          isOpen ? 'translate-x-0' : '-translate-x-full'
+          'h-14 border-b border-slate-200/75 flex items-center shrink-0',
+          isCollapsed ? 'justify-center px-2' : 'justify-between gap-2 px-3.5'
         )}
       >
-        {/* Brand Workspace Header */}
-        <div className="h-14 px-4 border-b border-slate-200/80 flex items-center justify-between gap-2 shrink-0">
+        {!isCollapsed && (
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-[#5B52F0] text-white flex items-center justify-center shadow-xs shrink-0">
+            <div className="w-7 h-7 rounded-lg bg-[#5B52F0] text-white flex items-center justify-center shadow-2xs shrink-0">
               <Layers className="w-4 h-4" />
             </div>
-            <span className="font-bold text-sm tracking-tight text-slate-900 truncate">
+            <span className="font-semibold text-[14px] tracking-tight text-slate-900 truncate">
               R&amp;D Synergy
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Tutup menu navigasi"
-            className="p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-md lg:hidden"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        )}
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          aria-label={isCollapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
+          title={isCollapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
+          className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg transition-colors cursor-pointer shrink-0"
+        >
+          {isCollapsed ? (
+            <PanelLeftOpen className="w-4 h-4" />
+          ) : (
+            <PanelLeftClose className="w-4 h-4" />
+          )}
+        </button>
+      </div>
 
-        {/* Navigation Links */}
-        <nav className="flex-1 px-3 py-4 space-y-6 overflow-y-auto">
-          <div>
-            <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-slate-400">
+      {/* Navigation Links */}
+      <nav
+        className={cn(
+          'flex-1 py-4 space-y-6 overflow-y-auto',
+          isCollapsed ? 'px-2' : 'px-2.5'
+        )}
+      >
+        <div>
+          {!isCollapsed && (
+            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-slate-400">
               Workspace
             </div>
-            <div className="space-y-0.5">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeView === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onViewChange(item.id)}
+          )}
+          <div className="space-y-0.5">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  title={isCollapsed ? item.label : undefined}
+                  aria-label={item.label}
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => onViewChange(item.id)}
+                  className={cn(
+                    'w-full flex items-center rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap cursor-pointer',
+                    isCollapsed ? 'justify-center p-2' : 'gap-2.5 px-2.5 py-2',
+                    isActive
+                      ? 'bg-[#EEF0FF] text-[#4338CA] font-semibold'
+                      : 'text-slate-600 hover:bg-slate-200/50 hover:text-slate-900'
+                  )}
+                >
+                  <Icon
                     className={cn(
-                      'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap',
-                      isActive
-                        ? 'bg-[#EEF0FF] text-[#4338CA] font-semibold'
-                        : 'text-slate-600 hover:bg-slate-100/90 hover:text-slate-900'
+                      'w-4 h-4 shrink-0',
+                      isActive ? 'text-[#5B52F0]' : 'text-slate-400'
                     )}
-                  >
-                    <Icon
-                      className={cn(
-                        'w-4 h-4 shrink-0',
-                        isActive ? 'text-[#5B52F0]' : 'text-slate-400'
-                      )}
-                    />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+                  />
+                  {!isCollapsed && <span className="truncate">{item.label}</span>}
+                </button>
+              );
+            })}
           </div>
+        </div>
 
-          {/* ClickUp-style Spaces / Sections */}
-          <div>
-            <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-slate-400">
+        {/* ClickUp-style Quiet Neutral Spaces / Sections */}
+        <div>
+          {!isCollapsed ? (
+            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-slate-400">
               {scopeLabel || 'R&D Sections'}
             </div>
-            <div className="space-y-0.5">
-              {visibleSections.map((section) => {
-                const isActive = currentSection === section.id && activeView === 'tracker';
-                return (
-                  <button
-                    key={section.id}
-                    type="button"
-                    onClick={() => {
-                      onSectionChange(section.id);
-                      if (activeView !== 'tracker') onViewChange('tracker');
-                      if (window.innerWidth < 1024) onClose();
-                    }}
+          ) : (
+            <div className="mx-2 mb-2 border-t border-slate-200/80" />
+          )}
+          <div className="space-y-0.5">
+            {visibleSections.map((section) => {
+              const isActive = currentSection === section.id && activeView === 'tracker';
+              return (
+                <button
+                  key={section.id}
+                  type="button"
+                  title={isCollapsed ? section.label : undefined}
+                  aria-label={section.label}
+                  onClick={() => {
+                    onSectionChange(section.id);
+                    if (activeView !== 'tracker') onViewChange('tracker');
+                  }}
+                  className={cn(
+                    'group w-full flex items-center rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap cursor-pointer',
+                    isCollapsed ? 'justify-center p-1.5' : 'gap-2.5 px-2.5 py-1.5',
+                    isActive
+                      ? 'bg-[#EEF0FF] text-[#4338CA] font-semibold'
+                      : 'text-slate-600 hover:bg-slate-200/50 hover:text-slate-900'
+                  )}
+                >
+                  <span
                     className={cn(
-                      'w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap',
+                      'w-5 h-5 rounded-md text-[9px] font-semibold flex items-center justify-center shrink-0 tracking-tight transition-colors',
                       isActive
-                        ? 'bg-[#EEF0FF] text-[#4338CA] font-semibold'
-                        : 'text-slate-600 hover:bg-slate-100/90 hover:text-slate-900'
+                        ? 'bg-[#5B52F0] text-white'
+                        : 'bg-slate-200/70 text-slate-600 group-hover:bg-slate-200 group-hover:text-slate-800'
                     )}
                   >
-                    <span
-                      className={cn(
-                        'w-5 h-5 rounded-md text-[9px] font-bold flex items-center justify-center shrink-0 tracking-tight',
-                        isActive
-                          ? 'bg-[#5B52F0] text-white'
-                          : cn(section.badgeBg, section.badgeText)
-                      )}
-                    >
-                      {section.shortCode.slice(0, 2)}
-                    </span>
-                    <span className="truncate">{section.label}</span>
-                  </button>
-                );
-              })}
+                    {section.shortCode}
+                  </span>
+                  {!isCollapsed && <span className="truncate">{section.label}</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </nav>
+
+      {/* Utility: Arsip & Kelola Tahun */}
+      {canOpenYearManager && onOpenYearManager && (
+        <div
+          className={cn(
+            'border-t border-slate-200/75 shrink-0',
+            isCollapsed ? 'px-2 py-2' : 'px-2.5 py-2'
+          )}
+        >
+          <button
+            type="button"
+            onClick={onOpenYearManager}
+            title="Arsip & Kelola Tahun"
+            aria-label="Kelola Tahun & Backup JSON"
+            className={cn(
+              'w-full flex items-center rounded-lg text-[12.5px] font-medium text-slate-600 hover:bg-slate-200/50 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap',
+              isCollapsed ? 'justify-center p-2' : 'gap-2.5 px-2.5 py-1.5'
+            )}
+          >
+            <Archive className="w-4 h-4 text-slate-400 shrink-0" />
+            {!isCollapsed && <span className="truncate">Arsip &amp; Tahun</span>}
+          </button>
+        </div>
+      )}
+
+      {/* Flattened Quiet SLA Rate Footer */}
+      <div
+        title={`On-Time SLA Rate: ${slaCompliance.toFixed(1)}%`}
+        className={cn(
+          'border-t border-slate-200/75 shrink-0',
+          isCollapsed ? 'px-1.5 py-3 text-center' : 'px-3.5 py-3.5'
+        )}
+      >
+        {isCollapsed ? (
+          <div className="flex flex-col items-center gap-1">
+            <span className={cn('text-[11px] font-semibold tabular-nums', slaTextColor)}>
+              {Math.round(slaCompliance)}%
+            </span>
+            <div className="w-8 h-1 bg-slate-200/70 rounded-full overflow-hidden">
+              <div
+                className={cn('h-full rounded-full', slaBarColor)}
+                style={{ width: `${Math.min(100, Math.max(0, slaCompliance))}%` }}
+              />
             </div>
           </div>
-        </nav>
-
-        {/* Quiet SLA Rate Summary */}
-        <div className="p-3 border-t border-slate-200/80 shrink-0">
-          <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2.5">
+        ) : (
+          <>
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <span className="text-[11px] font-medium text-slate-500">On-Time SLA Rate</span>
-              <span className={cn('text-sm font-bold tabular-nums', slaTextColor)}>
+              <span className={cn('text-[13px] font-semibold tabular-nums', slaTextColor)}>
                 {slaCompliance.toFixed(1)}%
               </span>
             </div>
-            <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+            <div className="w-full h-1.5 bg-slate-200/70 rounded-full overflow-hidden">
               <div
                 className={cn('h-full rounded-full transition-all duration-300', slaBarColor)}
                 style={{ width: `${Math.min(100, Math.max(0, slaCompliance))}%` }}
               />
             </div>
-          </div>
-        </div>
-      </aside>
-    </>
+          </>
+        )}
+      </div>
+    </aside>
   );
 }

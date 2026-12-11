@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Complexity, Project, Section, SLA_STEPS, UserAccount } from '../types';
+import { Complexity, Project, ReportDocumentEntry, Section, SLA_STEPS, UserAccount } from '../types';
 import {
   X,
   CheckCircle2,
@@ -14,11 +14,17 @@ import {
   History,
   ChevronDown,
   ChevronUp,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import {
+  applyTargetDateChange,
   cn,
   extractPICs,
+  extractYearFromDate,
+  getActiveStepCounts,
   getDefaultTargetDates,
+  getEffectiveProjectStatus,
   getProjectKPI,
   getWorkingDaysDelayed,
   normalizeActualDates,
@@ -35,8 +41,14 @@ import {
 interface ProjectModalProps {
   project: Project | null;
   onClose: () => void;
-  onUpdateProject?: (project: Project) => void;
-  onDeleteProject?: (projectId: string) => void;
+  onUpdateProject?: (project: Project) => Promise<void> | void;
+  onDeleteProject?: (projectId: string) => Promise<void> | void;
+  onValidateDuplicateCode?: (
+    kodeProject: string,
+    section: Section,
+    year: string,
+    excludeId?: string
+  ) => Promise<boolean>;
   lockedSection?: Exclude<Section, 'All'>;
   lockedPicKey?: string;
   teamUsers?: UserAccount[];
@@ -64,6 +76,7 @@ export function ProjectModal({
   onClose,
   onUpdateProject,
   onDeleteProject,
+  onValidateDuplicateCode,
   lockedSection,
   lockedPicKey,
   teamUsers = USER_ACCOUNTS,
@@ -72,6 +85,9 @@ export function ProjectModal({
   const [activeTab, setActiveTab] = useState<ModalTab>('timeline');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
   const [compactCompleted, setCompactCompleted] = useState(true);
   const [expandedStepIndices, setExpandedStepIndices] = useState<Record<number, boolean>>({});
@@ -96,6 +112,9 @@ export function ProjectModal({
         : {}),
       skippedSteps: { ...(p.skippedSteps || {}) },
       extendedSteps: { ...(p.extendedSteps || {}) },
+      ...(p.reportDocuments
+        ? { reportDocuments: p.reportDocuments.map((d) => ({ ...d })) }
+        : {}),
       notes: p.notes || '',
     };
   };
@@ -105,6 +124,8 @@ export function ProjectModal({
       const isDifferentProject = prevProjectIdRef.current !== project.id;
       prevProjectIdRef.current = project.id;
       setDraft(normalizeForDraft(project));
+      setIsDirty(false);
+      setSaveError('');
       setShowUnsavedConfirm(false);
       setPicError('');
       if (isDifferentProject) {
@@ -121,14 +142,11 @@ export function ProjectModal({
     } else {
       prevProjectIdRef.current = null;
       setDraft(null);
+      setIsDirty(false);
+      setSaveError('');
       setShowUnsavedConfirm(false);
     }
   }, [project]);
-
-  const isDirty = useMemo(() => {
-    if (!project || !draft) return false;
-    return JSON.stringify(draft) !== JSON.stringify(normalizeForDraft(project));
-  }, [project, draft]);
 
   const targetDates = useMemo(() => {
     if (!draft) return [];
@@ -147,6 +165,8 @@ export function ProjectModal({
     forcedStatus?: Project['status'] | 'Recalculate'
   ) => {
     setSavedNotice(false);
+    setSaveError('');
+    setIsDirty(true);
     setDraft((prev) => {
       if (!prev) return prev;
       return recalculateProjectMetrics({ ...prev, ...patch }, forcedStatus);
@@ -155,6 +175,8 @@ export function ProjectModal({
 
   const updateDraftField = (patch: Partial<Project>) => {
     setSavedNotice(false);
+    setSaveError('');
+    setIsDirty(true);
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
   };
 
@@ -219,7 +241,9 @@ export function ProjectModal({
     const upper = picKey.trim().toUpperCase();
     if (lockedPicKey && upper === lockedPicKey.trim().toUpperCase()) return;
     setPicError('');
+    setSaveError('');
     setSavedNotice(false);
+    setIsDirty(true);
     setDraft((prev) => {
       if (!prev) return prev;
       const current = extractPICs(prev.pic);
@@ -239,8 +263,8 @@ export function ProjectModal({
     });
   };
 
-  const handleSaveChanges = () => {
-    if (!draft || !project || !onUpdateProject) return;
+  const handleSaveChanges = async () => {
+    if (!draft || !project || !onUpdateProject || isSaving) return;
 
     const picTokens = extractPICs(draft.pic);
     if (lockedPicKey) {
@@ -266,42 +290,111 @@ export function ProjectModal({
       const added = uniquePics.filter((p) => !prevPics.includes(p));
       const fromLabel = removed.length > 0 ? removed.join(', ') : prevPics.join(', ') || 'TBD';
       const toLabel = added.length > 0 ? added.join(', ') : uniquePics.join(', ');
-      const completedCount = draft.steps.filter(Boolean).length;
+      const { completed: completedCount, active: activeCount } = getActiveStepCounts(draft);
       const handoverLine = buildHandoverNote(
         fromLabel,
         toLabel,
         completedCount,
-        draft.steps.length,
+        activeCount,
         handoverReason
       );
       nextNotes = nextNotes ? `${nextNotes}\n${handoverLine}` : handoverLine;
       setHandoverReason('');
     }
 
+    const cleanedReportDocs = draft.reportDocuments
+      ? draft.reportDocuments
+          .map((d) => ({
+            ...d,
+            name: d.name.trim(),
+            revisions: Math.max(0, Math.floor(Number(d.revisions) || 0)),
+          }))
+          .filter((d) => d.name.length > 0)
+      : undefined;
+
+    const syncedDocRevisions =
+      cleanedReportDocs && cleanedReportDocs.length > 0
+        ? Math.max(...cleanedReportDocs.map((d) => d.revisions))
+        : Math.max(0, Math.floor(Number(draft.documentRevisions) || 0));
+
+    const nextKode = draft.kodeProject.trim().toUpperCase() || project.kodeProject;
+    const nextSection: Exclude<Section, 'All'> =
+      lockedSection || (draft.section === 'All' ? 'MTPP' : draft.section);
+    const nextYear = extractYearFromDate(draft.targetPenyelesaian) || draft.year || project.year || '';
+    const origYear = extractYearFromDate(project.targetPenyelesaian) || project.year || '';
+
+    const identityChanged =
+      nextKode !== (project.kodeProject || '').trim().toUpperCase() ||
+      nextSection !== project.section ||
+      nextYear !== origYear;
+
     const finalDraft: Project = {
       ...draft,
-      kodeProject: draft.kodeProject.trim().toUpperCase() || project.kodeProject,
+      kodeProject: nextKode,
       namaProject: draft.namaProject.trim() || project.namaProject,
-      section: lockedSection || (draft.section === 'All' ? 'MTPP' : draft.section),
+      section: nextSection,
       pic: uniquePics.join(', '),
       picKeys: uniquePics,
       requestBy: draft.requestBy.trim() || 'INTERNAL',
+      documentRevisions: syncedDocRevisions,
+      reportDocuments:
+        cleanedReportDocs && cleanedReportDocs.length > 0 ? cleanedReportDocs : undefined,
       notes: nextNotes,
     };
 
-    onUpdateProject(finalDraft);
-    setShowUnsavedConfirm(false);
-    setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 2000);
+    setIsSaving(true);
+    setSaveError('');
+    try {
+      if (identityChanged && onValidateDuplicateCode && nextYear) {
+        const isDuplicate = await onValidateDuplicateCode(nextKode, nextSection, nextYear, project.id);
+        if (isDuplicate) {
+          setSaveError(
+            `Kode proyek "${nextKode}" sudah terdaftar di Section ${nextSection} tahun ${nextYear}. Gunakan kode proyek yang unik.`
+          );
+          setActiveTab('info');
+          return;
+        }
+      }
+      await onUpdateProject(finalDraft);
+      setIsDirty(false);
+      setShowUnsavedConfirm(false);
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 2000);
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Gagal menyimpan perubahan. Silakan coba lagi.'
+      );
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const requestClose = () => {
+    if (isSaving) return;
     if (isDirty) {
       setShowUnsavedConfirm(true);
       return;
     }
     onClose();
   };
+
+  useEffect(() => {
+    if (!project) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (showUnsavedConfirm) {
+          setShowUnsavedConfirm(false);
+        } else if (showDeleteConfirm) {
+          setShowDeleteConfirm(false);
+        } else {
+          requestClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [project, isDirty, isSaving, showUnsavedConfirm, showDeleteConfirm]);
 
   const handleToggleHoldCancel = () => {
     if (!draft) return;
@@ -310,20 +403,11 @@ export function ProjectModal({
   };
 
   const handleTargetCompletionChange = (val: string) => {
-    if (!draft) return;
-    const hasActiveExtends =
-      Object.values(draft.extendedSteps || {}).some(Boolean) ||
-      Boolean(draft.extendHistory && draft.extendHistory.length > 0);
-    const shouldSnapshotInitial =
-      hasActiveExtends &&
-      !draft.initialTargetDate &&
-      Boolean(draft.targetPenyelesaian) &&
-      Boolean(val) &&
-      val !== draft.targetPenyelesaian;
-    updateDraftRecalculated({
-      targetPenyelesaian: val,
-      ...(shouldSnapshotInitial ? { initialTargetDate: draft.targetPenyelesaian } : {}),
-    });
+    if (!draft || !val) return;
+    setSavedNotice(false);
+    setSaveError('');
+    setIsDirty(true);
+    setDraft((prev) => (prev ? applyTargetDateChange(prev, val) : prev));
   };
 
   const handleDateChange = (index: number, val: string) => {
@@ -409,7 +493,8 @@ export function ProjectModal({
   if (!project || !draft) return null;
 
   const actualDatesMap = normalizeActualDates(draft.actualDates);
-  const completedStepsCount = draft.steps.filter(Boolean).length;
+  const { completed: completedStepsCount, active: activeStepsTotal } = getActiveStepCounts(draft);
+  const effectiveStatus = getEffectiveProjectStatus(draft);
   const complexityDotColor =
     draft.kategori === 'Heavy'
       ? 'bg-red-500'
@@ -710,12 +795,12 @@ export function ProjectModal({
         <div className="flex items-center gap-2 min-w-0">
           <h3 className="text-xs font-bold text-slate-700">14-Step SLA Timeline</h3>
           <span className="hidden sm:inline text-[11px] text-slate-500 tabular-nums">
-            · {completedStepsCount}/{draft.steps.length} selesai
+            · {completedStepsCount}/{activeStepsTotal} selesai
           </span>
         </div>
 
         <span className="sm:hidden text-[11px] text-slate-500 tabular-nums shrink-0">
-          {completedStepsCount}/{draft.steps.length} selesai
+          {completedStepsCount}/{activeStepsTotal} selesai
         </span>
 
         {completedOrSkippedCount > 0 && (
@@ -1262,36 +1347,176 @@ export function ProjectModal({
           )}
         </div>
 
-        {/* Basic Principle (Doc Revisions) */}
-        <div className="sm:col-span-2 bg-white p-3 sm:p-3.5 rounded-xl border border-slate-200/90 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <label
-              htmlFor="doc-revisions-input"
-              className="text-[11px] font-semibold text-slate-600 block"
-            >
-              Basic Principle (Doc Revisions)
-            </label>
-            <span className="text-[11px] text-slate-400">
-              Jumlah revisi dokumen kualitas proyek
-            </span>
+        {/* Basic Principle & Daftar Dokumen 3B (Report Accuracy) */}
+        <div className="sm:col-span-2 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200/90 space-y-3">
+          <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2.5">
+            <div className="flex-1 min-w-0">
+              <div className="text-[11px] font-semibold text-slate-700">
+                Basic Principle — Daftar Dokumen &amp; Revisi (3B)
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Catat jenis dokumen kualitas (LHP, IK, Rancangan Mutu, dll.) beserta jumlah revisinya. Target ≤ 1 revisi per dokumen.
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <span
+                className={cn(
+                  'text-base sm:text-lg font-bold tabular-nums',
+                  getKpiScoreTone(projectKPI.basic)
+                )}
+              >
+                {projectKPI.basic}%
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const current = draft.reportDocuments || [];
+                  const nextDoc: ReportDocumentEntry = {
+                    id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    name: current.length === 0 ? 'LHP' : '',
+                    revisions: current.length === 0 ? draft.documentRevisions || 0 : 0,
+                  };
+                  const nextDocs = [...current, nextDoc];
+                  updateDraftField({
+                    reportDocuments: nextDocs,
+                    documentRevisions: Math.max(0, ...nextDocs.map((d) => d.revisions)),
+                  });
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-[#4338CA] bg-[#EEF0FF] hover:bg-[#E4E7FF] transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Tambah Dokumen
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-3 shrink-0">
-            <input
-              id="doc-revisions-input"
-              type="number"
-              min="0"
-              value={draft.documentRevisions || 0}
-              onChange={(e) =>
-                updateDraftField({
-                  documentRevisions: Math.max(0, parseInt(e.target.value, 10) || 0),
-                })
-              }
-              className="w-18 text-sm text-center px-2 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 tabular-nums"
-            />
-            <span className={cn('text-base sm:text-lg font-bold tabular-nums w-12 text-right', getKpiScoreTone(projectKPI.basic))}>
-              {projectKPI.basic}%
-            </span>
+
+          {/* Quick-add document type presets */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10.5px] font-medium text-slate-400 mr-0.5">Cepat tambah:</span>
+            {['LHP', 'IK', 'Rancangan Mutu', 'LHP Panel Test', 'LHP Shelf Life'].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => {
+                  const current = draft.reportDocuments || [];
+                  const nextDoc: ReportDocumentEntry = {
+                    id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    name: preset,
+                    revisions: 0,
+                  };
+                  const nextDocs = [...current, nextDoc];
+                  updateDraftField({
+                    reportDocuments: nextDocs,
+                    documentRevisions: Math.max(0, ...nextDocs.map((d) => d.revisions)),
+                  });
+                }}
+                className="px-2 py-0.5 rounded-md border border-slate-200 bg-[#FBFBFD] hover:bg-slate-100 text-[10.5px] font-medium text-slate-600 transition-colors cursor-pointer"
+              >
+                + {preset}
+              </button>
+            ))}
           </div>
+
+          {draft.reportDocuments && draft.reportDocuments.length > 0 ? (
+            <div className="space-y-2" data-testid="report-documents-list">
+              {draft.reportDocuments.map((doc, idx) => {
+                const isPass = (doc.revisions || 0) <= 1;
+                return (
+                  <div
+                    key={doc.id}
+                    className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-2.5 rounded-lg bg-[#F7F8FA] border border-slate-200/80"
+                  >
+                    <input
+                      type="text"
+                      aria-label={`Nama dokumen 3B #${idx + 1}`}
+                      value={doc.name}
+                      onChange={(e) => {
+                        const nextDocs = (draft.reportDocuments || []).map((item, i) =>
+                          i === idx ? { ...item, name: e.target.value } : item
+                        );
+                        updateDraftField({ reportDocuments: nextDocs });
+                      }}
+                      placeholder="Jenis dokumen (mis. LHP, IK, Rancangan Mutu)"
+                      className="flex-1 min-w-[160px] px-2.5 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-slate-800 focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
+                    />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <label
+                        htmlFor={`doc-rev-${doc.id}`}
+                        className="text-[10.5px] font-medium text-slate-500"
+                      >
+                        Revisi
+                      </label>
+                      <input
+                        id={`doc-rev-${doc.id}`}
+                        type="number"
+                        min="0"
+                        value={doc.revisions}
+                        onChange={(e) => {
+                          const rev = Math.max(0, parseInt(e.target.value, 10) || 0);
+                          const nextDocs = (draft.reportDocuments || []).map((item, i) =>
+                            i === idx ? { ...item, revisions: rev } : item
+                          );
+                          updateDraftField({
+                            reportDocuments: nextDocs,
+                            documentRevisions: Math.max(0, ...nextDocs.map((d) => d.revisions)),
+                          });
+                        }}
+                        className="w-16 text-xs text-center font-semibold px-2 py-1.5 border border-slate-200 rounded-md bg-white tabular-nums focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
+                      />
+                      <span
+                        className={cn(
+                          'text-[10.5px] font-semibold px-2 py-1 rounded-md tabular-nums w-12 text-center',
+                          isPass
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+                            : 'bg-rose-50 text-rose-700 border border-rose-200/80'
+                        )}
+                      >
+                        {isPass ? '100%' : '0%'}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Hapus dokumen ${doc.name || `#${idx + 1}`}`}
+                        onClick={() => {
+                          const nextDocs = (draft.reportDocuments || []).filter((_, i) => i !== idx);
+                          updateDraftField({
+                            reportDocuments: nextDocs.length > 0 ? nextDocs : undefined,
+                            documentRevisions:
+                              nextDocs.length > 0
+                                ? Math.max(0, ...nextDocs.map((d) => d.revisions))
+                                : 0,
+                          });
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-3 pt-1 border-t border-slate-100">
+              <label
+                htmlFor="doc-revisions-input"
+                className="text-[11px] text-slate-500"
+              >
+                Default 1 dokumen (<strong className="text-slate-700">LHP</strong>) saat export IPP · Jumlah revisi:
+              </label>
+              <input
+                id="doc-revisions-input"
+                type="number"
+                min="0"
+                value={draft.documentRevisions || 0}
+                onChange={(e) =>
+                  updateDraftField({
+                    documentRevisions: Math.max(0, parseInt(e.target.value, 10) || 0),
+                  })
+                }
+                className="w-18 text-xs text-center font-semibold px-2 py-1.5 border border-slate-200 rounded-lg focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 tabular-nums"
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -1323,7 +1548,7 @@ export function ProjectModal({
             <span className="hidden sm:inline shrink-0">{draft.kategori}</span>
             <span aria-hidden="true">·</span>
             <span className="font-semibold text-slate-700 tabular-nums shrink-0">
-              {draft.status === 'Hold/Cancel' ? 100 : draft.progress}%
+              {effectiveStatus === 'Hold/Cancel' ? 100 : draft.progress}%
             </span>
           </div>
 
@@ -1362,7 +1587,7 @@ export function ProjectModal({
                   <span className="font-semibold text-slate-700">Req:</span> {draft.requestBy}
                 </span>
                 <span>
-                  <span className="font-semibold text-slate-700">Status:</span> {draft.status}
+                  <span className="font-semibold text-slate-700">Status:</span> {effectiveStatus}
                 </span>
               </div>
             </div>
@@ -1416,23 +1641,23 @@ export function ProjectModal({
                 <div className="flex items-center justify-between text-[10px] font-semibold text-slate-400 mb-1">
                   <span>Overall Progress</span>
                   <span className="text-slate-700 tabular-nums">
-                    {draft.status === 'Hold/Cancel' ? 100 : draft.progress}%
+                    {effectiveStatus === 'Hold/Cancel' ? 100 : draft.progress}%
                   </span>
                 </div>
                 <div className="w-full h-1.5 bg-slate-200/80 rounded-full overflow-hidden">
                   <div
                     className={cn(
                       'h-full rounded-full transition-all duration-300',
-                      draft.status === 'Hold/Cancel'
+                      effectiveStatus === 'Hold/Cancel'
                         ? 'bg-slate-400'
-                        : draft.status === 'Overdue'
+                        : effectiveStatus === 'Overdue'
                         ? 'bg-rose-500'
-                        : draft.status === 'Completed' || draft.progress === 100
+                        : effectiveStatus === 'Completed' || draft.progress === 100
                         ? 'bg-emerald-500'
                         : 'bg-amber-500'
                     )}
                     style={{
-                      width: `${draft.status === 'Hold/Cancel' ? 100 : draft.progress}%`,
+                      width: `${effectiveStatus === 'Hold/Cancel' ? 100 : draft.progress}%`,
                     }}
                   />
                 </div>
@@ -1461,7 +1686,7 @@ export function ProjectModal({
               <ListChecks className="w-3.5 h-3.5" />
               SLA Timeline
               <span className="text-[11px] font-medium text-slate-400 tabular-nums">
-                ({completedStepsCount}/{draft.steps.length})
+                ({completedStepsCount}/{activeStepsTotal})
               </span>
             </button>
             <button
@@ -1551,6 +1776,17 @@ export function ProjectModal({
           </div>
         )}
 
+        {/* Inline Save Error */}
+        {saveError && (
+          <div
+            role="alert"
+            className="px-3.5 sm:px-5 py-2.5 bg-rose-50 border-t border-rose-200 flex items-center gap-2 text-xs font-medium text-rose-700 shrink-0"
+          >
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{saveError}</span>
+          </div>
+        )}
+
         {/* Footer with Explicit Save (1 Write per Save) */}
         <div className="px-3.5 sm:px-5 py-2.5 sm:py-3.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-slate-200/90 bg-white flex items-center justify-between gap-2 shrink-0">
           <div>
@@ -1559,11 +1795,21 @@ export function ProjectModal({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      onDeleteProject(project.id);
-                      onClose();
+                    disabled={isSaving}
+                    onClick={async () => {
+                      setIsSaving(true);
+                      try {
+                        await onDeleteProject(project.id);
+                        onClose();
+                      } catch (err) {
+                        setSaveError(
+                          err instanceof Error ? err.message : 'Gagal menghapus proyek.'
+                        );
+                      } finally {
+                        setIsSaving(false);
+                      }
                     }}
-                    className="px-2.5 sm:px-3 py-1.5 bg-rose-600 text-white text-xs font-semibold rounded-lg hover:bg-rose-700 transition-colors cursor-pointer"
+                    className="px-2.5 sm:px-3 py-1.5 bg-rose-600 text-white text-xs font-semibold rounded-lg hover:bg-rose-700 disabled:opacity-50 transition-colors cursor-pointer"
                   >
                     Hapus
                   </button>
@@ -1581,7 +1827,7 @@ export function ProjectModal({
                   onClick={() => setShowDeleteConfirm(true)}
                   className="px-2.5 sm:px-3 py-1.5 bg-rose-50 text-rose-600 text-xs font-semibold rounded-lg hover:bg-rose-100 transition-colors cursor-pointer"
                 >
-                  Delete
+                  Hapus
                 </button>
               ))}
           </div>
@@ -1601,13 +1847,15 @@ export function ProjectModal({
             </button>
             <button
               type="button"
-              disabled={!isDirty}
+              disabled={!isDirty || isSaving}
               onClick={handleSaveChanges}
               className="px-3.5 sm:px-4 py-2 bg-[#5B52F0] text-white text-xs font-semibold rounded-lg hover:bg-[#4C43DB] disabled:bg-slate-300 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" />
-              <span className="sm:hidden">Simpan</span>
-              <span className="hidden sm:inline">Simpan Perubahan</span>
+              <span className="sm:hidden">{isSaving ? 'Menyimpan...' : 'Simpan'}</span>
+              <span className="hidden sm:inline">
+                {isSaving ? 'Menyimpan...' : 'Simpan Perubahan'}
+              </span>
             </button>
           </div>
         </div>

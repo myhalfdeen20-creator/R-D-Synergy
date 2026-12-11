@@ -4,6 +4,7 @@ import autoTable from 'jspdf-autotable';
 import { Project, Role, Section, EmployeeSupportData, SLA_STEPS } from './types';
 import {
   getProjectKPI,
+  getEffectiveProjectStatus,
   buildCumulativeMonthlyKPI,
   MONTHS,
   extractYearFromDate,
@@ -109,12 +110,6 @@ function resolveGroupTitle(groupKey: string): string {
   return GROUP_TITLES[groupKey] || groupKey;
 }
 
-function getStageColLetter(stageIdx: number): string {
-  // 0->I, 1->J, 2->K, 3->L, 4->M, 5->N(PT1)/O(PT2), 6->P, 7->Q, 8->R, 9->S, 10->T, 11->U, 12->V, 13->W
-  const letters = ['I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W'];
-  return letters[stageIdx] || 'I';
-}
-
 function getStageColNumber(stageIdx: number): number {
   // B=2..H=8, I=9(S1), J=10(S2), K=11(S3), L=12(S4), M=13(S5), N=14(S6a), O=15(S6b), P=16(S7)..W=23(S14)
   return stageIdx <= 5 ? 9 + stageIdx : 10 + stageIdx;
@@ -132,11 +127,15 @@ function getStatusRowFill(status: Project['status'], sheetType: 'MAIN' | 'ADDITI
   return null;
 }
 
-function formatExcelNote(comment: string): string {
+function formatExcelNote(comment: string, sectionScope: Section): string {
   const trimmed = comment.trim();
   if (!trimmed) return '';
   if (/^(?!actual\b)[^\n:]+:\s*\r?\n/i.test(trimmed)) return trimmed;
-  return `melia.ningtyas:\n${trimmed}`;
+  // Section 10.10 reference MTPP workbook expects author prefix on MTPP notes; other sections stay clean.
+  if (sectionScope === 'MTPP') {
+    return `melia.ningtyas:\n${trimmed}`;
+  }
+  return trimmed;
 }
 
 function buildSection10Sheet(
@@ -419,7 +418,7 @@ function buildSection10Sheet(
           cell.numFmt = DATE_NUM_FMT;
           if (stageFill) cell.fill = stageFill;
           if (comment && !extendCommentTargetIdx.has(sIdx)) {
-            cell.note = formatExcelNote(comment);
+            cell.note = formatExcelNote(comment, sectionScope);
           }
         } else if (comment && !skipped[sIdx]) {
           // Shelf-life / text-valued stage cell (e.g. S7)
@@ -640,7 +639,7 @@ function buildSection10Sheet(
               if (extScheduledFill) cell.fill = extScheduledFill;
               cell.font = { name: 'Calibri', size: baseFontSize, bold: true, color: { argb: 'FF1F4E79' } };
               if (extendCommentTargetIdx.get(sIdx) === extIdx && stageComments[sIdx]) {
-                cell.note = formatExcelNote(stageComments[sIdx]);
+                cell.note = formatExcelNote(stageComments[sIdx], sectionScope);
               }
             } else {
               cell.value = '';
@@ -775,17 +774,26 @@ function buildSection10Sheet(
   const countBy = (statusPred: (p: Project) => boolean, kat?: Project['kategori']) =>
     sheetProjects.filter((p) => statusPred(p) && (!kat || p.kategori === kat)).length;
 
-  const closedH = countBy((p) => p.status === 'Completed', 'Heavy');
-  const closedM = countBy((p) => p.status === 'Completed', 'Medium');
-  const closedE = countBy((p) => p.status === 'Completed', 'Easy');
+  const closedH = countBy((p) => getEffectiveProjectStatus(p) === 'Completed', 'Heavy');
+  const closedM = countBy((p) => getEffectiveProjectStatus(p) === 'Completed', 'Medium');
+  const closedE = countBy((p) => getEffectiveProjectStatus(p) === 'Completed', 'Easy');
   const closedTotal = closedH + closedM + closedE;
 
-  const ongoingH = countBy((p) => p.status === 'On-Going' || p.status === 'Overdue', 'Heavy');
-  const ongoingM = countBy((p) => p.status === 'On-Going' || p.status === 'Overdue', 'Medium');
-  const ongoingE = countBy((p) => p.status === 'On-Going' || p.status === 'Overdue', 'Easy');
+  const ongoingH = countBy((p) => {
+    const eff = getEffectiveProjectStatus(p);
+    return eff === 'On-Going' || eff === 'Overdue';
+  }, 'Heavy');
+  const ongoingM = countBy((p) => {
+    const eff = getEffectiveProjectStatus(p);
+    return eff === 'On-Going' || eff === 'Overdue';
+  }, 'Medium');
+  const ongoingE = countBy((p) => {
+    const eff = getEffectiveProjectStatus(p);
+    return eff === 'On-Going' || eff === 'Overdue';
+  }, 'Easy');
   const ongoingTotal = ongoingH + ongoingM + ongoingE;
 
-  const holdTotal = countBy((p) => p.status === 'Hold/Cancel');
+  const holdTotal = countBy((p) => getEffectiveProjectStatus(p) === 'Hold/Cancel');
   const grandTotal = closedTotal + ongoingTotal + holdTotal;
 
   // Section 10.9 row offsets: MAIN starts at lastDataRow + 4 (row 53), ADDITIONAL at lastDataRow + 2 (row 131)
@@ -1108,7 +1116,7 @@ export function exportToPDF(projects: Project[], role: Role, year: string = 'All
       p.section,
       p.kategori,
       p.pic,
-      p.status,
+      getEffectiveProjectStatus(p),
       `${p.progress}%`,
       p.targetPenyelesaian ? formatTargetDate(p.targetPenyelesaian) : p.targetNote || '—',
       p.delayDays,

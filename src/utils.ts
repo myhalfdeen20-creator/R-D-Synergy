@@ -164,6 +164,22 @@ export function getEffectiveProjectStatus(
   return byDelay;
 }
 
+export function getActiveStepCounts(
+  project: Pick<Project, 'steps' | 'skippedSteps'>
+): { active: number; completed: number } {
+  const skipped = project.skippedSteps || {};
+  const steps = Array.isArray(project.steps) ? project.steps : [];
+  let active = 0;
+  let completed = 0;
+  for (let i = 0; i < SLA_STEPS.length; i++) {
+    if (!skipped[i]) {
+      active++;
+      if (steps[i]) completed++;
+    }
+  }
+  return { active, completed };
+}
+
 export function getExtendDelayDays(project: Project): number {
   let maxHistoryDelay = 0;
   if (Array.isArray(project.extendHistory)) {
@@ -180,11 +196,10 @@ export function getExtendDelayDays(project: Project): number {
     isValidISODate(project.initialTargetDate) &&
     isValidISODate(project.targetPenyelesaian)
   ) {
-    const start = new Date(`${project.initialTargetDate.slice(0, 10)}T00:00:00Z`).getTime();
-    const end = new Date(`${project.targetPenyelesaian.slice(0, 10)}T00:00:00Z`).getTime();
-    if (end > start) {
-      targetShiftDays = Math.round((end - start) / (1000 * 60 * 60 * 24));
-    }
+    targetShiftDays = getWorkingDaysDelayed(
+      project.initialTargetDate,
+      project.targetPenyelesaian
+    );
   }
   return Math.max(0, maxHistoryDelay, targetShiftDays);
 }
@@ -296,17 +311,143 @@ export function recalculateProjectMetrics(
   };
 }
 
+/**
+ * Safely updates `targetPenyelesaian` while preserving an immutable snapshot of
+ * `initialTargetDate` (and `initialTargetDates`) so inline table edits and modal
+ * edits stay 100% synchronized.
+ */
+export function applyTargetDateChange(project: Project, nextTargetDate: string): Project {
+  if (!nextTargetDate) return project;
+  const currentTarget = (project.targetPenyelesaian || '').slice(0, 10);
+  const cleanNext = nextTargetDate.slice(0, 10);
+  const preserveInitial =
+    !project.initialTargetDate &&
+    currentTarget &&
+    cleanNext !== currentTarget &&
+    isValidISODate(currentTarget);
+
+  const nextProject: Project = {
+    ...project,
+    ...(preserveInitial
+      ? {
+          initialTargetDate: currentTarget,
+          initialTargetDates:
+            project.initialTargetDates ||
+            (project.targetDates
+              ? { ...project.targetDates }
+              : getDefaultTargetDates(currentTarget)),
+        }
+      : {}),
+    targetPenyelesaian: cleanNext,
+  };
+
+  return recalculateProjectMetrics(nextProject);
+}
+
+/**
+ * Canonical Single Source of Truth for a project's actual completion date:
+ * highest completed non-skipped SLA stage date, falling back to `targetPenyelesaian`.
+ */
+export function resolveProjectCompletionDate(project: Project): string {
+  const actuals = normalizeActualDates(project.actualDates);
+  const skipped = project.skippedSteps || {};
+
+  for (let i = SLA_STEPS.length - 1; i >= 0; i--) {
+    if (!skipped[i] && actuals[i] && isValidISODate(actuals[i])) {
+      return actuals[i].slice(0, 10);
+    }
+  }
+  if (project.targetPenyelesaian && isValidISODate(project.targetPenyelesaian)) {
+    return project.targetPenyelesaian.slice(0, 10);
+  }
+  return '';
+}
+
+/**
+ * Canonical 10 stages evaluated for Sistem Compliance (IPP 3A),
+ * excluding S9 (idx 8), S11 (idx 10), S12 (idx 11), and S14 (idx 13).
+ */
+export const COMPLIANCE_STAGE_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 9, 12] as const;
+
+export function diffCalendarDays(startIso?: string, endIso?: string): number | null {
+  if (!startIso || !endIso || !isValidISODate(startIso) || !isValidISODate(endIso)) return null;
+  const [sy, sm, sd] = startIso.slice(0, 10).split('-').map(Number);
+  const [ey, em, ed] = endIso.slice(0, 10).split('-').map(Number);
+  const s = Date.UTC(sy, sm - 1, sd);
+  const e = Date.UTC(ey, em - 1, ed);
+  return Math.round((e - s) / 86400000);
+}
+
+export function resolveProjectBriefingDate(project: Project): string {
+  const initTargets = project.initialTargetDates || {};
+  const targets = project.targetDates || {};
+  const actuals = normalizeActualDates(project.actualDates);
+
+  if (initTargets[0] && isValidISODate(initTargets[0])) return initTargets[0].slice(0, 10);
+  if (targets[0] && isValidISODate(targets[0])) return targets[0].slice(0, 10);
+  if (actuals[0] && isValidISODate(actuals[0])) return actuals[0].slice(0, 10);
+
+  const candidates: string[] = [];
+  for (let i = 0; i < SLA_STEPS.length; i++) {
+    const d = initTargets[i] || targets[i] || actuals[i];
+    if (d && isValidISODate(d)) candidates.push(d.slice(0, 10));
+  }
+  candidates.sort();
+  return candidates[0] || '';
+}
+
+/**
+ * Resolves the canonical KPI month-grouping date for a project:
+ * Always uses `targetPenyelesaian` (matching Productivity & IPP month grouping),
+ * falling back to actual completion date only when `targetPenyelesaian` is missing.
+ */
+export function resolveProjectKpiDate(project: Project): string {
+  if (project.targetPenyelesaian && isValidISODate(project.targetPenyelesaian)) {
+    return project.targetPenyelesaian.slice(0, 10);
+  }
+  return resolveProjectCompletionDate(project);
+}
+
+/**
+ * Canonical Closed (Completed + Hold/Cancel) projects selector shared by Performance KPI,
+ * SupportDataForm (Productivity counter & Cost Trial quick-pick), and IPP Excel Export,
+ * grouped by `targetPenyelesaian` month.
+ */
+export function getCompletedKpiProjectsForMonth(
+  projects: Project[],
+  empName: string,
+  targetYear?: string,
+  targetMonth?: string
+): Project[] {
+  const normalizedEmp = empName.trim().toUpperCase();
+  if (!normalizedEmp) return [];
+  const mIdx = targetMonth ? MONTHS.indexOf(targetMonth) + 1 : 0;
+  const mStr = mIdx > 0 ? mIdx.toString().padStart(2, '0') : '';
+
+  return projects.filter((p) => {
+    const pics = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
+    if (!pics.includes(normalizedEmp)) return false;
+    const effectiveStatus = getEffectiveProjectStatus(p);
+    if (effectiveStatus !== 'Completed' && effectiveStatus !== 'Hold/Cancel') return false;
+
+    const kpiDate = resolveProjectKpiDate(p);
+    if (!kpiDate || !kpiDate.includes('-')) return false;
+
+    const [yr, mo] = kpiDate.split('-');
+    if (targetYear && targetYear !== 'All' && yr !== targetYear) return false;
+    if (mStr && mo !== mStr) return false;
+    return true;
+  });
+}
+
+/**
+ * IPP Benefit & Sensoric rule: any non-empty text (excluding empty `Other:`) scores 100% (index 1).
+ */
 export function getQualitativeResultScore(result?: string): number {
   if (!result) return 0;
   const trimmed = result.trim();
   if (!trimmed) return 0;
-  if (trimmed === 'Accepted') return 100;
-  if (trimmed === 'Not significant different') return 75;
-  if (trimmed === 'Need Improvement') return 40;
-  if (trimmed.startsWith('Other:')) {
-    const detail = trimmed.slice('Other:'.length).trim();
-    return detail.length > 0 ? 100 : 0;
-  }
+  if (/^other:\s*$/i.test(trimmed)) return 0;
   return 100;
 }
 
@@ -334,6 +475,8 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
   const isFinished =
     project.status === 'Completed' || (activeStepCount > 0 && completedActiveSteps === activeStepCount);
 
+  const referenceTarget = project.initialTargetDate || project.targetPenyelesaian;
+
   // 1. Timeline Accuracy: only awarded for finished projects; respects skippedSteps and falls back to delayDays for legacy completed records without stage dates
   let timelineScore = 0;
   if (isFinished) {
@@ -344,7 +487,6 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
         break;
       }
     }
-    const referenceTarget = project.initialTargetDate || project.targetPenyelesaian;
     if (
       lastActual &&
       referenceTarget &&
@@ -357,25 +499,75 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
     }
   }
 
-  // 2. Benefit
+  // 2. Benefit (IPP rule: any non-empty result = 100%)
   const benefitScore = getQualitativeResultScore(project.benefitResult);
 
-  // 3. Sensoric Test level
+  // 3. Sensoric Test level (IPP rule: any non-empty result = 100%)
   const sensoricScore = getQualitativeResultScore(project.sensoricResult);
 
-  // 4. Speed
-  const speedScore = (project.delayDays || 0) <= 0 ? 100 : 0;
+  // 4. Speed (IPP rule: calendar-day actualDuration <= stdDuration)
+  const briefingDate = resolveProjectBriefingDate(project);
+  const completionDate = resolveProjectCompletionDate(project);
+  const stdDurationDays = diffCalendarDays(briefingDate, referenceTarget);
+  const actualDurationDays = diffCalendarDays(briefingDate, completionDate);
+  const speedScore =
+    stdDurationDays !== null && actualDurationDays !== null
+      ? actualDurationDays <= stdDurationDays
+        ? 100
+        : 0
+      : isFinished
+      ? timelineScore
+      : (project.delayDays || 0) <= 0
+      ? 100
+      : 0;
 
-  // 5. Sistem Compliance
+  // 5. Sistem Compliance (IPP 3A rule: evaluate only the 10 designated stages, excluding S9/S11/S12/S14, plus optional PT2)
   let complianceSum = 0;
   let complianceCount = 0;
-  for (let i = 0; i < SLA_STEPS.length; i++) {
-    if (!skippedSteps[i] && project.steps[i]) {
-      const tDate = project.targetDates?.[i] || targetDates[i];
-      const aDate = actualDates[i];
-      if (aDate && tDate) {
-        complianceSum += new Date(aDate) <= new Date(tDate) ? 100 : 0;
-        complianceCount++;
+  for (const stageIdx of COMPLIANCE_STAGE_INDICES) {
+    if (skippedSteps[stageIdx]) continue;
+
+    if (stageIdx === 5) {
+      if (project.steps[5]) {
+        const pt1Plan =
+          project.initialTargetDates?.[5] || project.targetDates?.[5] || targetDates[5];
+        const pt1Actual = actualDates[5];
+        if (pt1Plan && pt1Actual) {
+          const diff = diffCalendarDays(pt1Plan, pt1Actual);
+          if (diff !== null) {
+            complianceSum += diff <= 0 ? 100 : 0;
+            complianceCount++;
+          }
+        }
+      }
+      if (project.pt2TargetDate && isValidISODate(project.pt2TargetDate)) {
+        const pt2Plan = project.pt2TargetDate.slice(0, 10);
+        const lastExtPt2 = (project.extendHistory || [])
+          .map((e) => e.pt2TargetDate)
+          .filter((d): d is string => Boolean(d && isValidISODate(d)))
+          .pop();
+        const pt2Actual = lastExtPt2 ? lastExtPt2.slice(0, 10) : pt2Plan;
+        const diff = diffCalendarDays(pt2Plan, pt2Actual);
+        if (diff !== null) {
+          complianceSum += diff <= 0 ? 100 : 0;
+          complianceCount++;
+        }
+      }
+      continue;
+    }
+
+    if (project.steps[stageIdx]) {
+      const planDate =
+        project.initialTargetDates?.[stageIdx] ||
+        project.targetDates?.[stageIdx] ||
+        targetDates[stageIdx];
+      const actDate = actualDates[stageIdx];
+      if (planDate && actDate) {
+        const diff = diffCalendarDays(planDate, actDate);
+        if (diff !== null) {
+          complianceSum += diff <= 0 ? 100 : 0;
+          complianceCount++;
+        }
       }
     }
   }
@@ -604,24 +796,34 @@ export function calculateEmployeeKPI(
   targetYear?: string
 ): EmployeeKPIResult {
   const normalizedEmp = empName.trim().toUpperCase();
-  let empProjects = projects.filter((p) => extractPICs(p.pic).includes(normalizedEmp));
+  let empProjects = projects.filter((p) => {
+    const pics = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
+    return pics.includes(normalizedEmp);
+  });
 
+  // Canonical date attribution: group projects by `targetPenyelesaian` month
+  // (1:1 with SupportDataForm Productivity counter & IPP Excel).
   if (targetYear && targetYear !== 'All') {
-    empProjects = empProjects.filter(
-      (p) => (extractYearFromDate(p.targetPenyelesaian) || p.year || '') === targetYear
-    );
+    empProjects = empProjects.filter((p) => {
+      const kpiDate = resolveProjectKpiDate(p);
+      const yr = extractYearFromDate(kpiDate) || p.year || '';
+      return yr === targetYear;
+    });
   }
 
   if (targetMonth) {
     const mIdx = MONTHS.indexOf(targetMonth) + 1;
     const mStr = mIdx.toString().padStart(2, '0');
     empProjects = empProjects.filter((p) => {
-      if (p.targetPenyelesaian && p.targetPenyelesaian.includes('-')) {
-        return p.targetPenyelesaian.split('-')[1] === mStr;
-      }
-      return false;
+      const kpiDate = resolveProjectKpiDate(p);
+      return Boolean(kpiDate && kpiDate.includes('-') && kpiDate.split('-')[1] === mStr);
     });
   }
+
+  // Quality indicators evaluate non-Hold/Cancel projects, while Productivity counts Completed + Hold/Cancel
+  const evaluableProjects = empProjects.filter(
+    (p) => getEffectiveProjectStatus(p) !== 'Hold/Cancel'
+  );
 
   const validKaizenEntries = (monthData?.kaizenEntries || []).filter(
     (entry) => entry && typeof entry.desc === 'string' && entry.desc.trim().length > 0
@@ -660,7 +862,7 @@ export function calculateEmployeeKPI(
   }
 
   // Compute project KPIs once per project instead of repeating per metric
-  const projectKpis = empProjects.map((p) => getProjectKPI(p));
+  const projectKpis = evaluableProjects.map((p) => getProjectKPI(p));
   const avg = (key: keyof ReturnType<typeof getProjectKPI>) => {
     if (projectKpis.length === 0) return 0;
     const sum = projectKpis.reduce((acc, k) => acc + k[key], 0);
@@ -691,10 +893,11 @@ export function calculateEmployeeKPI(
   const sensoric = getMetric(avg('sensoric'), 0.1);
   const speed = getMetric(avg('speed'), 0.1);
 
-  // 1. Productivity: target 3 Closed projects per month (Completed + Hold/Cancel count as Closed in KPI)
-  const closedProjects = empProjects.filter(
-    (p) => p.status === 'Completed' || p.status === 'Hold/Cancel'
-  ).length;
+  // 1. Productivity: target 3 Closed (Completed + Hold/Cancel) projects per month grouped by targetPenyelesaian
+  const closedProjects = empProjects.filter((p) => {
+    const status = getEffectiveProjectStatus(p);
+    return status === 'Completed' || status === 'Hold/Cancel';
+  }).length;
   const prodAct = closedProjects >= 3 ? 100 : (closedProjects / 3) * 100;
   const prod = getMetric(prodAct, 0.1, false, closedProjects, true);
 
@@ -1263,6 +1466,10 @@ export function applyExcelImport(
           incoming.documentRevisions !== undefined
             ? incoming.documentRevisions
             : existing.documentRevisions,
+        reportDocuments:
+          incoming.reportDocuments && incoming.reportDocuments.length > 0
+            ? incoming.reportDocuments
+            : existing.reportDocuments,
       });
       updated++;
     } else {

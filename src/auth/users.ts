@@ -1,5 +1,5 @@
 import { Project, Role, Section, UserAccount, UserPermissions, WorkSection } from '../types';
-import { extractPICs } from '../utils';
+import { extractPICs, getActiveStepCounts } from '../utils';
 
 export const WORK_SECTIONS: WorkSection[] = ['NPL', 'RTL', 'IMP', 'MTPP', 'LAB', 'ADM'];
 
@@ -20,6 +20,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   // 1. Manager R&D (Lintas semua section)
   {
     id: 'dyah-tantri',
+    username: 'dyah',
     fullName: 'Dyah Tantri Fridahni',
     picKey: 'DYAH',
     role: 'Manager R&D',
@@ -31,6 +32,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   // 2. Section NPL
   {
     id: 'rini-hapsari',
+    username: 'rini',
     fullName: 'Rini Hapsari',
     picKey: 'RINI',
     role: 'Section Head',
@@ -40,6 +42,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   },
   {
     id: 'jafar',
+    username: 'jafar',
     fullName: 'Jafar',
     picKey: 'JAFAR',
     role: 'PIC / Staff',
@@ -49,6 +52,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   },
   {
     id: 'esa',
+    username: 'esa',
     fullName: 'Esa',
     picKey: 'ESA',
     role: 'PIC / Staff',
@@ -58,6 +62,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   },
   {
     id: 'fifi',
+    username: 'fifi',
     fullName: 'Fifi',
     picKey: 'FIFI',
     role: 'PIC / Staff',
@@ -69,6 +74,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   // 3. Section RTL
   {
     id: 'rifky-dwi-ananda',
+    username: 'rifky',
     fullName: 'Rifky Dwi Ananda',
     picKey: 'RIFKY',
     role: 'Section Head',
@@ -78,6 +84,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   },
   {
     id: 'gerry',
+    username: 'gerry',
     fullName: 'Gerry',
     picKey: 'GERRY',
     role: 'PIC / Staff',
@@ -89,6 +96,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   // 4. Section IMP
   {
     id: 'sekar-indraswari',
+    username: 'sekar',
     fullName: 'Sekar Indraswari',
     picKey: 'SEKAR',
     role: 'Section Head',
@@ -98,6 +106,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   },
   {
     id: 'aida',
+    username: 'aida',
     fullName: 'Aida',
     picKey: 'AIDA',
     role: 'PIC / Staff',
@@ -107,6 +116,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   },
   {
     id: 'rubi',
+    username: 'rubi',
     fullName: 'Rubi',
     picKey: 'RUBI',
     role: 'PIC / Staff',
@@ -116,6 +126,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   },
   {
     id: 'yasmin',
+    username: 'yasmin',
     fullName: 'Yasmin',
     picKey: 'YASMIN',
     role: 'PIC / Staff',
@@ -125,6 +136,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   },
   {
     id: 'tiara',
+    username: 'tiara',
     fullName: 'Tiara',
     picKey: 'TIARA',
     role: 'PIC / Staff',
@@ -136,6 +148,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   // 5. Section MTPP
   {
     id: 'melia-trirachma',
+    username: 'melia',
     fullName: 'Melia Trirachma',
     picKey: 'MELIA',
     role: 'Section Head',
@@ -145,15 +158,18 @@ export const USER_ACCOUNTS: UserAccount[] = [
   },
   {
     id: 'yudi',
+    username: 'yudi',
     fullName: 'Yudi',
     picKey: 'YUDI',
     role: 'PIC / Staff',
     section: 'MTPP',
-    title: 'PIC 1 · MTPP',
+    title: 'Machine, Tools, Plant, Packaging Sr Staff',
+    nik: '2140670',
     initials: 'YD',
   },
   {
     id: 'naufal',
+    username: 'naufal',
     fullName: 'Naufal',
     picKey: 'NAUFAL',
     role: 'PIC / Staff',
@@ -165,6 +181,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   // 6. Section LAB (Langsung di bawah Manager R&D; siap ditambahkan Section Head di masa depan)
   {
     id: 'mutia',
+    username: 'mutia',
     fullName: 'Mutia',
     picKey: 'MUTIA',
     role: 'PIC / Staff',
@@ -174,6 +191,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   },
   {
     id: 'nanda',
+    username: 'nanda',
     fullName: 'Nanda',
     picKey: 'NANDA',
     role: 'PIC / Staff',
@@ -185,6 +203,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   // 7. Section ADM — Admin R&D (Langsung di bawah Manager R&D; hybrid lintas semua section + workspace sendiri)
   {
     id: 'radit',
+    username: 'radit',
     fullName: 'Radit',
     picKey: 'RADIT',
     role: 'Admin R&D',
@@ -193,6 +212,58 @@ export const USER_ACCOUNTS: UserAccount[] = [
     initials: 'RD',
   },
 ];
+
+export function normalizeUsernameInput(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+}
+
+/**
+ * Extracts a single-word lowercase username from a full name.
+ * Multi-word names (e.g. "Dyah Tantri Fridahni") resolve to their first word ("dyah").
+ */
+export function deriveBaseUsername(fullName: string): string {
+  const firstWord = fullName
+    .trim()
+    .split(/\s+/)
+    .map((part) => part.toLowerCase().replace(/[^a-z0-9]/g, ''))
+    .find(Boolean);
+  return firstWord || '';
+}
+
+export function getUserUsername(
+  user: Pick<UserAccount, 'username' | 'fullName' | 'picKey'>
+): string {
+  if (user.username && normalizeUsernameInput(user.username)) {
+    return normalizeUsernameInput(user.username);
+  }
+  const fromName = deriveBaseUsername(user.fullName);
+  if (fromName) return fromName;
+  return normalizeUsernameInput(user.picKey);
+}
+
+export function suggestUniqueUsername(
+  fullName: string,
+  existingUsers: UserAccount[] = USER_ACCOUNTS,
+  excludeUserId?: string
+): string {
+  const base = deriveBaseUsername(fullName);
+  if (!base) return '';
+  const used = new Set(
+    existingUsers
+      .filter((u) => !excludeUserId || u.id !== excludeUserId)
+      .map((u) => getUserUsername(u))
+      .filter(Boolean)
+  );
+  if (!used.has(base)) return base;
+  let seq = 2;
+  while (used.has(`${base}${seq}`)) {
+    seq += 1;
+  }
+  return `${base}${seq}`;
+}
 
 export function isUserActive(user: UserAccount): boolean {
   return user.status !== 'inactive';
@@ -443,12 +514,7 @@ export function applyProjectHandover(
     const nextPics = Array.from(
       new Set(currentPics.map((p) => (p === fromNorm ? toNorm : p)))
     );
-    const completedSteps = Array.isArray(project.steps)
-      ? project.steps.filter(Boolean).length
-      : 0;
-    const totalSteps = Array.isArray(project.steps) && project.steps.length > 0
-      ? project.steps.length
-      : 14;
+    const { completed: completedSteps, active: totalSteps } = getActiveStepCounts(project);
     const handoverLine = buildHandoverNote(
       fromNorm,
       toNorm,

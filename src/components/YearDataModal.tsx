@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  Archive,
   Calendar,
   CheckCircle2,
-  Database,
   Download,
   FileJson,
   HardDrive,
@@ -21,13 +21,14 @@ import {
   Role,
   Section,
   YearlyBackupPayload,
+  YearStatSummary,
 } from '../types';
 import {
-  buildYearlyBackup,
-  calculateStorageEstimate,
+  countEmployeeYearKPIDocuments,
   countKPIEntriesForYear,
   estimateYearStorageBytes,
   filterProjectsByYear,
+  FIRESTORE_FREE_LIMIT_BYTES,
   formatBytes,
   parseYearlyBackup,
 } from '../utils';
@@ -40,11 +41,16 @@ interface YearDataModalProps {
   selectedYear: string;
   availableYears: string[];
   customYears: string[];
-  projects: Project[];
-  manualKPIs: Record<string, EmployeeSupportData>;
+  /** Pre-computed per-year summary from lightweight `meta/years` doc (0 project/KPI scans) */
+  yearStats?: Record<string, YearStatSummary>;
+  /** Currently loaded active-year data (fallback for section-scoped users) */
+  activeYearProjects: Project[];
+  activeYearKPIs: Record<string, EmployeeSupportData>;
   backupHistory: Record<string, string>;
   onSelectYear: (year: string) => void;
-  onAddYear: (year: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAddYear: (
+    year: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onDeleteYear: (
     year: string
   ) =>
@@ -73,8 +79,9 @@ export function YearDataModal({
   selectedYear,
   availableYears,
   customYears,
-  projects,
-  manualKPIs,
+  yearStats: metaYearStats,
+  activeYearProjects,
+  activeYearKPIs,
   backupHistory,
   onSelectYear,
   onAddYear,
@@ -96,20 +103,24 @@ export function YearDataModal({
   const [newYearInput, setNewYearInput] = useState(nextSuggestedYear);
   const [yearError, setYearError] = useState('');
   const [yearSuccess, setYearSuccess] = useState('');
+  const [isAddingYear, setIsAddingYear] = useState(false);
 
   const [pendingDeleteYear, setPendingDeleteYear] = useState<string | null>(null);
   const [confirmDeleteInput, setConfirmDeleteInput] = useState('');
+  const [isDeletingYear, setIsDeletingYear] = useState(false);
 
   const [exportTargetYear, setExportTargetYear] = useState<string>(
     selectedYear === 'All' ? availableYears[availableYears.length - 1] || '2026' : selectedYear
   );
   const [exportNotice, setExportNotice] = useState('');
+  const [isDownloading, setIsDownloading] = useState(false);
 
   const [parsedBackup, setParsedBackup] = useState<YearlyBackupPayload | null>(null);
   const [selectedFileName, setSelectedFileName] = useState('');
   const [restoreMode, setRestoreMode] = useState<RestoreMode>('replace');
   const [restoreError, setRestoreError] = useState('');
   const [restoreSuccess, setRestoreSuccess] = useState('');
+  const [isRestoring, setIsRestoring] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const deleteConfirmRef = useRef<HTMLDivElement>(null);
@@ -147,62 +158,145 @@ export function YearDataModal({
     }
   }, [pendingDeleteYear]);
 
-  const storageEstimate = useMemo(
-    () => calculateStorageEstimate(projects, manualKPIs),
-    [projects, manualKPIs]
-  );
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isAddingYear && !isDeletingYear && !isDownloading && !isRestoring) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isAddingYear, isDeletingYear, isDownloading, isRestoring, onClose]);
 
-  const yearStats = useMemo(() => {
+  // Compute per-year cards from lightweight `meta/years.yearStats` (0 project/KPI collection scans)
+  // For section-scoped users, display exact counts on the active year and metadata indicator for other years.
+  const yearCards = useMemo(() => {
     return availableYears.map((yr) => {
-      const projectCount = filterProjectsByYear(projects, yr).length;
-      const kpiCount = countKPIEntriesForYear(manualKPIs, yr);
-      const isEmpty = projectCount === 0 && kpiCount === 0;
+      const isActiveYear = yr === selectedYear;
+      const metaStat = !isSectionScoped ? metaYearStats?.[yr] : undefined;
+
+      let projectCount = 0;
+      let kpiEntryCount = 0;
+      let kpiDocCount = 0;
+      let rawBytes = 0;
+      let estimatedBytes = 0;
+      let isExact = true;
+
+      if (metaStat) {
+        projectCount = metaStat.projectCount;
+        kpiEntryCount = metaStat.kpiEntryCount;
+        kpiDocCount = metaStat.kpiDocCount;
+        rawBytes = metaStat.rawBytes;
+        estimatedBytes = metaStat.estimatedFirestoreBytes;
+      } else if (isActiveYear) {
+        const yrProjs = filterProjectsByYear(activeYearProjects, yr);
+        projectCount = yrProjs.length;
+        kpiEntryCount = countKPIEntriesForYear(activeYearKPIs, yr);
+        kpiDocCount = countEmployeeYearKPIDocuments(activeYearKPIs, yr);
+        const bytesInfo = estimateYearStorageBytes(yr, yrProjs, activeYearKPIs);
+        rawBytes = bytesInfo.rawBytes;
+        estimatedBytes = bytesInfo.estimatedFirestoreBytes;
+      } else {
+        isExact = false;
+      }
+
+      const isEmpty = isExact && projectCount === 0 && kpiEntryCount === 0;
       const isCustom = customYears.includes(yr);
-      const bytesInfo = estimateYearStorageBytes(yr, projects, manualKPIs);
       const lastBackup = backupHistory[yr];
       const canDelete =
         availableYears.length > 1 &&
         ((isEmpty && isCustom) || (!isEmpty && canDeletePopulatedYear));
+
       return {
         year: yr,
         projectCount,
-        kpiCount,
+        kpiEntryCount,
+        kpiDocCount,
+        rawBytes,
+        estimatedBytes,
         isEmpty,
-        estimatedBytes: bytesInfo.estimatedFirestoreBytes,
+        isExact,
         lastBackup,
         canDelete,
       };
     });
-  }, [availableYears, projects, manualKPIs, customYears, backupHistory, canDeletePopulatedYear]);
+  }, [
+    availableYears,
+    selectedYear,
+    isSectionScoped,
+    metaYearStats,
+    activeYearProjects,
+    activeYearKPIs,
+    customYears,
+    backupHistory,
+    canDeletePopulatedYear,
+  ]);
+
+  const storageEstimate = useMemo(() => {
+    let rawBytes = 0;
+    let estimatedFirestoreBytes = 0;
+    let projectDocuments = 0;
+    let kpiDocuments = 0;
+
+    yearCards.forEach((card) => {
+      if (!card.isExact) return;
+      rawBytes += card.rawBytes;
+      estimatedFirestoreBytes += card.estimatedBytes;
+      projectDocuments += card.projectCount;
+      kpiDocuments += card.kpiDocCount;
+    });
+
+    const limitBytes = FIRESTORE_FREE_LIMIT_BYTES;
+    const percentUsed = limitBytes > 0 ? (estimatedFirestoreBytes / limitBytes) * 100 : 0;
+    const status: 'safe' | 'warning' | 'critical' =
+      percentUsed >= 90 ? 'critical' : percentUsed >= 70 ? 'warning' : 'safe';
+
+    return {
+      rawBytes,
+      estimatedFirestoreBytes,
+      limitBytes,
+      percentUsed,
+      totalDocuments: projectDocuments + kpiDocuments,
+      projectDocuments,
+      kpiDocuments,
+      status,
+    };
+  }, [yearCards]);
 
   const pendingDeleteStats = useMemo(() => {
     if (!pendingDeleteYear) return null;
-    return yearStats.find((y) => y.year === pendingDeleteYear) || null;
-  }, [pendingDeleteYear, yearStats]);
+    return yearCards.find((y) => y.year === pendingDeleteYear) || null;
+  }, [pendingDeleteYear, yearCards]);
 
   const exportPreview = useMemo(() => {
-    const backup = buildYearlyBackup(exportTargetYear, projects, manualKPIs);
-    return backup.summary;
-  }, [exportTargetYear, projects, manualKPIs]);
+    const matched = yearCards.find((c) => c.year === exportTargetYear);
+    if (!matched || !matched.isExact) return null;
+    return {
+      projectCount: matched.projectCount,
+      kpiMonthEntryCount: matched.kpiEntryCount,
+    };
+  }, [exportTargetYear, yearCards]);
 
   if (!isOpen) return null;
 
   const statusMeta =
     storageEstimate.status === 'critical'
       ? {
-          label: 'Kritis — Segera Backup & Hapus',
-          badgeClass: 'bg-rose-100 text-rose-700 border-rose-200',
+          label: 'Kritis — Segera Arsipkan',
+          badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
           barClass: 'bg-rose-500',
         }
       : storageEstimate.status === 'warning'
       ? {
           label: 'Waspada — Mulai Arsipkan',
-          badgeClass: 'bg-amber-100 text-amber-700 border-amber-200',
+          badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
           barClass: 'bg-amber-500',
         }
       : {
-          label: 'Aman',
-          badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+          label: 'Kapasitas Aman',
+          badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
           barClass: 'bg-emerald-500',
         };
 
@@ -220,22 +314,38 @@ export function YearDataModal({
 
   const handleAddYearSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isAddingYear) return;
     setYearError('');
     setYearSuccess('');
-    const result = await onAddYear(newYearInput.trim());
-    if (!result.ok) {
-      setYearError(result.error || 'Gagal menambahkan tahun.');
-      return;
+    setIsAddingYear(true);
+    try {
+      const result = await onAddYear(newYearInput.trim());
+      if (!result.ok) {
+        setYearError(result.error || 'Gagal menambahkan tahun.');
+        return;
+      }
+      setYearSuccess(`Tahun ${newYearInput.trim()} berhasil ditambahkan dan dipilih.`);
+    } catch (err) {
+      setYearError(err instanceof Error ? err.message : 'Gagal menambahkan tahun baru.');
+    } finally {
+      setIsAddingYear(false);
     }
-    setYearSuccess(`Tahun ${newYearInput.trim()} berhasil ditambahkan dan dipilih.`);
   };
 
   const handleRequestDeleteYear = async (yr: string, isEmpty: boolean) => {
+    if (isDeletingYear) return;
     setYearError('');
     setYearSuccess('');
     if (isEmpty) {
-      await onDeleteYear(yr);
-      setYearSuccess(`Tahun kosong ${yr} berhasil dihapus.`);
+      setIsDeletingYear(true);
+      try {
+        await onDeleteYear(yr);
+        setYearSuccess(`Tahun kosong ${yr} berhasil dihapus.`);
+      } catch (err) {
+        setYearError(err instanceof Error ? err.message : `Gagal menghapus tahun ${yr}.`);
+      } finally {
+        setIsDeletingYear(false);
+      }
       return;
     }
     setPendingDeleteYear(yr);
@@ -243,19 +353,36 @@ export function YearDataModal({
   };
 
   const handleConfirmDeleteYear = async () => {
-    if (!pendingDeleteYear || confirmDeleteInput.trim() !== pendingDeleteYear) return;
+    if (isDeletingYear || !pendingDeleteYear || confirmDeleteInput.trim() !== pendingDeleteYear) return;
     const targetYr = pendingDeleteYear;
-    const { removedProjects, removedKPIEntries } = await onDeleteYear(targetYr);
-    setYearSuccess(
-      `Tahun ${targetYr} berhasil dihapus (${removedProjects} proyek, ${removedKPIEntries} record KPI).`
-    );
-    setPendingDeleteYear(null);
-    setConfirmDeleteInput('');
+    setIsDeletingYear(true);
+    setYearError('');
+    try {
+      const { removedProjects, removedKPIEntries } = await onDeleteYear(targetYr);
+      setYearSuccess(
+        `Tahun ${targetYr} berhasil dihapus (${removedProjects} proyek, ${removedKPIEntries} record KPI).`
+      );
+      setPendingDeleteYear(null);
+      setConfirmDeleteInput('');
+    } catch (err) {
+      setYearError(err instanceof Error ? err.message : `Gagal menghapus data tahun ${targetYr}.`);
+    } finally {
+      setIsDeletingYear(false);
+    }
   };
 
   const handleDownloadClick = async (targetYr: string = exportTargetYear) => {
-    const filename = await onDownloadYearlyJSON(targetYr);
-    setExportNotice(`File ${filename} berhasil diunduh.`);
+    if (isDownloading) return;
+    setIsDownloading(true);
+    setYearError('');
+    try {
+      const filename = await onDownloadYearlyJSON(targetYr);
+      setExportNotice(`File ${filename} berhasil diunduh.`);
+    } catch (err) {
+      setYearError(err instanceof Error ? err.message : `Gagal mengunduh backup tahun ${targetYr}.`);
+    } finally {
+      setIsDownloading(false);
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -285,16 +412,26 @@ export function YearDataModal({
   };
 
   const handleApplyRestore = async () => {
-    if (!parsedBackup) return;
+    if (!parsedBackup || isRestoring) return;
     const backupToApply = parsedBackup;
-    await onRestoreBackup(backupToApply, restoreMode);
-    setRestoreSuccess(
-      `Data tahun ${backupToApply.year} berhasil dipulihkan (${backupToApply.summary.projectCount} proyek, ${backupToApply.summary.kpiMonthEntryCount} record KPI).`
-    );
-    setParsedBackup(null);
-    setSelectedFileName('');
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
+    setIsRestoring(true);
+    setRestoreError('');
+    try {
+      await onRestoreBackup(backupToApply, restoreMode);
+      setRestoreSuccess(
+        `Data tahun ${backupToApply.year} berhasil dipulihkan (${backupToApply.summary.projectCount} proyek, ${backupToApply.summary.kpiMonthEntryCount} record KPI).`
+      );
+      setParsedBackup(null);
+      setSelectedFileName('');
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    } catch (err) {
+      setRestoreError(
+        err instanceof Error ? err.message : 'Gagal memulihkan data backup JSON. Silakan coba lagi.'
+      );
+    } finally {
+      setIsRestoring(false);
     }
   };
 
@@ -310,14 +447,17 @@ export function YearDataModal({
         <div className="px-6 py-4 border-b border-slate-200/80 flex items-center justify-between bg-[#FBFBFD] shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-[#EEF0FF] text-[#4338CA] flex items-center justify-center">
-              <Database className="w-4 h-4" />
+              <Archive className="w-4 h-4" />
             </div>
             <div>
-              <h2 id="year-data-modal-title" className="text-base font-bold text-slate-900 tracking-tight">
-                Manajemen Tahun &amp; Backup JSON
+              <h2
+                id="year-data-modal-title"
+                className="text-base font-bold text-slate-900 tracking-tight"
+              >
+                Arsip &amp; Manajemen Tahun
               </h2>
               <p className="text-xs text-slate-500">
-                Pantau estimasi kapasitas storage, kelola periode tahun, dan arsip JSON per tahun.
+                Kelola periode tahun kerja, kapasitas arsip data, serta backup &amp; restore JSON.
               </p>
             </div>
           </div>
@@ -325,7 +465,7 @@ export function YearDataModal({
             type="button"
             onClick={onClose}
             aria-label="Tutup modal manajemen tahun"
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg transition-colors"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -338,30 +478,32 @@ export function YearDataModal({
               data-testid="year-modal-scope-notice"
               className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-800"
             >
-              <strong>Scope Akses Section {sectionScope}:</strong> Estimasi storage dan arsip JSON
-              hanya menampilkan data proyek dan KPI milik Section {sectionScope}.
+              <strong>Scope Section {sectionScope}:</strong> Arsip JSON dan ringkasan data hanya
+              mencakup proyek dan KPI milik Section {sectionScope}.
             </div>
           )}
 
-          {/* Section 0: Estimasi Storage Firestore */}
+          {/* Section 0: Ringkasan Kapasitas Data */}
           <section
             data-testid="storage-estimate-card"
             className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <HardDrive className="w-4 h-4 text-indigo-600 shrink-0" />
+                <HardDrive className="w-4 h-4 text-[#5B52F0] shrink-0" />
                 <div>
                   <h3 className="text-sm font-bold text-slate-800">
-                    Estimasi Storage Firestore (Spark 1 GB)
+                    Kapasitas Penyimpanan Data
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Dihitung langsung dari payload data + estimasi overhead index (~2&times;) &bull; 0 kuota read
+                    {isSectionScoped
+                      ? `Ringkasan data aktif Tahun ${selectedYear} (Section ${sectionScope})`
+                      : 'Ringkasan total arsip proyek dan KPI seluruh periode tersimpan'}
                   </p>
                 </div>
               </div>
               <span
-                className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md border ${statusMeta.badgeClass}`}
+                className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-md border ${statusMeta.badgeClass}`}
               >
                 {statusMeta.label}
               </span>
@@ -369,13 +511,13 @@ export function YearDataModal({
 
             <div className="space-y-1.5">
               <div className="flex items-baseline justify-between text-xs">
-                <span className="font-semibold text-slate-800">
+                <span className="font-semibold text-slate-800 tabular-nums">
                   ~{formatBytes(storageEstimate.estimatedFirestoreBytes)}{' '}
                   <span className="font-normal text-slate-500">
                     dari {formatBytes(storageEstimate.limitBytes)} ({formattedPercent})
                   </span>
                 </span>
-                <span className="text-[11px] text-slate-500">
+                <span className="text-[11px] text-slate-500 tabular-nums">
                   Sisa: ~{formatBytes(remainingBytes)}
                 </span>
               </div>
@@ -395,22 +537,22 @@ export function YearDataModal({
 
             <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
               <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
-                <p className="text-[10px] font-bold uppercase text-slate-400">Ukuran JSON Mentah</p>
-                <p className="font-bold text-slate-800 mt-0.5">
+                <p className="text-[11px] font-medium text-slate-500">Ukuran Arsip</p>
+                <p className="font-semibold text-slate-900 mt-0.5 tabular-nums">
                   {formatBytes(storageEstimate.rawBytes)}
                 </p>
               </div>
               <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
-                <p className="text-[10px] font-bold uppercase text-slate-400">Total Dokumen</p>
-                <p className="font-bold text-slate-800 mt-0.5">
+                <p className="text-[11px] font-medium text-slate-500">Total Dokumen</p>
+                <p className="font-semibold text-slate-900 mt-0.5 tabular-nums">
                   {storageEstimate.totalDocuments}{' '}
                   <span className="text-[11px] font-normal text-slate-500">dok</span>
                 </p>
               </div>
               <div className="bg-white border border-slate-200/80 rounded-lg px-3 py-2">
-                <p className="text-[10px] font-bold uppercase text-slate-400">Rincian (1 dok/PIC/thn)</p>
-                <p className="font-semibold text-slate-700 mt-0.5 truncate">
-                  {storageEstimate.projectDocuments} Proyek &bull; {storageEstimate.kpiDocuments} KPI
+                <p className="text-[11px] font-medium text-slate-500">Rincian</p>
+                <p className="font-semibold text-slate-800 mt-0.5 truncate tabular-nums">
+                  {storageEstimate.projectDocuments} Proyek · {storageEstimate.kpiDocuments} KPI
                 </p>
               </div>
             </div>
@@ -420,7 +562,7 @@ export function YearDataModal({
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-indigo-600" />
+                <Calendar className="w-4 h-4 text-[#5B52F0]" />
                 <h3 className="text-sm font-bold text-slate-800">Periode Tahun Tersimpan</h3>
               </div>
               {!canDeletePopulatedYear && (
@@ -431,8 +573,17 @@ export function YearDataModal({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {yearStats.map(
-                ({ year, projectCount, kpiCount, isEmpty, estimatedBytes, lastBackup, canDelete }) => {
+              {yearCards.map(
+                ({
+                  year,
+                  projectCount,
+                  kpiEntryCount,
+                  isEmpty,
+                  isExact,
+                  estimatedBytes,
+                  lastBackup,
+                  canDelete,
+                }) => {
                   const isActive = selectedYear === year;
                   const isPendingDelete = pendingDeleteYear === year;
                   const formattedBackup = formatBackupTimestamp(lastBackup);
@@ -450,18 +601,26 @@ export function YearDataModal({
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-sm font-bold text-slate-800 tabular-nums">Tahun {year}</span>
+                          <span className="text-sm font-bold text-slate-800 tabular-nums">
+                            Tahun {year}
+                          </span>
                           {isActive && (
-                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#5B52F0] text-white">
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#5B52F0] text-white">
                               Aktif
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-600 mt-0.5">
-                          {projectCount} Proyek &bull; {kpiCount} KPI &bull;{' '}
-                          <span className="font-semibold text-slate-700">
-                            ~{formatBytes(estimatedBytes)}
-                          </span>
+                        <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                          {isExact ? (
+                            <>
+                              {projectCount} Proyek · {kpiEntryCount} KPI ·{' '}
+                              <span className="font-semibold text-slate-700">
+                                ~{formatBytes(estimatedBytes)}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-slate-500">Pilih tahun untuk lihat rincian</span>
+                          )}
                         </p>
                         <p className="text-[10px] mt-1">
                           {formattedBackup ? (
@@ -482,7 +641,7 @@ export function YearDataModal({
                           <button
                             type="button"
                             onClick={() => onSelectYear(year)}
-                            className="px-2.5 py-1 text-xs font-semibold text-indigo-700 bg-white border border-indigo-200 hover:bg-indigo-50 rounded-md transition-colors"
+                            className="px-2.5 py-1 text-xs font-semibold text-[#4338CA] bg-white border border-indigo-200 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer"
                           >
                             Pilih
                           </button>
@@ -497,7 +656,7 @@ export function YearDataModal({
                                 ? `Hapus tahun kosong ${year}`
                                 : `Hapus seluruh data tahun ${year}`
                             }
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors"
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -525,7 +684,7 @@ export function YearDataModal({
                     <p className="text-xs text-rose-800 mt-1">
                       Tindakan ini akan menghapus permanen{' '}
                       <strong>{pendingDeleteStats.projectCount} proyek</strong> dan{' '}
-                      <strong>{pendingDeleteStats.kpiCount} record KPI</strong> (~
+                      <strong>{pendingDeleteStats.kpiEntryCount} record KPI</strong> (~
                       {formatBytes(pendingDeleteStats.estimatedBytes)}) pada tahun{' '}
                       <strong>{pendingDeleteStats.year}</strong>. Data tahun lain tidak terpengaruh.
                     </p>
@@ -536,14 +695,15 @@ export function YearDataModal({
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200 rounded-lg px-3 py-2">
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-800">
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                      Tahun {pendingDeleteStats.year} belum di-backup ke JSON. Disarankan backup dulu.
+                      Tahun {pendingDeleteStats.year} belum di-backup ke JSON. Disarankan backup
+                      dulu.
                     </span>
                     <button
                       type="button"
                       onClick={() => handleDownloadClick(pendingDeleteStats.year)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold rounded-md transition-colors"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-[11px] font-semibold rounded-md transition-colors cursor-pointer"
                     >
-                      <Download className="w-3 h-3" /> Save JSON Dulu
+                      <Download className="w-3 h-3" /> Simpan JSON Dulu
                     </button>
                   </div>
                 )}
@@ -569,17 +729,19 @@ export function YearDataModal({
                         setPendingDeleteYear(null);
                         setConfirmDeleteInput('');
                       }}
-                      className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg"
+                      className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer"
                     >
                       Batal
                     </button>
                     <button
                       type="button"
-                      disabled={confirmDeleteInput.trim() !== pendingDeleteStats.year}
+                      disabled={isDeletingYear || confirmDeleteInput.trim() !== pendingDeleteStats.year}
                       onClick={handleConfirmDeleteYear}
-                      className="px-3.5 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors"
+                      className="px-3.5 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
                     >
-                      Hapus Permanen Tahun {pendingDeleteStats.year}
+                      {isDeletingYear
+                        ? 'Menghapus...'
+                        : `Hapus Permanen Tahun ${pendingDeleteStats.year}`}
                     </button>
                   </div>
                 </div>
@@ -605,19 +767,21 @@ export function YearDataModal({
                       setYearSuccess('');
                     }}
                     placeholder="Contoh: 2028"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/20 focus:border-[#5B52F0]"
                   />
                 </div>
                 <button
                   type="submit"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold rounded-lg transition-colors shrink-0"
+                  disabled={isAddingYear}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#5B52F0] hover:bg-[#4C43DB] disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors shrink-0 cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" /> Tambah Tahun
+                  <Plus className="w-4 h-4" /> {isAddingYear ? 'Menyimpan...' : 'Tambah Tahun'}
                 </button>
               </form>
             ) : (
               <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-                Penambahan dan penghapusan tahun hanya dapat dilakukan oleh <strong>Manager R&amp;D</strong>.
+                Penambahan dan penghapusan tahun hanya dapat dilakukan oleh{' '}
+                <strong>Manager R&amp;D</strong>.
               </p>
             )}
 
@@ -641,7 +805,7 @@ export function YearDataModal({
           <section className="space-y-3">
             <div className="flex items-center gap-2">
               <FileJson className="w-4 h-4 text-emerald-600" />
-              <h3 className="text-sm font-bold text-slate-800">Save Data JSON per Tahun</h3>
+              <h3 className="text-sm font-bold text-slate-800">Simpan Backup JSON per Tahun</h3>
             </div>
             <p className="text-xs text-slate-500">
               Unduh arsip lengkap (daftar proyek + Support Data KPI) khusus untuk tahun yang dipilih
@@ -653,7 +817,7 @@ export function YearDataModal({
                 <div>
                   <label
                     htmlFor="export-json-year"
-                    className="block text-[10px] font-bold text-slate-500 uppercase mb-1"
+                    className="block text-[11px] font-medium text-slate-500 mb-1"
                   >
                     Pilih Tahun Backup
                   </label>
@@ -665,7 +829,7 @@ export function YearDataModal({
                       setExportTargetYear(e.target.value);
                       setExportNotice('');
                     }}
-                    className="px-3 py-1.5 border border-slate-200 rounded-md text-xs font-semibold text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                    className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/20"
                   >
                     {availableYears.map((yr) => (
                       <option key={yr} value={yr}>
@@ -675,8 +839,10 @@ export function YearDataModal({
                   </select>
                 </div>
                 <div className="text-xs text-slate-600 sm:border-l sm:border-slate-200 sm:pl-3">
-                  <p className="font-semibold text-slate-800">
-                    {exportPreview.projectCount} Proyek &bull; {exportPreview.kpiMonthEntryCount} Record KPI
+                  <p className="font-semibold text-slate-800 tabular-nums">
+                    {exportPreview
+                      ? `${exportPreview.projectCount} Proyek · ${exportPreview.kpiMonthEntryCount} Record KPI`
+                      : `Arsip Tahun ${exportTargetYear} (diambil saat unduh)`}
                   </p>
                   <p className="text-[11px] text-slate-500">
                     File: RD_Synergy_{exportTargetYear}
@@ -687,10 +853,12 @@ export function YearDataModal({
 
               <button
                 type="button"
+                disabled={isDownloading}
                 onClick={() => handleDownloadClick(exportTargetYear)}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#5B52F0] hover:bg-[#4C43DB] disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors shrink-0 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" /> Save JSON
+                <Download className="w-3.5 h-3.5" />{' '}
+                {isDownloading ? 'Menyiapkan...' : 'Simpan JSON'}
               </button>
             </div>
 
@@ -718,7 +886,8 @@ export function YearDataModal({
             <div className="space-y-3">
               {!canDeletePopulatedYear ? (
                 <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
-                  Fitur Restore / Import JSON hanya tersedia untuk <strong>Manager R&amp;D</strong> agar data seluruh section tetap terjaga.
+                  Fitur Restore / Import JSON hanya tersedia untuk <strong>Manager R&amp;D</strong>{' '}
+                  agar data seluruh section tetap terjaga.
                 </div>
               ) : (
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -763,8 +932,8 @@ export function YearDataModal({
                       <p className="text-xs font-bold text-slate-800">
                         Preview Backup: Tahun {parsedBackup.year}
                       </p>
-                      <p className="text-[11px] text-slate-600 mt-0.5">
-                        {parsedBackup.summary.projectCount} Proyek &bull;{' '}
+                      <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                        {parsedBackup.summary.projectCount} Proyek ·{' '}
                         {parsedBackup.summary.kpiMonthEntryCount} Record KPI (
                         {parsedBackup.summary.kpiEmployeeCount} PIC)
                       </p>
@@ -782,10 +951,11 @@ export function YearDataModal({
                         value="replace"
                         checked={restoreMode === 'replace'}
                         onChange={() => setRestoreMode('replace')}
-                        className="text-indigo-600 focus:ring-indigo-500"
+                        className="text-[#5B52F0] focus:ring-[#5B52F0]"
                       />
                       <span>
-                        <strong>Ganti Tahun {parsedBackup.year} Saja</strong> (tahun lain tetap aman)
+                        <strong>Ganti Tahun {parsedBackup.year} Saja</strong> (tahun lain tetap
+                        aman)
                       </span>
                     </label>
                     <label className="flex items-center gap-2 cursor-pointer text-slate-700">
@@ -795,7 +965,7 @@ export function YearDataModal({
                         value="merge"
                         checked={restoreMode === 'merge'}
                         onChange={() => setRestoreMode('merge')}
-                        className="text-indigo-600 focus:ring-indigo-500"
+                        className="text-[#5B52F0] focus:ring-[#5B52F0]"
                       />
                       <span>
                         <strong>Gabungkan (Merge)</strong>
@@ -811,16 +981,17 @@ export function YearDataModal({
                         setSelectedFileName('');
                         if (fileInputRef.current) fileInputRef.current.value = '';
                       }}
-                      className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200/60 rounded-md"
+                      className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200/60 rounded-lg cursor-pointer"
                     >
                       Batal
                     </button>
                     <button
                       type="button"
+                      disabled={isRestoring}
                       onClick={handleApplyRestore}
-                      className="px-4 py-1.5 text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] rounded-md transition-colors"
+                      className="px-4 py-1.5 text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                     >
-                      Terapkan Restore
+                      {isRestoring ? 'Memulihkan...' : 'Terapkan Restore'}
                     </button>
                   </div>
                 </div>
@@ -841,7 +1012,7 @@ export function YearDataModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md transition-colors"
+            className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
           >
             Selesai
           </button>

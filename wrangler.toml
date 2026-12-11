@@ -1,0 +1,12 @@
+name = "hokben-rnd-synergy"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "dist"
+
+# Cloudflare D1 database binding for R&D Synergy 2.0 authentication & user directory
+# 1. Create database: wrangler d1 create hokben-rnd-synergy-db
+# 2. Replace database_id below with the ID returned by Wrangler
+# 3. Apply schema: wrangler d1 execute hokben-rnd-synergy-db --remote --file=./cloudflare/schema.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "hokben-rnd-synergy-db"
+database_id = "REPLACE_WITH_YOUR_CLOUDFLARE_D1_DATABASE_ID"

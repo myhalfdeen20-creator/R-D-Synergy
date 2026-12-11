@@ -5,6 +5,7 @@ import {
   applyProjectHandover,
   canDeactivateUser,
   canViewProject,
+  deriveBaseUsername,
   filterProjectsForUser,
   formatEmployeeLabel,
   getAccessibleSections,
@@ -12,8 +13,11 @@ import {
   getSelectablePICsForSection,
   getUserById,
   getUserPermissions,
+  getUserUsername,
   getVisibleKPIEmployees,
+  normalizeUsernameInput,
   suggestUniquePicKey,
+  suggestUniqueUsername,
   validateTeamMemberInput,
 } from './users';
 import { Project, SLA_STEPS, UserAccount } from '../types';
@@ -302,3 +306,24 @@ test('getInitialsForPicKey returns exact directory initials and handles dotted f
   assert.equal(getInitialsForPicKey('TBD'), 'TB');
   assert.equal(getInitialsForPicKey('ANDI.P'), 'AP');
 });
+
+test('1-word username derivation extracts first word cleanly and prevents collisions', () => {
+  assert.equal(deriveBaseUsername('Dyah Tantri Fridahni'), 'dyah');
+  assert.equal(deriveBaseUsername('Rifky Dwi Ananda'), 'rifky');
+  assert.equal(deriveBaseUsername('Melia Trirachma'), 'melia');
+  assert.equal(deriveBaseUsername('Yudi'), 'yudi');
+  assert.equal(normalizeUsernameInput('  DYAH  '), 'dyah');
+
+  // Every seeded account has a clean 1-word lowercase username without spaces
+  USER_ACCOUNTS.forEach((acc) => {
+    const uname = getUserUsername(acc);
+    assert.ok(uname.length >= 2);
+    assert.equal(/\s/.test(uname), false);
+    assert.equal(uname, uname.toLowerCase());
+  });
+
+  // Collision avoidance for new staff sharing a first name
+  assert.equal(suggestUniqueUsername('Dyah Rahmawati', USER_ACCOUNTS), 'dyah2');
+  assert.equal(suggestUniqueUsername('Budi Santoso', USER_ACCOUNTS), 'budi');
+});
+

@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRightLeft,
   CheckCircle2,
+  KeyRound,
   Pencil,
   Plus,
   RotateCcw,
@@ -13,27 +14,33 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { Project, Role, Section, UserAccount, WorkSection } from '../types';
+import { PicProjectCounts, Project, Role, Section, UserAccount, WorkSection } from '../types';
 import {
   SECTION_LABELS,
   WORK_SECTIONS,
   canDeactivateUser,
   generateInitials,
   generateUserId,
+  getUserUsername,
   isUserActive,
   normalizeInitials,
   normalizePicKey,
   suggestUniquePicKey,
+  suggestUniqueUsername,
   validateTeamMemberInput,
 } from '../auth/users';
-import { cn, extractPICs } from '../utils';
+import { cn, extractPICs, getEffectiveProjectStatus } from '../utils';
+import { useIsDesktop } from '../hooks/useIsDesktop';
 
 interface TeamManagementProps {
   users: UserAccount[];
   allProjects: Project[];
+  allYearsPicCounts?: Record<string, PicProjectCounts> | null;
+  onFetchPicCounts?: (picKey: string) => Promise<PicProjectCounts>;
   selectedYear?: string;
   currentUserId: string;
   onSaveUsers: (nextUsers: UserAccount[]) => Promise<void> | void;
+  onResetUserPassword?: (user: UserAccount) => Promise<{ username: string }>;
   onDeactivateWithHandover: (params: {
     userId: string;
     targetPicKey?: string;
@@ -43,24 +50,18 @@ interface TeamManagementProps {
 
 const ROLES: Role[] = ['PIC / Staff', 'Section Head', 'Admin R&D', 'Manager R&D'];
 
-const SECTION_BADGE_STYLES: Record<Section, string> = {
-  All: 'bg-[#EEF0FF] text-[#4338CA]',
-  NPL: 'bg-blue-100 text-blue-700',
-  RTL: 'bg-emerald-100 text-emerald-700',
-  IMP: 'bg-amber-100 text-amber-700',
-  MTPP: 'bg-violet-100 text-violet-700',
-  LAB: 'bg-cyan-100 text-cyan-700',
-  ADM: 'bg-rose-100 text-rose-700',
-};
-
 export function TeamManagement({
   users,
   allProjects,
+  allYearsPicCounts,
+  onFetchPicCounts,
   selectedYear,
   currentUserId,
   onSaveUsers,
+  onResetUserPassword,
   onDeactivateWithHandover,
 }: TeamManagementProps) {
+  const isDesktop = useIsDesktop();
   const [search, setSearch] = useState('');
   const [sectionFilter, setSectionFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -68,6 +69,10 @@ export function TeamManagement({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // Targeted on-demand all-years counts for the user currently being edited or handed over
+  const [focusedPicCounts, setFocusedPicCounts] = useState<Record<string, PicProjectCounts>>({});
+  const [isLoadingFocusedCounts, setIsLoadingFocusedCounts] = useState(false);
 
   // Add / Edit Member Modal state
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -79,9 +84,11 @@ export function TeamManagement({
   const [initialsManuallyEdited, setInitialsManuallyEdited] = useState(false);
   const [formRole, setFormRole] = useState<Role>('PIC / Staff');
   const [formSection, setFormSection] = useState<WorkSection>('NPL');
+  const [formNik, setFormNik] = useState('');
   const [formTitle, setFormTitle] = useState('');
   const [formEmail, setFormEmail] = useState('');
   const [formError, setFormError] = useState('');
+  const [isSavingMember, setIsSavingMember] = useState(false);
 
   // Deactivate + Handover Wizard Modal state
   const [handoverUser, setHandoverUser] = useState<UserAccount | null>(null);
@@ -89,21 +96,64 @@ export function TeamManagement({
   const [handoverReason, setHandoverReason] = useState('Resign / serah terima tugas');
   const [handoverError, setHandoverError] = useState('');
   const [isSubmittingHandover, setIsSubmittingHandover] = useState(false);
+  const [resettingUserId, setResettingUserId] = useState<string | null>(null);
+  const [confirmResetUserId, setConfirmResetUserId] = useState<string | null>(null);
 
-  // Count active & closed projects per PIC across ALL years
-  const projectCountsByPic = useMemo(() => {
-    const counts: Record<string, { active: number; closed: number }> = {};
+  useEffect(() => {
+    if (!isFormOpen && !handoverUser) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (handoverUser && !isSubmittingHandover) {
+          e.preventDefault();
+          setHandoverUser(null);
+        } else if (isFormOpen && !isSavingMember) {
+          e.preventDefault();
+          setIsFormOpen(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFormOpen, isSavingMember, handoverUser, isSubmittingHandover]);
+
+  const ensurePicAllYearsCounts = (picKey: string) => {
+    const upper = picKey.trim().toUpperCase();
+    if (!upper || !onFetchPicCounts || allYearsPicCounts?.[upper] || focusedPicCounts[upper]) {
+      return;
+    }
+    setIsLoadingFocusedCounts(true);
+    void onFetchPicCounts(upper)
+      .then((counts) => {
+        setFocusedPicCounts((prev) => ({ ...prev, [upper]: counts }));
+      })
+      .catch(() => {
+        // Fallback to current-year counts if fetch fails
+      })
+      .finally(() => {
+        setIsLoadingFocusedCounts(false);
+      });
+  };
+
+  // Compute table counts from the active year's projects; all-years counts are fetched per-PIC on demand
+  // (cached in allYearsPicCounts / focusedPicCounts) when opening Edit or Handover modals.
+  const projectCountsByPic = useMemo<Record<string, PicProjectCounts>>(() => {
+    const counts: Record<string, PicProjectCounts> = {};
     allProjects.forEach((p) => {
       const pics = extractPICs(p.pic);
-      const isClosed = p.status === 'Completed' || p.status === 'Hold/Cancel';
+      const effectiveStatus = getEffectiveProjectStatus(p);
+      const isClosed = effectiveStatus === 'Completed' || effectiveStatus === 'Hold/Cancel';
       pics.forEach((pic) => {
-        if (!counts[pic]) counts[pic] = { active: 0, closed: 0 };
-        if (isClosed) counts[pic].closed += 1;
-        else counts[pic].active += 1;
+        const key = pic.toUpperCase();
+        if (!counts[key]) counts[key] = { active: 0, closed: 0 };
+        if (isClosed) counts[key].closed += 1;
+        else counts[key].active += 1;
       });
     });
     return counts;
   }, [allProjects]);
+
+  const countsScopeLabel =
+    selectedYear && selectedYear !== 'All' ? selectedYear : 'Semua Thn';
 
   const summary = useMemo(() => {
     const active = users.filter(isUserActive).length;
@@ -112,6 +162,28 @@ export function TeamManagement({
     const activeHeads = users.filter((u) => u.role === 'Section Head' && isUserActive(u)).length;
     return { total: users.length, active, inactive, activeManagers, activeHeads };
   }, [users]);
+
+  const sectionTabs = useMemo(() => {
+    const baseUsers = users.filter((u) => {
+      if (statusFilter === 'active' && !isUserActive(u)) return false;
+      if (statusFilter === 'inactive' && isUserActive(u)) return false;
+      return true;
+    });
+    const tabs: { id: string; label: string; count: number }[] = [
+      { id: 'ALL', label: 'Semua', count: baseUsers.length },
+      {
+        id: 'All',
+        label: 'Manager',
+        count: baseUsers.filter((u) => u.section === 'All').length,
+      },
+      ...WORK_SECTIONS.map((sec) => ({
+        id: sec,
+        label: sec,
+        count: baseUsers.filter((u) => u.section === sec).length,
+      })),
+    ];
+    return tabs;
+  }, [users, statusFilter]);
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -122,7 +194,10 @@ export function TeamManagement({
       if (!q) return true;
       return (
         u.fullName.toLowerCase().includes(q) ||
+        getUserUsername(u).toLowerCase().includes(q) ||
         u.picKey.toLowerCase().includes(q) ||
+        (u.nik || '').toLowerCase().includes(q) ||
+        u.title.toLowerCase().includes(q) ||
         u.role.toLowerCase().includes(q) ||
         u.section.toLowerCase().includes(q) ||
         (u.email || '').toLowerCase().includes(q)
@@ -159,7 +234,6 @@ export function TeamManagement({
       const secMembers = filteredUsers
         .filter((u) => u.role !== 'Manager R&D' && u.section === sec)
         .sort((a, b) => {
-          // Active first, then Section Head / Admin R&D first, then alphabetical
           if (isUserActive(a) !== isUserActive(b)) return isUserActive(a) ? -1 : 1;
           const rank = (r: Role) =>
             r === 'Section Head' ? 0 : r === 'Admin R&D' ? 1 : 2;
@@ -172,7 +246,7 @@ export function TeamManagement({
           title: `Section ${sec}`,
           subtitle:
             sec === 'ADM'
-              ? `${SECTION_LABELS[sec]} · Workspace sendiri + akses operasional lintas section`
+              ? `${SECTION_LABELS[sec]} · Akses operasional lintas section`
               : SECTION_LABELS[sec],
           members: secMembers,
         });
@@ -191,6 +265,7 @@ export function TeamManagement({
     setInitialsManuallyEdited(false);
     setFormRole('PIC / Staff');
     setFormSection('NPL');
+    setFormNik('');
     setFormTitle('');
     setFormEmail('');
     setFormError('');
@@ -206,10 +281,12 @@ export function TeamManagement({
     setInitialsManuallyEdited(true);
     setFormRole(user.role);
     setFormSection(user.section === 'All' ? 'NPL' : user.section);
+    setFormNik(user.nik || '');
     setFormTitle(user.title);
     setFormEmail(user.email || '');
     setFormError('');
     setIsFormOpen(true);
+    ensurePicAllYearsCounts(user.picKey);
   };
 
   const handleFullNameChange = (val: string) => {
@@ -253,54 +330,91 @@ export function TeamManagement({
         : `PIC · ${effectiveSection}`;
 
     const cleanName = formFullName.trim();
+    const cleanNik = formNik.trim() || undefined;
     const cleanEmail = formEmail.trim() || undefined;
     const cleanTitle = formTitle.trim() || defaultTitle;
     const cleanInitials = normalizeInitials(formInitials) || generateInitials(cleanName);
 
-    if (editingUser) {
-      const nextUsers = users.map((u) =>
-        u.id === editingUser.id
-          ? {
-              ...u,
-              fullName: cleanName,
-              picKey: validation.cleanedPicKey!,
-              role: formRole,
-              section: effectiveSection,
-              title: cleanTitle,
-              initials: cleanInitials,
-              email: cleanEmail,
-            }
-          : u
-      );
-      await onSaveUsers(nextUsers);
-      setBannerMessage({
-        type: 'success',
-        text: `Data ${cleanName} (${validation.cleanedPicKey}) berhasil diperbarui.`,
-      });
-    } else {
-      const newUser: UserAccount = {
-        id: generateUserId(cleanName, users),
-        fullName: cleanName,
-        picKey: validation.cleanedPicKey,
-        role: formRole,
-        section: effectiveSection,
-        title: cleanTitle,
-        initials: cleanInitials,
-        email: cleanEmail,
-        status: 'active',
-        joinedAt: new Date().toISOString().split('T')[0],
-      };
-      await onSaveUsers([...users, newUser]);
-      setBannerMessage({
-        type: 'success',
-        text: `${cleanName} (${newUser.picKey}) berhasil ditambahkan ke ${
-          effectiveSection === 'All' ? 'Manager R&D' : `Section ${effectiveSection}`
-        }.`,
-      });
-    }
+    setIsSavingMember(true);
+    setFormError('');
+    try {
+      if (editingUser) {
+        const nextUsers = users.map((u) =>
+          u.id === editingUser.id
+            ? {
+                ...u,
+                fullName: cleanName,
+                picKey: validation.cleanedPicKey!,
+                role: formRole,
+                section: effectiveSection,
+                nik: cleanNik,
+                title: cleanTitle,
+                initials: cleanInitials,
+                email: cleanEmail,
+              }
+            : u
+        );
+        await onSaveUsers(nextUsers);
+        setBannerMessage({
+          type: 'success',
+          text: `Data ${cleanName} (${validation.cleanedPicKey}) berhasil diperbarui.`,
+        });
+      } else {
+        const assignedUsername = suggestUniqueUsername(cleanName, users);
+        const newUser: UserAccount = {
+          id: generateUserId(cleanName, users),
+          username: assignedUsername,
+          fullName: cleanName,
+          picKey: validation.cleanedPicKey,
+          role: formRole,
+          section: effectiveSection,
+          nik: cleanNik,
+          title: cleanTitle,
+          initials: cleanInitials,
+          email: cleanEmail,
+          status: 'active',
+          joinedAt: new Date().toISOString().split('T')[0],
+          mustChangePassword: true,
+        };
+        await onSaveUsers([...users, newUser]);
+        setBannerMessage({
+          type: 'success',
+          text: `${cleanName} (@${assignedUsername}) berhasil ditambahkan ke ${
+            effectiveSection === 'All' ? 'Manager R&D' : `Section ${effectiveSection}`
+          }.`,
+        });
+      }
 
-    setIsFormOpen(false);
-    setEditingUser(null);
+      setIsFormOpen(false);
+      setEditingUser(null);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Gagal menyimpan data anggota tim. Silakan coba lagi.'
+      );
+    } finally {
+      setIsSavingMember(false);
+    }
+  };
+
+  const handleResetPassword = async (member: UserAccount) => {
+    if (!onResetUserPassword || resettingUserId) return;
+    setResettingUserId(member.id);
+    setConfirmResetUserId(null);
+    setBannerMessage(null);
+    try {
+      const res = await onResetUserPassword(member);
+      setBannerMessage({
+        type: 'success',
+        text: `Kata sandi ${member.fullName} (@${res.username}) berhasil direset ke kata sandi awal.`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal mereset kata sandi akun.',
+      });
+    } finally {
+      setResettingUserId(null);
+    }
   };
 
   const openHandoverWizard = (user: UserAccount) => {
@@ -321,6 +435,7 @@ export function TeamManagement({
     setReplacementPicKey(sameSectionCandidate?.picKey || candidates[0]?.picKey || '');
     setHandoverReason('Resign / serah terima tugas');
     setHandoverError('');
+    ensurePicAllYearsCounts(user.picKey);
   };
 
   const handleConfirmDeactivate = async () => {
@@ -328,10 +443,14 @@ export function TeamManagement({
     setIsSubmittingHandover(true);
     setHandoverError('');
     try {
-      const counts = projectCountsByPic[handoverUser.picKey.toUpperCase()] || {
-        active: 0,
-        closed: 0,
-      };
+      const upperKey = handoverUser.picKey.toUpperCase();
+      const counts =
+        allYearsPicCounts?.[upperKey] ||
+        focusedPicCounts[upperKey] ||
+        projectCountsByPic[upperKey] || {
+          active: 0,
+          closed: 0,
+        };
       const result = await onDeactivateWithHandover({
         userId: handoverUser.id,
         targetPicKey: counts.active > 0 && replacementPicKey ? replacementPicKey : undefined,
@@ -344,7 +463,7 @@ export function TeamManagement({
           : '';
       const closedSummary =
         result.skippedClosedCount > 0
-          ? ` ${result.skippedClosedCount} proyek Closed/Hold tetap dipertahankan atas nama ${handoverUser.picKey} demi akurasi KPI historis.`
+          ? ` ${result.skippedClosedCount} proyek selesai/ditunda tetap dipertahankan atas nama ${handoverUser.picKey} demi akurasi KPI historis.`
           : '';
 
       setBannerMessage({
@@ -362,33 +481,55 @@ export function TeamManagement({
   };
 
   const handleReactivateUser = async (user: UserAccount) => {
-    const nextUsers = users.map((u) =>
-      u.id === user.id
-        ? {
-            ...u,
-            status: 'active' as const,
-            resignedAt: undefined,
-          }
-        : u
-    );
-    await onSaveUsers(nextUsers);
-    setBannerMessage({
-      type: 'success',
-      text: `${user.fullName} (${user.picKey}) diaktifkan kembali dan dapat login serta dipilih sebagai PIC.`,
-    });
+    try {
+      const nextUsers = users.map((u) =>
+        u.id === user.id
+          ? {
+              ...u,
+              status: 'active' as const,
+              resignedAt: undefined,
+            }
+          : u
+      );
+      await onSaveUsers(nextUsers);
+      setBannerMessage({
+        type: 'success',
+        text: `${user.fullName} (${user.picKey}) diaktifkan kembali dan dapat login serta dipilih sebagai PIC.`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'error',
+        text:
+          err instanceof Error ? err.message : 'Gagal mengaktifkan kembali akun anggota.',
+      });
+    }
   };
 
-  const editingUserProjectCount = editingUser
-    ? (projectCountsByPic[editingUser.picKey.toUpperCase()]?.active || 0) +
-      (projectCountsByPic[editingUser.picKey.toUpperCase()]?.closed || 0)
-    : 0;
-
-  const handoverCounts = handoverUser
-    ? projectCountsByPic[handoverUser.picKey.toUpperCase()] || { active: 0, closed: 0 }
+  const editingUserKey = editingUser?.picKey.toUpperCase() || '';
+  const editingUserCounts = editingUser
+    ? allYearsPicCounts?.[editingUserKey] ||
+      focusedPicCounts[editingUserKey] ||
+      projectCountsByPic[editingUserKey] || { active: 0, closed: 0 }
     : { active: 0, closed: 0 };
 
+  const editingUserProjectCount = editingUserCounts.active + editingUserCounts.closed;
+
+  const handoverUserKey = handoverUser?.picKey.toUpperCase() || '';
+  const handoverCounts = handoverUser
+    ? allYearsPicCounts?.[handoverUserKey] ||
+      focusedPicCounts[handoverUserKey] ||
+      projectCountsByPic[handoverUserKey] || { active: 0, closed: 0 }
+    : { active: 0, closed: 0 };
+
+  const handoverScopeLabel =
+    handoverUser &&
+    (allYearsPicCounts?.[handoverUserKey] || focusedPicCounts[handoverUserKey])
+      ? 'Semua Thn'
+      : countsScopeLabel;
+
   const handoverCandidates = useMemo(() => {
-    if (!handoverUser) return { sameSection: [] as UserAccount[], otherSections: [] as UserAccount[] };
+    if (!handoverUser)
+      return { sameSection: [] as UserAccount[], otherSections: [] as UserAccount[] };
     const actives = users.filter((u) => u.id !== handoverUser.id && isUserActive(u));
     const sameSection = actives.filter(
       (u) => u.section === handoverUser.section && u.role !== 'Manager R&D'
@@ -398,342 +539,602 @@ export function TeamManagement({
   }, [handoverUser, users]);
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#F7F8FA] p-4 md:p-6">
-      <div className="max-w-6xl mx-auto space-y-5">
-        {/* Page Header & Primary CTA */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg md:text-xl font-bold text-slate-900 tracking-tight">
-              Manajemen Tim &amp; Akun R&amp;D
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Kelola PIC, Section Head, dan Manager R&amp;D — tambah anggota baru, mutasi section,
-              atau nonaktifkan akun resign dengan serah terima proyek otomatis
-              {selectedYear ? ` (beban ditampilkan untuk tahun ${selectedYear})` : ''}.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            Tambah Anggota
-          </button>
-        </div>
-
-        {/* Summary KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Total Terdaftar</div>
-            <div className="mt-1 flex items-baseline justify-between">
-              <span className="text-2xl font-bold text-slate-900 tabular-nums">
-                {summary.total}
-              </span>
-              <span className="text-[11px] text-slate-400">1 dokumen tim</span>
-            </div>
-          </div>
-          <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Anggota Aktif</div>
-            <div className="mt-1 flex items-baseline justify-between">
-              <span className="text-2xl font-bold text-emerald-700 tabular-nums">
-                {summary.active}
-              </span>
-              <span className="text-[11px] text-emerald-600 font-medium">Dapat login &amp; PIC</span>
-            </div>
-          </div>
-          <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Nonaktif (Resign)</div>
-            <div className="mt-1 flex items-baseline justify-between">
-              <span className="text-2xl font-bold text-slate-600 tabular-nums">
-                {summary.inactive}
-              </span>
-              <span className="text-[11px] text-slate-400">Histori KPI aman</span>
-            </div>
-          </div>
-          <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Pimpinan Aktif</div>
-            <div className="mt-1 flex items-baseline justify-between">
-              <span className="text-2xl font-bold text-[#4338CA] tabular-nums">
-                {summary.activeManagers + summary.activeHeads}
-              </span>
-              <span className="text-[11px] text-slate-500 tabular-nums">
-                {summary.activeManagers} Mgr · {summary.activeHeads} Sec Head
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Inline Feedback Banner */}
-        {bannerMessage && (
-          <div
-            role="alert"
-            data-testid="team-feedback-banner"
-            className={cn(
-              'px-4 py-3 rounded-xl border flex items-start justify-between gap-3 text-xs font-medium',
-              bannerMessage.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
-            )}
-          >
-            <div className="flex items-start gap-2">
-              {bannerMessage.type === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              ) : (
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              )}
-              <span>{bannerMessage.text}</span>
-            </div>
-            <button
-              type="button"
-              aria-label="Tutup notifikasi"
-              onClick={() => setBannerMessage(null)}
-              className="text-slate-400 hover:text-slate-700 shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Filter Bar */}
-        <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3 flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              aria-label="Cari anggota tim"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Cari nama, kode PIC, email, atau section..."
-              className="w-full pl-8 pr-3 py-1.5 bg-[#F7F8FA] border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
-            />
-          </div>
-
-          <select
-            aria-label="Filter Section Tim"
-            value={sectionFilter}
-            onChange={(e) => setSectionFilter(e.target.value)}
-            className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
-          >
-            <option value="ALL">Semua Section</option>
-            <option value="All">Manager R&amp;D</option>
-            {WORK_SECTIONS.map((sec) => (
-              <option key={sec} value={sec}>
-                Section {sec}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200/80">
-            {(
-              [
-                { id: 'all', label: 'Semua' },
-                { id: 'active', label: 'Aktif' },
-                { id: 'inactive', label: 'Nonaktif' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setStatusFilter(opt.id)}
-                className={cn(
-                  'px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all',
-                  statusFilter === opt.id
-                    ? 'bg-white text-[#4338CA] shadow-xs'
-                    : 'text-slate-500 hover:text-slate-800'
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Grouped Team Directory */}
-        {groupedUsers.length === 0 ? (
-          <div className="bg-white border border-slate-200/90 rounded-xl p-10 text-center space-y-2">
-            <Users className="w-7 h-7 text-slate-300 mx-auto" />
-            <p className="text-sm font-semibold text-slate-700">
-              Tidak ada anggota yang sesuai filter
-            </p>
-            <p className="text-xs text-slate-500">
-              Ubah kata kunci pencarian atau filter status untuk melihat anggota lainnya.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {groupedUsers.map((group) => (
-              <section
-                key={group.key}
-                className="bg-white border border-slate-200/90 rounded-xl overflow-hidden"
-              >
-                <div className="px-4 py-3 bg-[#FBFBFD] border-b border-slate-200/80 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <h2 className="text-[13px] font-bold text-slate-800">{group.title}</h2>
-                    <span className="text-xs text-slate-300" aria-hidden="true">
+    <div className="flex-1 flex flex-col min-h-0 bg-[#F8F9FB]">
+      {/* Compact Flush Workspace Bar (Matches Projects Hub & Performance KPI) */}
+      <div className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0">
+        <div className="w-full">
+          {/* Top Row: Compact Summary + Search, Status & Primary CTA (No redundant H1 title) */}
+          <div className="py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap min-w-0 text-xs text-slate-500 tabular-nums">
+                <span>
+                  <strong className="font-semibold text-slate-900">{summary.active}</strong> anggota
+                  aktif
+                </span>
+                {summary.inactive > 0 && (
+                  <>
+                    <span className="text-slate-300" aria-hidden="true">
                       ·
                     </span>
-                    <span className="text-xs text-slate-500 truncate">{group.subtitle}</span>
-                  </div>
-                  <span className="text-xs text-slate-400 font-medium tabular-nums shrink-0">
-                    {group.members.length} orang
+                    <span>{summary.inactive} nonaktif</span>
+                  </>
+                )}
+                <span className="hidden sm:inline text-slate-300" aria-hidden="true">
+                  ·
+                </span>
+                <span className="hidden sm:inline">
+                  {summary.activeManagers + summary.activeHeads} pimpinan
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={openAddModal}
+                className="sm:hidden inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Tambah
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 sm:flex-none sm:w-64 min-w-0">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  aria-label="Cari anggota tim"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Cari nama, PIC, NIK, atau email..."
+                  className="w-full pl-8 pr-3 py-1.5 bg-[#F7F8FA] border border-slate-200/80 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                />
+              </div>
+
+              <div
+                role="group"
+                aria-label="Filter status anggota"
+                className="inline-flex bg-slate-100/90 p-0.5 rounded-lg shrink-0"
+              >
+                {(
+                  [
+                    { id: 'all', label: 'Semua' },
+                    { id: 'active', label: 'Aktif' },
+                    { id: 'inactive', label: 'Nonaktif' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={statusFilter === opt.id}
+                    onClick={() => setStatusFilter(opt.id)}
+                    className={cn(
+                      'px-2 sm:px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer',
+                      statusFilter === opt.id
+                        ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={openAddModal}
+                className="hidden sm:inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Tambah Anggota
+              </button>
+            </div>
+          </div>
+
+          {/* Bottom Row: Clean Horizontal Section Filter Tabs */}
+          <div
+            role="tablist"
+            aria-label="Filter section tim"
+            className="flex items-center gap-4 sm:gap-5 overflow-x-auto border-t border-slate-100"
+          >
+            {sectionTabs.map((tab) => {
+              const isSelected = sectionFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => setSectionFilter(tab.id)}
+                  className={cn(
+                    'relative py-2.5 text-xs transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer',
+                    isSelected
+                      ? 'font-semibold text-slate-900'
+                      : 'font-medium text-slate-500 hover:text-slate-800'
+                  )}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={cn('ml-1', isSelected ? 'text-[#5B52F0]' : 'text-slate-400')}
+                  >
+                    ({tab.count})
                   </span>
-                </div>
+                  {isSelected && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-0 bottom-0 h-[2px] bg-[#5B52F0] rounded-full"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
 
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[780px] text-xs text-left border-collapse">
-                    <thead className="bg-white text-slate-400 border-b border-slate-100 text-[11px] font-semibold">
-                      <tr>
-                        <th className="px-4 py-2.5">Nama &amp; Email</th>
-                        <th className="px-3 py-2.5 w-28">Kode PIC</th>
-                        <th className="px-3 py-2.5 w-44">Peran &amp; Jabatan</th>
-                        <th className="px-3 py-2.5 w-44">Beban Proyek (Semua Thn)</th>
-                        <th className="px-3 py-2.5 w-28">Status</th>
-                        <th className="px-4 py-2.5 w-48 text-right">Aksi</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {group.members.map((member) => {
-                        const active = isUserActive(member);
-                        const counts = projectCountsByPic[member.picKey.toUpperCase()] || {
-                          active: 0,
-                          closed: 0,
-                        };
-                        const isSelf = member.id === currentUserId;
+      {/* Scrollable Main Content (Full-Width Workspace) */}
+      <div className="flex-1 overflow-y-auto min-h-0 px-4 sm:px-6 py-4 sm:py-5">
+        <div className="w-full space-y-4">
+          {/* Inline Feedback Banner */}
+          {bannerMessage && (
+            <div
+              role="alert"
+              data-testid="team-feedback-banner"
+              className={cn(
+                'px-4 py-3 rounded-xl border flex items-start justify-between gap-3 text-xs font-medium',
+                bannerMessage.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              )}
+            >
+              <div className="flex items-start gap-2">
+                {bannerMessage.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                )}
+                <span>{bannerMessage.text}</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup notifikasi"
+                onClick={() => setBannerMessage(null)}
+                className="text-slate-400 hover:text-slate-700 shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
-                        return (
-                          <tr
-                            key={member.id}
-                            data-testid={`team-row-${member.id}`}
-                            className={cn(
-                              'transition-colors',
-                              active ? 'bg-white hover:bg-[#F5F6FB]' : 'bg-slate-50/60 text-slate-400'
-                            )}
-                          >
-                            <td className="px-4 py-2.5">
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <div
-                                  className={cn(
-                                    'w-8 h-8 rounded-lg font-bold text-xs flex items-center justify-center shrink-0',
-                                    !active
-                                      ? 'bg-slate-200 text-slate-500'
-                                      : member.role === 'Manager R&D'
-                                      ? 'bg-[#5B52F0] text-white'
-                                      : SECTION_BADGE_STYLES[member.section]
-                                  )}
-                                >
-                                  {member.initials}
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5">
-                                    <span
-                                      className={cn(
-                                        'font-semibold text-[13px] truncate',
-                                        active ? 'text-slate-900' : 'text-slate-500 line-through'
-                                      )}
-                                    >
-                                      {member.fullName}
-                                    </span>
-                                    {isSelf && (
-                                      <span className="text-[10px] font-semibold text-[#4338CA] bg-[#EEF0FF] px-1.5 py-0.5 rounded">
-                                        Anda
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[11px] text-slate-400 truncate">
-                                    {member.email || 'Belum ada email (siap diisi saat Firebase Auth)'}
-                                  </p>
-                                </div>
-                              </div>
-                            </td>
-
-                            <td className="px-3 py-2.5 font-mono text-[11px] font-semibold text-slate-700">
-                              {member.picKey}
-                            </td>
-
-                            <td className="px-3 py-2.5">
-                              <div className="font-semibold text-slate-700 flex items-center gap-1">
-                                {member.role === 'Manager R&D' && (
-                                  <ShieldCheck className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
-                                )}
-                                <span>{member.role}</span>
-                              </div>
-                              <div className="text-[11px] text-slate-400 truncate">
-                                {member.title}
-                              </div>
-                            </td>
-
-                            <td className="px-3 py-2.5 tabular-nums">
-                              <div className="flex items-center gap-2 text-[11px]">
-                                <span
-                                  className={cn(
-                                    'font-semibold',
-                                    counts.active > 0 ? 'text-amber-700' : 'text-slate-400'
-                                  )}
-                                >
-                                  {counts.active} Aktif
+          {/* Unified Team Directory (Single Table on Desktop, Clean Cards on Mobile) */}
+          {groupedUsers.length === 0 ? (
+            <div className="bg-white border border-slate-200/80 rounded-xl p-10 text-center space-y-2">
+              <Users className="w-7 h-7 text-slate-300 mx-auto" />
+              <p className="text-sm font-semibold text-slate-700">
+                Tidak ada anggota yang sesuai filter
+              </p>
+              <p className="text-xs text-slate-500">
+                Ubah kata kunci pencarian atau filter status untuk melihat anggota lainnya.
+              </p>
+            </div>
+          ) : isDesktop ? (
+            <div className="bg-white border border-slate-200/80 rounded-xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[780px] text-xs text-left border-collapse">
+                  <thead className="bg-[#FAFAFC] text-slate-500 border-b border-slate-200/80 text-[11px] font-medium">
+                    <tr>
+                      <th className="px-4 py-2.5 font-medium">Nama &amp; Akun</th>
+                      <th className="px-3 py-2.5 w-32 font-medium">Kode PIC &amp; NIK</th>
+                      <th className="px-3 py-2.5 w-52 font-medium">Peran &amp; Jabatan</th>
+                      <th className="px-3 py-2.5 w-44 font-medium">
+                        Beban Proyek ({countsScopeLabel})
+                      </th>
+                      <th className="px-3 py-2.5 w-24 font-medium">Status</th>
+                      <th className="px-4 py-2.5 w-64 text-right font-medium">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {groupedUsers.map((group) => (
+                      <React.Fragment key={group.key}>
+                        <tr className="bg-[#F7F8FA] border-y border-slate-200/70">
+                          <td colSpan={6} className="px-4 py-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-xs font-semibold text-slate-800">
+                                  {group.title}
                                 </span>
-                                <span className="text-slate-300">·</span>
-                                <span className="text-slate-500">{counts.closed} Closed</span>
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="text-[11px] text-slate-500 truncate">
+                                  {group.subtitle}
+                                </span>
                               </div>
-                            </td>
+                              <span className="text-[11px] font-medium text-slate-400 tabular-nums shrink-0">
+                                {group.members.length} orang
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
 
-                            <td className="px-3 py-2.5">
-                              {active ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 rounded-md">
-                                  Aktif
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
-                                  Nonaktif
-                                </span>
+                        {group.members.map((member) => {
+                          const active = isUserActive(member);
+                          const counts = projectCountsByPic[member.picKey.toUpperCase()] || {
+                            active: 0,
+                            closed: 0,
+                          };
+                          const isSelf = member.id === currentUserId;
+
+                          return (
+                            <tr
+                              key={member.id}
+                              data-testid={`team-row-${member.id}`}
+                              className={cn(
+                                'transition-colors',
+                                active
+                                  ? 'bg-white hover:bg-slate-50/70'
+                                  : 'bg-slate-50/60 text-slate-400'
                               )}
-                            </td>
+                            >
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div
+                                    className={cn(
+                                      'w-8 h-8 rounded-lg font-semibold text-xs flex items-center justify-center shrink-0',
+                                      !active
+                                        ? 'bg-slate-200 text-slate-500'
+                                        : member.role === 'Manager R&D'
+                                        ? 'bg-[#5B52F0] text-white'
+                                        : 'bg-slate-100 text-slate-700'
+                                    )}
+                                  >
+                                    {member.initials}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span
+                                        className={cn(
+                                          'font-semibold text-[13px] truncate',
+                                          active ? 'text-slate-900' : 'text-slate-500 line-through'
+                                        )}
+                                      >
+                                        {member.fullName}
+                                      </span>
+                                      {isSelf && (
+                                        <span className="text-[10px] font-semibold text-[#4338CA] bg-[#EEF0FF] px-1.5 py-0.5 rounded">
+                                          Anda
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] text-slate-400 truncate">
+                                      <span className="font-mono text-slate-600">
+                                        @{getUserUsername(member)}
+                                      </span>
+                                      <span aria-hidden="true" className="mx-1 text-slate-300">
+                                        ·
+                                      </span>
+                                      <span>{member.email || 'Email belum diatur'}</span>
+                                    </p>
+                                  </div>
+                                </div>
+                              </td>
 
-                            <td className="px-4 py-2.5 text-right">
-                              <div className="inline-flex items-center gap-1.5">
+                              <td className="px-3 py-2.5 font-mono">
+                                <div className="text-[11px] font-semibold text-slate-700">
+                                  {member.picKey}
+                                </div>
+                                <div className="text-[10.5px] text-slate-400 tabular-nums">
+                                  {member.nik ? `NIK ${member.nik}` : 'NIK —'}
+                                </div>
+                              </td>
+
+                              <td className="px-3 py-2.5">
+                                <div className="font-semibold text-slate-700 flex items-center gap-1">
+                                  {member.role === 'Manager R&D' && (
+                                    <ShieldCheck className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
+                                  )}
+                                  <span>{member.role}</span>
+                                </div>
+                                <div className="text-[11px] text-slate-400 truncate">
+                                  {member.title}
+                                </div>
+                              </td>
+
+                              <td className="px-3 py-2.5 tabular-nums">
+                                <div className="flex items-center gap-2 text-[11px]">
+                                  <span
+                                    className={cn(
+                                      'font-semibold',
+                                      counts.active > 0 ? 'text-amber-700' : 'text-slate-400'
+                                    )}
+                                  >
+                                    {counts.active} Aktif
+                                  </span>
+                                  <span className="text-slate-300">·</span>
+                                  <span className="text-slate-500">{counts.closed} Selesai</span>
+                                </div>
+                              </td>
+
+                              <td className="px-3 py-2.5">
+                                {active ? (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                    Aktif
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-slate-300" />
+                                    Nonaktif
+                                  </span>
+                                )}
+                              </td>
+
+                              <td className="px-4 py-2.5 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(member)}
+                                    aria-label={`Edit ${member.fullName}`}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 text-[11px] font-semibold transition-colors cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    Edit
+                                  </button>
+                                  {active && onResetUserPassword && (
+                                    confirmResetUserId === member.id ? (
+                                      <span className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          disabled={resettingUserId === member.id}
+                                          onClick={() => handleResetPassword(member)}
+                                          aria-label={`Konfirmasi reset kata sandi ${member.fullName}`}
+                                          className="inline-flex items-center px-2 py-1 rounded-md bg-[#D9232E] hover:bg-[#B91C26] text-white text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                                        >
+                                          Yakin Reset?
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmResetUserId(null)}
+                                          className="inline-flex items-center px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-medium transition-colors cursor-pointer"
+                                        >
+                                          Batal
+                                        </button>
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={resettingUserId === member.id}
+                                        onClick={() => setConfirmResetUserId(member.id)}
+                                        aria-label={`Reset kata sandi ${member.fullName}`}
+                                        title="Reset kata sandi ke default"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-200 bg-amber-50/80 hover:bg-amber-100 disabled:opacity-60 text-amber-800 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                                      >
+                                        <KeyRound className="w-3 h-3" />
+                                        Reset Sandi
+                                      </button>
+                                    )
+                                  )}
+                                  {active ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => openHandoverWizard(member)}
+                                      aria-label={`Nonaktifkan ${member.fullName}`}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                                    >
+                                      <UserMinus className="w-3 h-3" />
+                                      Nonaktifkan
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleReactivateUser(member)}
+                                      aria-label={`Aktifkan kembali ${member.fullName}`}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      Aktifkan
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </React.Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            /* Mobile Member Cards (< 768px) — zero horizontal overflow */
+            <div className="space-y-4">
+              {groupedUsers.map((group) => (
+                <section
+                  key={group.key}
+                  className="bg-white border border-slate-200/80 rounded-xl overflow-hidden"
+                >
+                  <div className="px-4 py-2.5 bg-[#F7F8FA] border-b border-slate-200/70 flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800">{group.title}</span>
+                    <span className="text-[11px] text-slate-400 tabular-nums">
+                      {group.members.length} orang
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {group.members.map((member) => {
+                      const active = isUserActive(member);
+                      const counts = projectCountsByPic[member.picKey.toUpperCase()] || {
+                        active: 0,
+                        closed: 0,
+                      };
+                      const isSelf = member.id === currentUserId;
+
+                      return (
+                        <div
+                          key={member.id}
+                          data-testid={`team-row-${member.id}`}
+                          className={cn(
+                            'p-4 space-y-3',
+                            !active && 'bg-slate-50/60 opacity-80'
+                          )}
+                        >
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div
+                                className={cn(
+                                  'w-9 h-9 rounded-lg font-semibold text-xs flex items-center justify-center shrink-0',
+                                  !active
+                                    ? 'bg-slate-200 text-slate-500'
+                                    : member.role === 'Manager R&D'
+                                    ? 'bg-[#5B52F0] text-white'
+                                    : 'bg-slate-100 text-slate-700'
+                                )}
+                              >
+                                {member.initials}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span
+                                    className={cn(
+                                      'font-semibold text-[13px] truncate',
+                                      active ? 'text-slate-900' : 'text-slate-500 line-through'
+                                    )}
+                                  >
+                                    {member.fullName}
+                                  </span>
+                                  {isSelf && (
+                                    <span className="text-[10px] font-semibold text-[#4338CA] bg-[#EEF0FF] px-1.5 py-0.5 rounded">
+                                      Anda
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono font-semibold text-slate-700">
+                                    {member.picKey}
+                                  </span>
+                                  {member.nik && (
+                                    <>
+                                      <span>·</span>
+                                      <span className="font-mono text-slate-500 tabular-nums">
+                                        NIK {member.nik}
+                                      </span>
+                                    </>
+                                  )}
+                                  <span>·</span>
+                                  <span className="truncate">{member.role}</span>
+                                </div>
+                                {member.title && (
+                                  <p className="text-[10.5px] text-slate-400 truncate mt-0.5">
+                                    {member.title}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            {active ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 shrink-0">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                Aktif
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 shrink-0">
+                                <span className="w-1.5 h-1.5 rounded-full bg-slate-300" />
+                                Nonaktif
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums pt-1 border-t border-slate-100">
+                            <span className="truncate pr-2">
+                              <span className="font-mono text-slate-700">
+                                @{getUserUsername(member)}
+                              </span>
+                              <span aria-hidden="true" className="mx-1 text-slate-300">
+                                ·
+                              </span>
+                              <span>{member.email || 'Email belum diatur'}</span>
+                            </span>
+                            <span className="shrink-0">
+                              <strong
+                                className={
+                                  counts.active > 0 ? 'text-amber-700' : 'text-slate-500'
+                                }
+                              >
+                                {counts.active} Aktif
+                              </strong>{' '}
+                              · {counts.closed} Selesai
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(member)}
+                              className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Edit
+                            </button>
+                            {active && onResetUserPassword && (
+                              confirmResetUserId === member.id ? (
+                                <div className="flex items-center gap-1.5 flex-1">
+                                  <button
+                                    type="button"
+                                    disabled={resettingUserId === member.id}
+                                    onClick={() => handleResetPassword(member)}
+                                    aria-label={`Konfirmasi reset kata sandi ${member.fullName}`}
+                                    className="flex-1 inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                                  >
+                                    Yakin Reset?
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmResetUserId(null)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 text-xs font-medium cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
                                 <button
                                   type="button"
-                                  onClick={() => openEditModal(member)}
-                                  aria-label={`Edit ${member.fullName}`}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 text-[11px] font-semibold transition-colors"
+                                  disabled={resettingUserId === member.id}
+                                  onClick={() => setConfirmResetUserId(member.id)}
+                                  aria-label={`Reset kata sandi ${member.fullName}`}
+                                  className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50/80 hover:bg-amber-100 disabled:opacity-60 text-amber-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
                                 >
-                                  <Pencil className="w-3 h-3" />
-                                  Edit
+                                  <KeyRound className="w-3 h-3" />
+                                  Reset Sandi
                                 </button>
-                                {active ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => openHandoverWizard(member)}
-                                    aria-label={`Nonaktifkan ${member.fullName}`}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold transition-colors"
-                                  >
-                                    <UserMinus className="w-3 h-3" />
-                                    Nonaktifkan
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleReactivateUser(member)}
-                                    aria-label={`Aktifkan kembali ${member.fullName}`}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-semibold transition-colors"
-                                  >
-                                    <RotateCcw className="w-3 h-3" />
-                                    Aktifkan
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            ))}
-          </div>
-        )}
+                              )
+                            )}
+                            {active ? (
+                              <button
+                                type="button"
+                                onClick={() => openHandoverWizard(member)}
+                                className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
+                              >
+                                <UserMinus className="w-3 h-3" />
+                                Nonaktifkan
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleReactivateUser(member)}
+                                className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                Aktifkan
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Add / Edit Member Modal */}
@@ -763,7 +1164,7 @@ export function TeamManagement({
                 type="button"
                 aria-label="Tutup modal anggota"
                 onClick={() => setIsFormOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg"
+                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -810,7 +1211,9 @@ export function TeamManagement({
                     id="member-pickey"
                     type="text"
                     required
-                    disabled={Boolean(editingUser && editingUserProjectCount > 0)}
+                    disabled={Boolean(
+                      editingUser && (isLoadingFocusedCounts || editingUserProjectCount > 0)
+                    )}
                     value={formPicKey}
                     onChange={(e) => {
                       setPicKeyManuallyEdited(true);
@@ -844,13 +1247,19 @@ export function TeamManagement({
                 </div>
 
                 <div className="sm:col-span-12 -mt-2">
-                  {editingUser && editingUserProjectCount > 0 ? (
-                    <p className="text-[10px] text-slate-400">
-                      Kode PIC terkunci karena terhubung ke {editingUserProjectCount} proyek historis. Inisial avatar (2 huruf) dipakai seragam di Login, Header, dan Projects Hub.
+                  {editingUser && isLoadingFocusedCounts ? (
+                    <p className="text-[11px] text-slate-400">
+                      Memeriksa keterkaitan proyek lintas tahun...
+                    </p>
+                  ) : editingUser && editingUserProjectCount > 0 ? (
+                    <p className="text-[11px] text-slate-400">
+                      Kode PIC terkunci karena terhubung ke {editingUserProjectCount} proyek lintas
+                      semua tahun.
                     </p>
                   ) : (
-                    <p className="text-[10px] text-slate-400">
-                      Kode PIC otomatis unik (boleh pakai titik seperti YUDI.P). Inisial avatar (2 huruf) otomatis terisi dan bisa disesuaikan.
+                    <p className="text-[11px] text-slate-400">
+                      Kode PIC otomatis unik (boleh pakai titik seperti YUDI.P). Inisial avatar (2
+                      huruf) dapat disesuaikan.
                     </p>
                   )}
                 </div>
@@ -915,13 +1324,30 @@ export function TeamManagement({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
+                <div className="sm:col-span-5">
+                  <label
+                    htmlFor="member-nik"
+                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    NIK Karyawan
+                  </label>
+                  <input
+                    id="member-nik"
+                    type="text"
+                    value={formNik}
+                    onChange={(e) => setFormNik(e.target.value)}
+                    placeholder="Contoh: 2140670"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                  />
+                </div>
+
+                <div className="sm:col-span-7">
                   <label
                     htmlFor="member-title"
                     className="block text-[11px] font-semibold text-slate-600 mb-1"
                   >
-                    Label Jabatan (Opsional)
+                    Jabatan / Posisi
                   </label>
                   <input
                     id="member-title"
@@ -935,44 +1361,55 @@ export function TeamManagement({
                         ? `Admin R&D · ${formSection}`
                         : formRole === 'Section Head'
                         ? `${formSection} Section Head`
-                        : `PIC · ${formSection}`
+                        : `Machine, Tools, Plant, Packaging Sr Staff`
                     }
                     className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
                   />
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="member-email"
-                    className="block text-[11px] font-semibold text-slate-600 mb-1"
-                  >
-                    Email Kantor (Opsional · Firebase Auth)
-                  </label>
-                  <input
-                    id="member-email"
-                    type="email"
-                    value={formEmail}
-                    onChange={(e) => setFormEmail(e.target.value)}
-                    placeholder="nama@perusahaan.co.id"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
-                  />
+                <div className="sm:col-span-12 -mt-2">
+                  <p className="text-[11px] text-slate-400">
+                    NIK &amp; Jabatan otomatis tampil pada header dan nama tab sheet utama saat Export IPP Excel.
+                  </p>
                 </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="member-email"
+                  className="block text-[11px] font-semibold text-slate-600 mb-1"
+                >
+                  Email Kantor (Opsional)
+                </label>
+                <input
+                  id="member-email"
+                  type="email"
+                  value={formEmail}
+                  onChange={(e) => setFormEmail(e.target.value)}
+                  placeholder="nama@perusahaan.co.id"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                />
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setIsFormOpen(false)}
-                  className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors"
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] shadow-xs transition-colors"
+                  disabled={isSavingMember || isLoadingFocusedCounts}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] disabled:opacity-50 shadow-xs transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  {editingUser ? 'Simpan Perubahan' : 'Tambahkan Anggota'}
+                  {isSavingMember
+                    ? 'Menyimpan...'
+                    : editingUser
+                    ? 'Simpan Perubahan'
+                    : 'Tambahkan Anggota'}
                 </button>
               </div>
             </form>
@@ -1011,7 +1448,7 @@ export function TeamManagement({
                 type="button"
                 aria-label="Tutup wizard handover"
                 onClick={() => setHandoverUser(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg"
+                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1028,25 +1465,25 @@ export function TeamManagement({
                 </div>
               )}
 
-              {/* Project Impact Summary */}
+              {/* Project Impact Summary (All Years — loaded on demand) */}
               <div className="grid grid-cols-2 gap-3">
                 <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200/80">
-                  <div className="text-[10px] font-bold uppercase text-amber-700">
-                    Proyek Aktif (On-Going / Overdue)
+                  <div className="text-[11px] font-semibold text-amber-800">
+                    Proyek Aktif ({handoverScopeLabel})
                   </div>
                   <div className="text-xl font-bold text-amber-900 mt-0.5 tabular-nums">
-                    {handoverCounts.active} proyek
+                    {isLoadingFocusedCounts ? 'Memuat...' : `${handoverCounts.active} proyek`}
                   </div>
                   <p className="text-[11px] text-amber-700 mt-0.5">
                     Akan dipindahkan ke PIC pengganti
                   </p>
                 </div>
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/80">
-                  <div className="text-[10px] font-bold uppercase text-slate-500">
-                    Proyek Selesai (Closed / Hold)
+                  <div className="text-[11px] font-semibold text-slate-600">
+                    Proyek Selesai ({handoverScopeLabel})
                   </div>
                   <div className="text-xl font-bold text-slate-800 mt-0.5 tabular-nums">
-                    {handoverCounts.closed} proyek
+                    {isLoadingFocusedCounts ? 'Memuat...' : `${handoverCounts.closed} proyek`}
                   </div>
                   <p className="text-[11px] text-slate-500 mt-0.5">
                     Tetap atas nama {handoverUser.picKey} (KPI aman)
@@ -1082,7 +1519,8 @@ export function TeamManagement({
                         <optgroup label="Anggota Aktif Lainnya">
                           {handoverCandidates.otherSections.map((u) => (
                             <option key={u.id} value={u.picKey}>
-                              {u.fullName} ({u.picKey}) — {u.section === 'All' ? u.role : `Section ${u.section}`}
+                              {u.fullName} ({u.picKey}) —{' '}
+                              {u.section === 'All' ? u.role : `Section ${u.section}`}
                             </option>
                           ))}
                         </optgroup>
@@ -1122,18 +1560,20 @@ export function TeamManagement({
                 <button
                   type="button"
                   onClick={() => setHandoverUser(null)}
-                  className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors"
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="button"
-                  disabled={isSubmittingHandover}
+                  disabled={isSubmittingHandover || isLoadingFocusedCounts}
                   onClick={handleConfirmDeactivate}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 shadow-xs transition-colors"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 shadow-xs transition-colors cursor-pointer"
                 >
                   <UserMinus className="w-3.5 h-3.5" />
-                  {handoverCounts.active > 0 && replacementPicKey
+                  {isSubmittingHandover
+                    ? 'Memproses...'
+                    : handoverCounts.active > 0 && replacementPicKey
                     ? `Nonaktifkan & Pindahkan ${handoverCounts.active} Proyek`
                     : 'Nonaktifkan Akun'}
                 </button>

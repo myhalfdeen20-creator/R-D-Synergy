@@ -8,16 +8,19 @@ export type AppView = 'dashboard' | 'tracker' | 'kpi' | 'support' | 'team';
 
 export interface UserAccount {
   id: string;
+  username?: string;
   fullName: string;
   picKey: string;
   role: Role;
   section: Section;
   title: string;
   initials: string;
+  nik?: string;
   email?: string;
   status?: AccountStatus;
   resignedAt?: string;
   joinedAt?: string;
+  mustChangePassword?: boolean;
 }
 
 export interface UserPermissions {
@@ -64,6 +67,12 @@ export interface ProjectExtendRecord {
   delayDays?: number;
 }
 
+export interface ReportDocumentEntry {
+  id: string;
+  name: string;
+  revisions: number;
+}
+
 export interface Project {
   id: string;
   kodeProject: string;
@@ -105,6 +114,8 @@ export interface Project {
   benefitResult?: string;
   sensoricResult?: string;
   documentRevisions?: number;
+  /** Detailed list of quality documents (LHP, IK, Rancangan Mutu, etc.) for IPP 3B Report Accuracy */
+  reportDocuments?: ReportDocumentEntry[];
   updatedAt?: string;
 }
 
@@ -127,11 +138,29 @@ export interface SLAEntry {
   desc: string;
 }
 
+export interface CostTrialMaterial {
+  id: string;
+  name: string;
+  qty: string;
+  unit: string;
+  unitPrice?: number;
+  totalPrice: number;
+  note?: string;
+}
+
+export interface CostTrialEntry {
+  id: string;
+  projectCode?: string;
+  projectName: string;
+  materials: CostTrialMaterial[];
+}
+
 export interface MonthData {
   kaizenEntries: KaizenEntry[];
   slaEntries: SLAEntry[];
   docScore: number;
   behavior?: BehaviorScores;
+  costTrials?: CostTrialEntry[];
 }
 
 export type EmployeeSupportData = Record<string, MonthData>;
@@ -151,13 +180,27 @@ export interface EmployeeYearKPIDoc {
   updatedAt: string;
 }
 
+export interface PicProjectCounts {
+  active: number;
+  closed: number;
+}
+
+export interface YearStatSummary {
+  projectCount: number;
+  kpiDocCount: number;
+  kpiEntryCount: number;
+  rawBytes: number;
+  estimatedFirestoreBytes: number;
+}
+
 /**
  * Lightweight metadata document (`meta/years` in Firestore) so year dropdowns
- * cost 1 read total instead of scanning all projects & KPIs across every year.
+ * and YearDataModal summaries cost 1 read total instead of scanning all projects & KPIs across every year.
  */
 export interface YearsMetadataDoc {
   years: string[];
   customYears: string[];
+  yearStats?: Record<string, YearStatSummary>;
   updatedAt: string;
 }
 
