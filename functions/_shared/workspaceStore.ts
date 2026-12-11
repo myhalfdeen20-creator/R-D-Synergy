@@ -456,6 +456,42 @@ async function recordActivityLog(
     .run();
 }
 
+const WORKSPACE_REV_META_KEY = 'workspace_rev';
+
+async function bumpWorkspaceRevision(db: D1Database, nowIso = new Date().toISOString()): Promise<string> {
+  const rev = `${nowIso}_${Math.random().toString(36).slice(2, 8)}`;
+  await db
+    .prepare(
+      `INSERT INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    )
+    .bind(WORKSPACE_REV_META_KEY, rev, nowIso)
+    .run();
+  return rev;
+}
+
+export async function getWorkspaceSyncRevision(
+  db: D1Database,
+  params: {
+    bearerToken: string | null;
+    envDefaultPassword?: string;
+  }
+): Promise<AuthActionResult<{ revision: string }>> {
+  const session = await getAuthenticatedUser(db, params.bearerToken, params.envDefaultPassword);
+  if (!session) {
+    return { ok: false, status: 401, error: 'Sesi login tidak valid. Silakan masuk kembali.' };
+  }
+  try {
+    const row = await db
+      .prepare(`SELECT value FROM app_meta WHERE key = ? LIMIT 1`)
+      .bind(WORKSPACE_REV_META_KEY)
+      .first<{ value?: string }>();
+    return { ok: true, status: 200, data: { revision: row?.value || '0' } };
+  } catch {
+    return { ok: true, status: 200, data: { revision: '0' } };
+  }
+}
+
 async function requireAuthenticatedUser(
   db: D1Database,
   bearerToken: string | null,
@@ -470,39 +506,48 @@ async function requireAuthenticatedUser(
   return { ok: true, status: 200, data: session.user };
 }
 
-function validateProjectPayload(raw: unknown): Project | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+function validateProjectPayloadWithReason(
+  raw: unknown
+): { ok: true; project: Project } | { ok: false; reason: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, reason: 'Format data proyek bukan objek yang valid.' };
+  }
   const candidate = raw as Partial<Project>;
   if (typeof candidate.id !== 'string' || !candidate.id.trim() || candidate.id.length > 128) {
-    return null;
+    return { ok: false, reason: 'ID proyek kosong atau melebihi 128 karakter.' };
   }
   if (
     typeof candidate.kodeProject !== 'string' ||
     !candidate.kodeProject.trim() ||
     candidate.kodeProject.length > 120
   ) {
-    return null;
+    return { ok: false, reason: 'Kode proyek kosong atau melebihi 120 karakter.' };
   }
   if (
     typeof candidate.namaProject !== 'string' ||
     !candidate.namaProject.trim() ||
     candidate.namaProject.length > 500
   ) {
-    return null;
+    return { ok: false, reason: 'Nama proyek kosong atau melebihi 500 karakter.' };
   }
   if (
     typeof candidate.section !== 'string' ||
     !VALID_WORK_SECTIONS.has(candidate.section as WorkSection)
   ) {
-    return null;
+    return { ok: false, reason: `Section "${String(candidate.section || '')}" tidak dikenali.` };
   }
   if (typeof candidate.pic !== 'string' || candidate.pic.length > 300) {
-    return null;
+    return { ok: false, reason: 'Kolom PIC tidak valid atau melebihi 300 karakter.' };
   }
   if (typeof candidate.targetPenyelesaian !== 'string') {
-    return null;
+    return { ok: false, reason: 'Format Target Penyelesaian tidak valid.' };
   }
-  return normalizeProject(candidate as Project);
+  return { ok: true, project: normalizeProject(candidate as Project) };
+}
+
+function validateProjectPayload(raw: unknown): Project | null {
+  const res = validateProjectPayloadWithReason(raw);
+  return res.ok ? res.project : null;
 }
 
 async function fetchAllProjectsFromDb(db: D1Database, year?: string): Promise<Project[]> {
@@ -695,6 +740,7 @@ export async function createWorkspaceProject(
       .run();
   }
 
+  await bumpWorkspaceRevision(db, nowIso);
   return { ok: true, status: 201, data: { project: saved } };
 }
 
@@ -754,6 +800,7 @@ export async function updateWorkspaceProject(
       .run();
   }
 
+  await bumpWorkspaceRevision(db, nowIso);
   return { ok: true, status: 200, data: { project: saved } };
 }
 
@@ -804,6 +851,7 @@ export async function deleteWorkspaceProject(
   }
 
   await db.prepare(`DELETE FROM projects WHERE id = ?`).bind(cleanId).run();
+  await bumpWorkspaceRevision(db);
   return { ok: true, status: 200, data: { ok: true } };
 }
 
@@ -990,6 +1038,7 @@ export async function saveWorkspaceEmployeeMonthKPI(
     .bind(cleanYear, nowIso)
     .run();
 
+  await bumpWorkspaceRevision(db, nowIso);
   return { ok: true, status: 200, data: { doc: nextDoc } };
 }
 
@@ -1122,6 +1171,7 @@ export async function addWorkspaceCustomYear(
     .prepare(`SELECT year FROM app_years WHERE is_custom = 1 ORDER BY year ASC`)
     .all<{ year: string }>();
 
+  await bumpWorkspaceRevision(db, nowIso);
   return {
     ok: true,
     status: 200,
@@ -1181,6 +1231,7 @@ export async function deleteWorkspaceYear(
     },
   });
 
+  await bumpWorkspaceRevision(db);
   return {
     ok: true,
     status: 200,
@@ -1241,12 +1292,21 @@ export async function importWorkspaceProjects(
   }
 
   const importedProjects: Project[] = [];
-  for (const item of params.projects) {
-    const validated = validateProjectPayload(item);
-    if (!validated) {
-      return { ok: false, status: 400, error: 'Terdapat baris proyek yang tidak valid pada file import.' };
+  for (let i = 0; i < params.projects.length; i++) {
+    const item = params.projects[i];
+    const validated = validateProjectPayloadWithReason(item);
+    if ('reason' in validated) {
+      const codeHint =
+        item && typeof item === 'object' && typeof (item as Partial<Project>).kodeProject === 'string'
+          ? ` (${(item as Partial<Project>).kodeProject})`
+          : '';
+      return {
+        ok: false,
+        status: 400,
+        error: `Baris proyek #${i + 1}${codeHint} tidak valid: ${validated.reason}`,
+      };
     }
-    importedProjects.push({ ...validated, section });
+    importedProjects.push({ ...validated.project, section });
   }
 
   const existingProjects = await fetchAllProjectsFromDb(db);
@@ -1292,6 +1352,7 @@ export async function importWorkspaceProjects(
     },
   });
 
+  await bumpWorkspaceRevision(db, nowIso);
   return {
     ok: true,
     status: 200,
@@ -1432,6 +1493,7 @@ export async function restoreWorkspaceYearlyBackup(
     },
   });
 
+  await bumpWorkspaceRevision(db, nowIso);
   return {
     ok: true,
     status: 200,
@@ -1502,6 +1564,7 @@ export async function handoverWorkspaceActiveProjects(
         skippedClosedCount: result.skippedClosedCount,
       },
     });
+    await bumpWorkspaceRevision(db, nowIso);
   }
 
   return { ok: true, status: 200, data: result };

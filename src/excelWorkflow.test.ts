@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import ExcelJS from 'exceljs';
 import { mockProjects } from './data';
 import { buildTimelineWorkbook } from './exportUtils';
 import {
   applyExcelImport,
+  buildSimpleTemplateWorkbook,
   buildTemplateWorkbook,
   parseExcelWorkbook,
   parseFlexibleDate,
@@ -525,3 +527,211 @@ test('dataStore non-destructively hydrates initialTargetDates onto already-migra
   assert.equal(found.notes, 'Custom user edit preserved');
   assert.deepEqual(found.initialTargetDates, mtadd04.initialTargetDates);
 });
+
+test('parseFlexibleDate supports hyphenated, dotted, slashed, Indonesian, and day-month dates safely', () => {
+  assert.equal(parseFlexibleDate('15-Jan-26'), '2026-01-15');
+  assert.equal(parseFlexibleDate('08-Agu-2026'), '2026-08-08');
+  assert.equal(parseFlexibleDate('15.02.2026'), '2026-02-15');
+  assert.equal(parseFlexibleDate('2026/3/5'), '2026-03-05');
+  assert.equal(parseFlexibleDate('01/25/2026'), '2026-01-25'); // US MM/DD/YYYY disambiguation
+  assert.equal(parseFlexibleDate('Jan 15, 2026'), '2026-01-15');
+  assert.equal(parseFlexibleDate('15-Jan', '2026'), '2026-01-15');
+  assert.equal(parseFlexibleDate({ error: '#VALUE!' }), '');
+  assert.equal(parseFlexibleDate('Actual: 12-Mei-26'), '2026-05-12');
+});
+
+test('parseExcelWorkbook handles shifted columns, 1-row header, 14 stages without PT2, Excel light-green fill, Status text, missing code, and ignores REKAP sheet', async () => {
+  const wb = new ExcelJS.Workbook();
+
+  // Ignored Recap sheet should NOT pollute projects
+  const recap = wb.addWorksheet('REKAP 2026');
+  recap.addRow(['Kode', 'Nama Project', 'Status']);
+  recap.addRow(['REKAP-01', 'Total Ringkasan', 'Completed']);
+
+  // Realistic modified Timeline sheet for NPL (no Column A margin, no No. column, 1-row header, 14 stages without PT2)
+  const sheet = wb.addWorksheet('TIMELINE NPL');
+  sheet.addRow(['TIMELINE PROJECT SECTION NPL 2026']); // Title on row 1
+  sheet.addRow([]); // Blank row 2
+  sheet.addRow([
+    'Kategori',
+    'Kode Proyek',
+    'Nama Proyek',
+    'Requester',
+    'PIC',
+    'Target Selesai',
+    'Status',
+    'S1 - Brief PRF',
+    'S2 - Review PRF',
+    'S3 - Pemenuhan Bahan',
+    'S4 - Trial Lab',
+    'S7 - Evaluasi Produk',
+    'S10 - LHP',
+    'Progress (%)',
+    'Delay',
+    'Catatan',
+  ]);
+
+  // Row 4: Completed via Excel built-in "Good" light-green fill (#C6EFCE) without Status text
+  const r4 = sheet.addRow([
+    'Berat',
+    'NPL26-01',
+    'Menu Baru Ramen Spicy',
+    'Marketing',
+    'JAFAR / ESA',
+    '30-Jun-26',
+    '',
+    '15-Jan-26',
+    '25.01.2026',
+    '2026/02/10',
+    '08-Mar-26',
+    '15-Mei-26',
+    '30-Jun-26',
+    '',
+    0,
+    'Selesai tepat waktu',
+  ]);
+  r4.getCell(2).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC6EFCE' } };
+
+  // Row 5: On-Going with explicit Status text + Progress % (0.5 Excel percent) + formula error on Delay
+  const r5 = sheet.addRow([
+    'Mudah',
+    'NPL26-02',
+    'Saus Teriyaki Low Sodium',
+    'R&D',
+    'ESA',
+    '15-Agu-26',
+    'Berjalan',
+    '01-Feb-26',
+    '10-Feb-26',
+    '01-Mar-26',
+    '15-Apr-26',
+    '',
+    '15-Agu-26',
+    0.4,
+    { formula: '1/0', result: { error: '#DIV/0!' } },
+    'Menunggu panelis',
+  ]);
+  assert.ok(r5);
+
+  // Row 6: Missing Kode Proyek (should auto-generate NPL26-AUTO-01 with warning) + stage fill progress fallback
+  const r6 = sheet.addRow([
+    'Sedang',
+    '',
+    'Draft Dessert Matcha',
+    'Marketing',
+    'JAFAR',
+    '',
+    '',
+    '05-Mar-26',
+    '20-Mar-26',
+    '15-Apr-26',
+    '',
+    '',
+    '',
+    '',
+    0,
+    'Tahap awal',
+  ]);
+  // Mark S1 and S2 completed via peach cell fill (#FBE5D6)
+  r6.getCell(8).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFBE5D6' } };
+  r6.getCell(9).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFBE5D6' } };
+
+  // Row 7: Explicit Hold status text
+  sheet.addRow([
+    'Medium',
+    'NPL26-03',
+    'Bento Limited Edition',
+    'Marketing',
+    'ESA',
+    '20-Sep-26',
+    'Ditunda',
+    '10-Apr-26',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    0,
+    'Menunggu keputusan manajemen',
+  ]);
+
+  const buf = await wb.xlsx.writeBuffer();
+  const parsed = await parseExcelWorkbook(buf as ArrayBuffer, {
+    targetSection: 'NPL',
+    defaultYear: '2026',
+    normalizeCodePrefix: true,
+    treatHoldNotesAsHold: true,
+    fillCompletedActualDates: true,
+    fixObviousYearTypos: true,
+  });
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  assert.equal(parsed.detectedFormat, 'timeline_sla');
+  assert.equal(parsed.detectedStageCount, 6);
+  assert.deepEqual(parsed.sheetNames, ['TIMELINE NPL']);
+  assert.deepEqual(parsed.ignoredSheets, ['REKAP 2026']);
+  assert.equal(parsed.projects.length, 4);
+
+  const p1 = parsed.projects.find((p) => p.kodeProject === 'NPL26-01')!;
+  assert.equal(p1.status, 'Completed');
+  assert.equal(p1.kategori, 'Heavy');
+  assert.equal(p1.pic, 'JAFAR, ESA');
+  assert.equal(p1.targetPenyelesaian, '2026-06-30');
+  assert.equal(p1.targetDates?.[0], '2026-01-15');
+  assert.equal(p1.targetDates?.[1], '2026-01-25');
+  assert.equal(p1.targetDates?.[2], '2026-02-10');
+  assert.equal(p1.targetDates?.[6], '2026-05-15');
+  assert.equal(p1.progress, 100);
+
+  const p2 = parsed.projects.find((p) => p.kodeProject === 'NPL26-02')!;
+  assert.equal(p2.status, 'On-Going');
+  assert.equal(p2.kategori, 'Easy');
+  assert.equal(p2.delayDays, 0);
+  assert.equal(p2.progress, 40); // 2 of 5 active stages done from 40% progress
+
+  const pAuto = parsed.projects.find((p) => p.kodeProject === 'NPL26-AUTO-01')!;
+  assert.ok(pAuto, 'Missing code auto-generated');
+  assert.equal(pAuto.namaProject, 'Draft Dessert Matcha');
+  assert.equal(pAuto.targetPenyelesaian, '2026-04-15'); // derived from latest stage date
+  assert.equal(pAuto.steps[0], true); // peach fill fallback
+  assert.equal(pAuto.steps[1], true); // peach fill fallback
+  assert.equal(pAuto.steps[2], false);
+  assert.equal(pAuto.progress, 67); // 2/3 stages
+  assert.ok(parsed.warnings.some((w) => w.includes('NPL26-AUTO-01')));
+
+  const p3 = parsed.projects.find((p) => p.kodeProject === 'NPL26-03')!;
+  assert.equal(p3.status, 'Hold/Cancel');
+});
+
+test('buildSimpleTemplateWorkbook creates a 1-row-header 14-stage workbook that round-trips accurately', async () => {
+  const wb = buildSimpleTemplateWorkbook('NPL', '2026');
+  const buf = await wb.xlsx.writeBuffer();
+  const parsed = await parseExcelWorkbook(buf as ArrayBuffer, {
+    targetSection: 'NPL',
+    defaultYear: '2026',
+    normalizeCodePrefix: true,
+    treatHoldNotesAsHold: true,
+    fillCompletedActualDates: true,
+    fixObviousYearTypos: true,
+  });
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  assert.equal(parsed.detectedFormat, 'timeline_sla');
+  assert.equal(parsed.detectedStageCount, 14);
+  assert.equal(parsed.projects.length, 2);
+  assert.equal(parsed.projects[0].kodeProject, 'NPL26-01');
+  assert.equal(parsed.projects[0].pic, 'JAFAR');
+  assert.equal(parsed.projects[0].status, 'On-Going');
+  assert.equal(parsed.projects[0].progress, 50);
+  assert.equal(Object.keys(parsed.projects[0].targetDates || {}).length, 6);
+  assert.equal(parsed.projects[1].kodeProject, 'NPL26-02');
+  assert.equal(parsed.projects[1].pic, 'ESA');
+  assert.equal(parsed.projects[1].status, 'Completed');
+  assert.equal(parsed.projects[1].progress, 100);
+});
+

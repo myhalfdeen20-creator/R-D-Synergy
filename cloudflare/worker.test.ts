@@ -328,3 +328,85 @@ test('worker supports HttpOnly cookie session persistence, CSRF protection, spli
   );
   assert.equal(meAfterLogout.status, 401);
 });
+
+test('GET /api/sync requires auth, stays stable on reads, and bumps revision on workspace writes', async () => {
+  const env = createTestEnv();
+
+  // Unauthenticated -> 401
+  const unauthRes = await worker.fetch(new Request('https://example.workers.dev/api/sync'), env);
+  assert.equal(unauthRes.status, 401);
+
+  // Login as Manager R&D
+  const loginRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'dyah', password: '12345678' }),
+    }),
+    env
+  );
+  assert.equal(loginRes.status, 200);
+  const { token } = (await loginRes.json()) as { token: string };
+  const authHeaders = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
+
+  // Read revision twice -> stays identical (zero write noise)
+  const sync1 = (await (
+    await worker.fetch(new Request('https://example.workers.dev/api/sync', { headers: authHeaders }), env)
+  ).json()) as { revision: string };
+  const sync2 = (await (
+    await worker.fetch(new Request('https://example.workers.dev/api/sync', { headers: authHeaders }), env)
+  ).json()) as { revision: string };
+  assert.equal(sync1.revision, sync2.revision);
+
+  // Create a project -> revision bumps immediately
+  const createRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        project: {
+          id: 'SYNC-TEST-01',
+          kodeProject: 'NPL26-SYNC-01',
+          namaProject: 'Sync Watermark Probe',
+          section: 'NPL',
+          kategori: 'Easy',
+          requestBy: 'R&D',
+          pic: 'JAFAR',
+          targetPenyelesaian: '2026-10-01',
+          year: '2026',
+          progress: 0,
+          status: 'On-Going',
+          delayDays: 0,
+          notes: '',
+          steps: Array(14).fill(false),
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(createRes.status, 201);
+
+  const sync3 = (await (
+    await worker.fetch(new Request('https://example.workers.dev/api/sync', { headers: authHeaders }), env)
+  ).json()) as { revision: string };
+  assert.notEqual(sync3.revision, sync1.revision);
+
+  // Delete the project -> revision bumps again
+  const delRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects/SYNC-TEST-01', {
+      method: 'DELETE',
+      headers: authHeaders,
+    }),
+    env
+  );
+  assert.equal(delRes.status, 200);
+
+  const sync4 = (await (
+    await worker.fetch(new Request('https://example.workers.dev/api/sync', { headers: authHeaders }), env)
+  ).json()) as { revision: string };
+  assert.notEqual(sync4.revision, sync3.revision);
+});
+

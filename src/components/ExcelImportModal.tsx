@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Sparkles,
+  Info,
 } from 'lucide-react';
 import { Project, Section, WorkSection } from '../types';
 import { WORK_SECTIONS } from '../auth/users';
@@ -58,9 +59,10 @@ export function ExcelImportModal({
 
   const [fileName, setFileName] = useState('');
   const [fileBuffer, setFileBuffer] = useState<ArrayBuffer | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
-  const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false);
+  const [downloadingType, setDownloadingType] = useState<'sla' | 'simple' | null>(null);
   const [parseError, setParseError] = useState('');
   const [preview, setPreview] = useState<ExcelImportResult | null>(null);
 
@@ -76,6 +78,7 @@ export function ExcelImportModal({
       setFileBuffer(null);
       setPreview(null);
       setParseError('');
+      setIsDragging(false);
     }
   }, [isOpen, defaultWorkSection, selectedYear]);
 
@@ -135,7 +138,16 @@ export function ExcelImportModal({
 
   const handleFileSelected = async (file?: File | null) => {
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.xls') && !lowerName.endsWith('.xlsx')) {
+      setParseError(
+        'File .xls (Excel lama) belum didukung langsung. Buka di Excel lalu pilih Save As -> Excel Workbook (.xlsx).'
+      );
+      setFileBuffer(null);
+      setPreview(null);
+      return;
+    }
+    if (!lowerName.endsWith('.xlsx')) {
       setParseError('Format file harus Excel (.xlsx).');
       setFileBuffer(null);
       setPreview(null);
@@ -145,22 +157,52 @@ export function ExcelImportModal({
     setParseError('');
     const buf = await file.arrayBuffer();
     setFileBuffer(buf);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
   };
 
-  const handleDownloadTemplate = async () => {
-    if (isDownloadingTemplate) return;
-    setIsDownloadingTemplate(true);
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const droppedFile = e.dataTransfer.files?.[0];
+    if (droppedFile) {
+      void handleFileSelected(droppedFile);
+    }
+  };
+
+  const handleDownloadTemplate = async (type: 'sla' | 'simple') => {
+    if (downloadingType) return;
+    setDownloadingType(type);
     try {
       const mod = await import('../excelImport');
-      await mod.downloadExcelTemplate(targetSection, defaultYear);
+      if (type === 'simple') {
+        await mod.downloadSimpleExcelTemplate(targetSection, defaultYear);
+      } else {
+        await mod.downloadExcelTemplate(targetSection, defaultYear);
+      }
     } finally {
-      setIsDownloadingTemplate(false);
+      setDownloadingType(null);
     }
   };
 
   const handleConfirm = async () => {
     if (!preview || preview.projects.length === 0 || isImporting) return;
     setIsImporting(true);
+    setParseError('');
     try {
       await onConfirmImport(preview.projects, {
         mode: importMode,
@@ -168,8 +210,9 @@ export function ExcelImportModal({
         year: defaultYear,
       });
       onClose();
-    } catch {
-      setParseError('Gagal menyimpan data hasil import. Silakan coba lagi.');
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : '';
+      setParseError(msg || 'Gagal menyimpan data hasil import. Silakan coba lagi.');
     } finally {
       setIsImporting(false);
     }
@@ -181,6 +224,9 @@ export function ExcelImportModal({
     if (status === 'Overdue') return 'bg-rose-50 text-rose-700 border-rose-200';
     return 'bg-slate-100 text-slate-600 border-slate-200';
   };
+
+  const countActiveStages = (p: Project) =>
+    p.targetDates ? Object.keys(p.targetDates).length : 0;
 
   return (
     <div
@@ -201,7 +247,7 @@ export function ExcelImportModal({
                 Import Project dari Excel (.xlsx)
               </h2>
               <p className="text-[11px] text-slate-500">
-                Mendukung format Timeline SLA resmi (MAIN &amp; ADDITIONAL) termasuk warna status, Extend, &amp; komentar sel
+                Deteksi kolom otomatis — mendukung Timeline SLA resmi, sheet yang sudah dimodifikasi, maupun tabel sederhana
               </p>
             </div>
           </div>
@@ -209,12 +255,23 @@ export function ExcelImportModal({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleDownloadTemplate}
-              disabled={isDownloadingTemplate}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
+              onClick={() => handleDownloadTemplate('simple')}
+              disabled={downloadingType !== null}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 text-emerald-800 text-xs font-semibold transition-colors"
+              title="Template 1 baris header tanpa merge cell (mudah diisi + mendukung 14 tahap SLA)"
             >
               <Download className="w-3.5 h-3.5 text-emerald-600" />
-              {isDownloadingTemplate ? 'Menyiapkan...' : 'Download Template'}
+              {downloadingType === 'simple' ? 'Menyiapkan...' : 'Template Sederhana'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadTemplate('sla')}
+              disabled={downloadingType !== null}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
+              title="Template resmi 2 sheet (MAIN PROJECT & ADDITIONAL PROJECT)"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" />
+              {downloadingType === 'sla' ? 'Menyiapkan...' : 'Template SLA Resmi'}
             </button>
             <button
               type="button"
@@ -335,14 +392,24 @@ export function ExcelImportModal({
             </label>
           </div>
 
-          {/* File Upload Dropzone */}
-          <div className="border-2 border-dashed border-slate-200 hover:border-[#5B52F0]/50 rounded-xl p-5 text-center bg-slate-50/50 transition-colors">
+          {/* File Upload Dropzone (with Drag & Drop) */}
+          <div
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            className={cn(
+              'border-2 border-dashed rounded-xl p-5 text-center transition-colors',
+              isDragging
+                ? 'border-[#5B52F0] bg-[#EEF0FF]/70'
+                : 'border-slate-200 hover:border-[#5B52F0]/50 bg-slate-50/50'
+            )}
+          >
             <input
               ref={fileInputRef}
               type="file"
               accept=".xlsx"
               aria-label="Pilih file Excel (.xlsx)"
-              onChange={(e) => handleFileSelected(e.target.files?.[0])}
+              onChange={(e) => void handleFileSelected(e.target.files?.[0])}
               className="hidden"
             />
             <div className="flex flex-col items-center gap-2">
@@ -357,16 +424,16 @@ export function ExcelImportModal({
                     onClick={() => fileInputRef.current?.click()}
                     className="text-xs font-semibold text-[#5B52F0] hover:underline"
                   >
-                    Ganti file Excel lain
+                    Ganti file Excel lain (atau seret file ke sini)
                   </button>
                 </div>
               ) : (
                 <div className="space-y-1">
                   <p className="text-xs font-semibold text-slate-700">
-                    Pilih file Excel Timeline SLA (.xlsx) untuk Section {targetSection}
+                    Seret &amp; lepas file Excel (.xlsx) ke sini, atau klik pilih file untuk Section {targetSection}
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Mendukung 2 sheet (MAIN PROJECT &amp; ADDITIONAL PROJECT) atau tabel Excel standar
+                    Posisi kolom fleksibel (tanpa kolom A, 1 atau 2 baris header, dengan/tanpa PT2, kolom Status teks atau warna)
                   </p>
                   <button
                     type="button"
@@ -384,7 +451,7 @@ export function ExcelImportModal({
           {/* Parsing / Error States */}
           {isParsing && (
             <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-medium text-indigo-700">
-              Membaca struktur sheet, warna status, tanggal tahap, dan komentar sel...
+              Mendeteksi kolom header, tanggal tahap SLA, warna/teks status, dan catatan...
             </div>
           )}
 
@@ -398,6 +465,27 @@ export function ExcelImportModal({
           {/* Live Preview */}
           {preview && !isParsing && (
             <div className="space-y-3">
+              {/* Detected Structure Bar */}
+              <div className="p-3 rounded-xl bg-[#F8F9FC] border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2 text-slate-700 min-w-0">
+                  <Info className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
+                  <span className="font-semibold text-slate-900">
+                    {preview.detectedFormat === 'timeline_sla'
+                      ? `Timeline SLA (${preview.detectedStageCount} kolom tahap)`
+                      : 'Tabel Standar'}
+                  </span>
+                  <span className="text-slate-400">&middot;</span>
+                  <span className="text-slate-600 truncate">
+                    Kolom terbaca: {preview.detectedColumns.join(', ')}
+                  </span>
+                </div>
+                {preview.ignoredSheets.length > 0 && (
+                  <span className="text-[10px] font-medium text-slate-500">
+                    Sheet dilewati: {preview.ignoredSheets.join(', ')}
+                  </span>
+                )}
+              </div>
+
               {/* Summary Grid */}
               <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
                 <div className="p-2.5 rounded-xl border border-slate-200 bg-white">
@@ -456,11 +544,26 @@ export function ExcelImportModal({
                 </div>
               )}
 
-              {preview.warnings.length > 0 && (
+              {(preview.warnings.length > 0 || preview.skippedRows.length > 0) && (
                 <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 space-y-1">
-                  {preview.warnings.slice(0, 4).map((w, i) => (
-                    <p key={i}>• {w}</p>
+                  {preview.warnings.slice(0, 5).map((w, i) => (
+                    <p key={`w-${i}`}>&bull; {w}</p>
                   ))}
+                  {preview.warnings.length > 5 && (
+                    <p className="text-[11px] text-amber-700 font-medium">
+                      +{preview.warnings.length - 5} catatan peringatan lainnya
+                    </p>
+                  )}
+                  {preview.skippedRows.slice(0, 3).map((sr, i) => (
+                    <p key={`s-${i}`}>
+                      &bull; Baris {sr.row} ({sr.sheet}) dilewati: {sr.reason}
+                    </p>
+                  ))}
+                  {preview.skippedRows.length > 3 && (
+                    <p className="text-[11px] text-amber-700 font-medium">
+                      +{preview.skippedRows.length - 3} baris lain dilewati
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -483,37 +586,49 @@ export function ExcelImportModal({
                         <th className="px-2.5 py-2 font-semibold">Kat</th>
                         <th className="px-2.5 py-2 font-semibold">PIC</th>
                         <th className="px-2.5 py-2 font-semibold">Target</th>
+                        <th className="px-2.5 py-2 font-semibold">Progress</th>
                         <th className="px-2.5 py-2 font-semibold">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {preview.projects.slice(0, 50).map((p) => (
-                        <tr key={p.id} className="hover:bg-slate-50/70">
-                          <td className="px-2.5 py-1.5 font-mono text-slate-600 whitespace-nowrap">
-                            {p.kodeProject}
-                          </td>
-                          <td className="px-2.5 py-1.5 text-slate-800 font-medium max-w-[260px] truncate">
-                            {p.namaProject}
-                          </td>
-                          <td className="px-2.5 py-1.5 whitespace-nowrap">
-                            <span className="font-semibold text-slate-600">{p.kategori}</span>
-                          </td>
-                          <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{p.pic}</td>
-                          <td className="px-2.5 py-1.5 text-slate-600 tabular-nums whitespace-nowrap">
-                            {p.targetPenyelesaian || p.targetNote || '—'}
-                          </td>
-                          <td className="px-2.5 py-1.5 whitespace-nowrap">
-                            <span
-                              className={cn(
-                                'inline-block px-1.5 py-0.5 rounded border text-[10px] font-semibold',
-                                getStatusBadge(p.status)
+                      {preview.projects.slice(0, 50).map((p) => {
+                        const stageCount = countActiveStages(p);
+                        return (
+                          <tr key={p.id} className="hover:bg-slate-50/70">
+                            <td className="px-2.5 py-1.5 font-mono text-slate-600 whitespace-nowrap">
+                              {p.kodeProject}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-slate-800 font-medium max-w-[230px] truncate">
+                              {p.namaProject}
+                            </td>
+                            <td className="px-2.5 py-1.5 whitespace-nowrap">
+                              <span className="font-semibold text-slate-600">{p.kategori}</span>
+                            </td>
+                            <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{p.pic}</td>
+                            <td className="px-2.5 py-1.5 text-slate-600 tabular-nums whitespace-nowrap">
+                              {p.targetPenyelesaian || p.targetNote || '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-slate-600 tabular-nums whitespace-nowrap">
+                              <span className="font-semibold text-slate-800">{p.progress}%</span>
+                              {stageCount > 0 && (
+                                <span className="text-[10px] text-slate-400 ml-1">
+                                  ({stageCount} thp)
+                                </span>
                               )}
-                            >
-                              {p.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                            <td className="px-2.5 py-1.5 whitespace-nowrap">
+                              <span
+                                className={cn(
+                                  'inline-block px-1.5 py-0.5 rounded border text-[10px] font-semibold',
+                                  getStatusBadge(p.status)
+                                )}
+                              >
+                                {p.status}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

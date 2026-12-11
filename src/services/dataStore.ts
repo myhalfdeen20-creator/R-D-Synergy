@@ -95,6 +95,9 @@ export interface DataStoreAdapter {
     excludeId?: string
   ): Promise<boolean>;
 
+  /** Quota-friendly 1-row revision watermark check (`GET /api/sync`) for auto-sync */
+  getSyncRevision?(): Promise<string>;
+
   // Granular 1-write CRUD (NEVER overwrites whole collection in Firestore)
   createProject(project: Project): Promise<Project>;
   updateProject(project: Project): Promise<Project>;

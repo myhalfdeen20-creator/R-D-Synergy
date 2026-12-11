@@ -41,6 +41,12 @@ export interface FixedDateTypo {
   to: string;
 }
 
+export interface SkippedImportRow {
+  sheet: string;
+  row: number;
+  reason: string;
+}
+
 export interface ExcelImportSummary {
   total: number;
   mainCount: number;
@@ -57,6 +63,10 @@ export interface ExcelImportResult {
   ok: true;
   detectedFormat: 'timeline_sla' | 'flat_table';
   sheetNames: string[];
+  ignoredSheets: string[];
+  detectedStageCount: number;
+  detectedColumns: string[];
+  skippedRows: SkippedImportRow[];
   projects: Project[];
   summary: ExcelImportSummary;
   fixedTypos: FixedDateTypo[];
@@ -68,12 +78,44 @@ export interface ExcelImportError {
   error: string;
 }
 
+interface StageColRef {
+  col: number;
+  idx: number;
+  label: string;
+  isPt2?: boolean;
+}
+
+interface DetectedColumnMap {
+  headerRowNum: number;
+  subHeaderRowNum: number;
+  startRow: number;
+  kategoriCol: number;
+  noCol: number;
+  kodeCol: number;
+  namaCol: number;
+  requestByCol: number;
+  picCol: number;
+  statusCol: number;
+  targetHCol: number;
+  targetInitialCol: number;
+  targetRevisedCol: number;
+  delayCol: number;
+  totalProsesCol: number;
+  actualProsesCol: number;
+  progressPctCol: number;
+  notesCol: number;
+  stageCols: StageColRef[];
+  columnLabels: string[];
+}
+
 const MONTHS_ID_EN: Record<string, string> = {
   jan: '01',
   januari: '01',
   january: '01',
   feb: '02',
+  peb: '02',
   februari: '02',
+  pebruari: '02',
   february: '02',
   mar: '03',
   maret: '03',
@@ -90,6 +132,7 @@ const MONTHS_ID_EN: Record<string, string> = {
   july: '07',
   aug: '08',
   agu: '08',
+  agust: '08',
   agustus: '08',
   august: '08',
   sep: '09',
@@ -100,14 +143,16 @@ const MONTHS_ID_EN: Record<string, string> = {
   oktober: '10',
   october: '10',
   nov: '11',
+  nop: '11',
   november: '11',
+  nopember: '11',
   dec: '12',
   des: '12',
   desember: '12',
   december: '12',
 };
 
-const STAGE_COL_MAPPING: Array<{ col: number; idx: number; label: string; isPt2?: boolean }> = [
+const CLASSIC_STAGE_COL_MAPPING: StageColRef[] = [
   { col: 9, idx: 0, label: 'S1' },
   { col: 10, idx: 1, label: 'S2' },
   { col: 11, idx: 2, label: 'S3' },
@@ -125,13 +170,68 @@ const STAGE_COL_MAPPING: Array<{ col: number; idx: number; label: string; isPt2?
   { col: 23, idx: 13, label: 'S14' },
 ];
 
+const IGNORED_SHEET_PATTERNS = [
+  /^REKAP\b/i,
+  /^SUMMARY\b/i,
+  /^RINGKASAN\b/i,
+  /^DASHBOARD\b/i,
+  /^KPI\b/i,
+  /^PIVOT\b/i,
+  /^GRAFIK\b/i,
+  /^CHART\b/i,
+  /^LEGEND\b/i,
+  /^PETUNJUK\b/i,
+  /^PANDUAN\b/i,
+  /^GUIDE\b/i,
+  /^MASTER\b/i,
+  /^REFERENSI\b/i,
+];
+
+const SECTION_DEFAULT_PICS: Record<WorkSection, [string, string]> = {
+  NPL: ['JAFAR', 'ESA'],
+  RTL: ['GERRY', 'RIFKY'],
+  IMP: ['AIDA', 'RUBI'],
+  MTPP: ['YUDI', 'NAUFAL'],
+  LAB: ['MUTIA', 'NANDA'],
+  ADM: ['RADIT', 'RADIT'],
+};
+
+const SIMPLE_STAGE_HEADERS: string[] = [
+  'S1 - Brief PRF',
+  'S2 - Review PRF',
+  'S3 - Pemenuhan Bahan',
+  'S4 - Trial Lab',
+  'S5 - Benchtop Produksi',
+  'S6 - Production Trial',
+  'S7 - Evaluasi Produk',
+  'S8 - Benchtop Store',
+  'S9 - Komposisi',
+  'S10 - LHP',
+  'S11 - Kode Barang',
+  'S12 - Rancangan Mutu',
+  'S13 - Serah Terima',
+  'S14 - Sosialisasi',
+];
+
+function isExcelErrorValue(val: unknown): boolean {
+  if (!val || typeof val !== 'object') return false;
+  return 'error' in val;
+}
+
 function cellRawValue(cell: ExcelJS.Cell): unknown {
   const v = cell.value;
   if (v === null || v === undefined) return '';
   if (typeof v === 'object') {
     if (v instanceof Date) return v;
-    if ('result' in v && (v as ExcelJS.CellFormulaValue).result !== undefined) {
-      return (v as ExcelJS.CellFormulaValue).result;
+    if (isExcelErrorValue(v)) return '';
+    if ('result' in v) {
+      const res = (v as ExcelJS.CellFormulaValue).result;
+      if (res === undefined || res === null || isExcelErrorValue(res)) return '';
+      return res;
+    }
+    if ('sharedFormula' in v || 'formula' in v) {
+      // Formula without cached result
+      return '';
     }
     if ('richText' in v && Array.isArray((v as ExcelJS.CellRichTextValue).richText)) {
       return (v as ExcelJS.CellRichTextValue).richText.map((rt) => rt.text).join('');
@@ -139,6 +239,7 @@ function cellRawValue(cell: ExcelJS.Cell): unknown {
     if ('text' in v && typeof (v as ExcelJS.CellHyperlinkValue).text === 'string') {
       return (v as ExcelJS.CellHyperlinkValue).text;
     }
+    return '';
   }
   return v;
 }
@@ -158,8 +259,16 @@ function formatDateUTC(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
-export function parseFlexibleDate(raw: unknown): string {
+function expandTwoDigitYear(yr: string): string {
+  if (yr.length === 4) return yr;
+  const num = parseInt(yr, 10);
+  if (Number.isNaN(num)) return yr;
+  return num >= 70 ? `19${yr.padStart(2, '0')}` : `20${yr.padStart(2, '0')}`;
+}
+
+export function parseFlexibleDate(raw: unknown, defaultYear?: string): string {
   if (raw === null || raw === undefined || raw === '') return '';
+  if (isExcelErrorValue(raw)) return '';
   if (raw instanceof Date) {
     return formatDateUTC(raw);
   }
@@ -168,32 +277,77 @@ export function parseFlexibleDate(raw: unknown): string {
     const ms = Math.round((raw - 25569) * 86400 * 1000);
     return formatDateUTC(new Date(ms));
   }
-  const str = String(raw).trim();
-  if (!str) return '';
-  if (isValidISODate(str as unknown)) return str.slice(0, 10);
+  if (typeof raw === 'object') return '';
 
-  // DD/MM/YYYY or DD-MM-YYYY
-  const dmy = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
-  if (dmy) {
-    const day = dmy[1].padStart(2, '0');
-    const mon = dmy[2].padStart(2, '0');
-    const yr = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
-    const candidate = `${yr}-${mon}-${day}`;
+  const str = String(raw).trim();
+  if (!str || str === '-' || str === '—') return '';
+
+  // ISO YYYY-MM-DD or YYYY/M/D or YYYY.M.D (with optional time suffix)
+  if (isValidISODate(str as unknown)) return str.slice(0, 10);
+  const ymd = str.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})(?:[T\s].*)?$/);
+  if (ymd) {
+    const candidate = `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
     if (isValidISODate(candidate as unknown)) return candidate;
   }
 
-  // Pure text date or short actual-date comment: "8 Jun 26", "actual : 13 Agustus 2026", "21 Apr  26"
+  // Strip optional leading "actual :" / "tgl :" / "tanggal :" prefix for short date strings
+  const stripped = str.replace(/^(?:actual|aktual|tgl|tanggal|target)\s*:?\s*/i, '').trim();
+
+  // Numeric DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY (with smart MM/DD/YYYY fallback if middle > 12)
+  const dmy = stripped.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/);
+  if (dmy) {
+    const p1 = parseInt(dmy[1], 10);
+    const p2 = parseInt(dmy[2], 10);
+    const yr = expandTwoDigitYear(dmy[3]);
+    let day = p1;
+    let mon = p2;
+    if (p2 > 12 && p1 <= 12) {
+      mon = p1;
+      day = p2;
+    }
+    const candidate = `${yr}-${String(mon).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (isValidISODate(candidate as unknown)) return candidate;
+  }
+
+  // Day Month Year with spaces, hyphens, slashes, dots, or commas:
+  // "8 Jun 26", "15-Jan-26", "08-Agu-2026", "15.01.2026", "15 Jan, 2026", "actual : 13 Agustus 2026", "21 Apr  26"
   // Anchored so long multi-entry strings (e.g. shelf-life schedules in S7) are NOT misparsed as a single date.
-  const textMatch = str.match(/^(?:actual\s*:?\s*)?(\d{1,2})\s+([A-Za-z]+)\s+(\d{2,4})$/i);
-  if (textMatch) {
-    const day = textMatch[1].padStart(2, '0');
-    const mon = MONTHS_ID_EN[textMatch[2].toLowerCase()];
+  const dMonY = stripped.match(/^(\d{1,2})[\s/.-]+([A-Za-z]+)[\s/.,-]+(\d{2,4})$/);
+  if (dMonY) {
+    const day = dMonY[1].padStart(2, '0');
+    const mon = MONTHS_ID_EN[dMonY[2].toLowerCase()];
     if (mon) {
-      const yr = textMatch[3].length === 2 ? `20${textMatch[3]}` : textMatch[3];
+      const yr = expandTwoDigitYear(dMonY[3]);
       const candidate = `${yr}-${mon}-${day}`;
       if (isValidISODate(candidate as unknown)) return candidate;
     }
   }
+
+  // Month Day, Year: "Jan 15, 2026", "Jun 8 26"
+  const monDY = stripped.match(/^([A-Za-z]+)[\s/.-]+(\d{1,2})[\s,/-]+(\d{2,4})$/);
+  if (monDY) {
+    const mon = MONTHS_ID_EN[monDY[1].toLowerCase()];
+    if (mon) {
+      const day = monDY[2].padStart(2, '0');
+      const yr = expandTwoDigitYear(monDY[3]);
+      const candidate = `${yr}-${mon}-${day}`;
+      if (isValidISODate(candidate as unknown)) return candidate;
+    }
+  }
+
+  // Day Month without year (e.g. "15-Jan", "8 Jun") ONLY when defaultYear is valid 4 digits
+  if (defaultYear && /^\d{4}$/.test(defaultYear)) {
+    const dMon = stripped.match(/^(\d{1,2})[\s/.-]+([A-Za-z]+)$/);
+    if (dMon) {
+      const mon = MONTHS_ID_EN[dMon[2].toLowerCase()];
+      if (mon) {
+        const day = dMon[1].padStart(2, '0');
+        const candidate = `${defaultYear}-${mon}-${day}`;
+        if (isValidISODate(candidate as unknown)) return candidate;
+      }
+    }
+  }
+
   return '';
 }
 
@@ -221,6 +375,58 @@ export function stripCommentAuthor(note: string): string {
   return stripped || trimmed;
 }
 
+export function parseStatusText(raw: string): Status | null {
+  const norm = raw.trim().toLowerCase();
+  if (!norm || norm === '-' || norm === '—') return null;
+  if (
+    norm === 'ok' ||
+    norm.includes('comp') ||
+    norm.includes('closed') ||
+    norm === 'close' ||
+    norm.includes('selesai') ||
+    norm.includes('done') ||
+    norm.includes('finish') ||
+    norm.includes('release')
+  ) {
+    return 'Completed';
+  }
+  if (
+    norm.includes('hold') ||
+    norm.includes('cancel') ||
+    norm.includes('batal') ||
+    norm.includes('tunda') ||
+    norm.includes('drop') ||
+    norm.includes('pending') ||
+    norm.includes('freeze') ||
+    norm === 'stop'
+  ) {
+    return 'Hold/Cancel';
+  }
+  if (
+    norm.includes('overdue') ||
+    norm.includes('terlambat') ||
+    norm.includes('late') ||
+    norm.includes('delay') ||
+    norm.includes('molor')
+  ) {
+    return 'Overdue';
+  }
+  if (
+    norm.includes('on-going') ||
+    norm.includes('ongoing') ||
+    norm.includes('on going') ||
+    norm.includes('progress') ||
+    norm.includes('berjalan') ||
+    norm.includes('aktif') ||
+    norm.includes('active') ||
+    norm.includes('open') ||
+    norm.includes('proses')
+  ) {
+    return 'On-Going';
+  }
+  return null;
+}
+
 function detectStatusFromFill(cell: ExcelJS.Cell): Status {
   const fill = cell.fill;
   if (!fill || fill.type !== 'pattern' || fill.pattern === 'none') {
@@ -238,11 +444,11 @@ function detectStatusFromFill(cell: ExcelJS.Cell): Status {
     const g = parseInt(rgb.slice(2, 4), 16);
     const b = parseInt(rgb.slice(4, 6), 16);
     if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
-      // Bright green (#21EC12, #00FF00, #92D050, etc.) -> Completed
-      if (g >= 150 && g > r + 40 && g > b + 40) {
+      // Bright & standard Excel greens (#21EC12, #00FF00, #92D050, #00B050, #70AD47, #A9D08E, #C6EFCE, #E2EFDA, #D9EAD3)
+      if (g >= 140 && g >= r + 10 && g >= b + 12 && g - Math.min(r, b) >= 18) {
         return 'Completed';
       }
-      // Gray tones (#D9D9D9, #7F7F7F, #BFBFBF, #A6A6A6, etc.) -> Hold/Cancel
+      // Gray tones (#D9D9D9, #7F7F7F, #BFBFBF, #A6A6A6, #808080, #CCCCCC, #D0CECE) -> Hold/Cancel
       const spread = Math.max(r, g, b) - Math.min(r, g, b);
       if (spread <= 20 && r >= 80 && r <= 230) {
         return 'Hold/Cancel';
@@ -250,27 +456,84 @@ function detectStatusFromFill(cell: ExcelJS.Cell): Status {
     }
   }
 
-  // Excel theme white + negative tint (e.g. theme 0 with tint -0.15 or -0.5 -> gray Hold/Cancel)
   const themeColor = fg as { theme?: number; tint?: number };
-  if (
-    typeof themeColor.theme === 'number' &&
-    themeColor.theme === 0 &&
-    typeof themeColor.tint === 'number' &&
-    themeColor.tint <= -0.1
-  ) {
-    return 'Hold/Cancel';
+  if (typeof themeColor.theme === 'number') {
+    // Office Theme Accent 6 (Green) = theme 9
+    if (themeColor.theme === 9) {
+      return 'Completed';
+    }
+    // Excel theme white + negative tint (e.g. theme 0 with tint -0.15 or -0.5 -> gray Hold/Cancel)
+    if (themeColor.theme === 0 && typeof themeColor.tint === 'number' && themeColor.tint <= -0.1) {
+      return 'Hold/Cancel';
+    }
+    // Excel theme black + positive tint (gray Hold/Cancel)
+    if (
+      themeColor.theme === 1 &&
+      typeof themeColor.tint === 'number' &&
+      themeColor.tint >= 0.25 &&
+      themeColor.tint <= 0.88
+    ) {
+      return 'Hold/Cancel';
+    }
   }
 
   return 'On-Going';
 }
 
+function isStageCellMarkedCompleteByFill(cell: ExcelJS.Cell): boolean {
+  const fill = cell.fill;
+  if (!fill || fill.type !== 'pattern' || fill.pattern === 'none') return false;
+  const fg = (fill as ExcelJS.FillPattern).fgColor;
+  if (!fg) return false;
+  if (fg.argb) {
+    const hex = fg.argb.toUpperCase();
+    const rgb = hex.length === 8 ? hex.slice(2) : hex;
+    if (rgb === 'FFFFFF' || rgb === '000000') return false;
+    const r = parseInt(rgb.slice(0, 2), 16);
+    const g = parseInt(rgb.slice(2, 4), 16);
+    const b = parseInt(rgb.slice(4, 6), 16);
+    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return false;
+    // Peach / orange completion highlight (#FBE5D6, #FCE4D6, #F4B084, #F8CBAD)
+    if (r >= 220 && g >= 160 && g < r && b < g && r - b >= 20) return true;
+    // Green completion highlight
+    if (g >= 140 && g >= r + 10 && g >= b + 12 && g - Math.min(r, b) >= 18) return true;
+  }
+  const themeColor = fg as { theme?: number };
+  if (themeColor.theme === 9 || themeColor.theme === 5) return true;
+  return false;
+}
+
 function normalizeComplexity(rawText: string, cell?: ExcelJS.Cell): Complexity {
   const upper = rawText.toUpperCase().trim();
-  if (upper.includes('HEAVY')) return 'Heavy';
-  if (upper.includes('EASY')) return 'Easy';
-  if (upper.includes('MED')) return 'Medium'; // also catches MEDIIUM typo
+  if (
+    upper.includes('HEAVY') ||
+    upper.includes('BERAT') ||
+    upper.includes('HIGH') ||
+    upper.includes('TINGGI') ||
+    upper === 'H'
+  ) {
+    return 'Heavy';
+  }
+  if (
+    upper.includes('EASY') ||
+    upper.includes('MUDAH') ||
+    upper.includes('RINGAN') ||
+    upper.includes('LOW') ||
+    upper.includes('RENDAH') ||
+    upper === 'E'
+  ) {
+    return 'Easy';
+  }
+  if (
+    upper.includes('MED') ||
+    upper.includes('SEDANG') ||
+    upper.includes('MENENGAH') ||
+    upper === 'M'
+  ) {
+    return 'Medium';
+  }
 
-  // Fallback: inspect fill color on Column B
+  // Fallback: inspect fill color on Kategori cell
   if (cell?.fill && cell.fill.type === 'pattern') {
     const argb = ((cell.fill as ExcelJS.FillPattern).fgColor?.argb || '').toUpperCase();
     const rgb = argb.length === 8 ? argb.slice(2) : argb;
@@ -294,7 +557,12 @@ function normalizeCodePrefix(
   return clean.replace(/\b[A-Z]{2,5}(\d{2})-/g, (_, digits) => `${targetSection}${digits || yy}-`);
 }
 
-function inferGroupKeyFromCode(code: string, sheetType: 'MAIN' | 'ADDITIONAL', currentGroupLabel: string): string {
+function inferGroupKeyFromCode(
+  code: string,
+  sheetType: 'MAIN' | 'ADDITIONAL',
+  currentGroupLabel: string,
+  section: WorkSection
+): string {
   const upper = code.toUpperCase();
   if (upper.includes('MTADD')) return 'MTADD';
   if (upper.includes('PACKADD')) return 'PACKADD';
@@ -302,80 +570,605 @@ function inferGroupKeyFromCode(code: string, sheetType: 'MAIN' | 'ADDITIONAL', c
   if (upper.includes('-PACK-') && !upper.includes('PACKADD')) return 'PACK';
   if (upper.includes('-MTP-')) return 'MTP';
   if (currentGroupLabel) {
-    if (currentGroupLabel.toUpperCase().includes('CUTLERY') || currentGroupLabel.toUpperCase().includes('PACKAGING')) {
+    const labelUp = currentGroupLabel.toUpperCase();
+    if (labelUp.includes('CUTLERY') || labelUp.includes('PACKAGING')) {
       return sheetType === 'MAIN' ? 'PACK' : 'PACKADD';
     }
-    if (currentGroupLabel.toUpperCase().includes('NUTRITION')) return 'NUTFACTS';
+    if (labelUp.includes('NUTRITION')) return 'NUTFACTS';
+    if (section !== 'MTPP') {
+      return currentGroupLabel.trim().slice(0, 60);
+    }
+  }
+  if (section !== 'MTPP') {
+    return `${section} ${sheetType}`;
   }
   return sheetType === 'MAIN' ? 'MTP' : 'MTADD';
 }
 
 function normalizePicList(rawPic: string): string {
-  const tokens = extractPICs(rawPic.replace(/\r?\n/g, ','));
+  const tokens = extractPICs(rawPic.replace(/[\r\n/]+/g, ','));
   return Array.from(new Set(tokens)).join(', ');
 }
 
-function parseTimelineSheet(
+function parseNumericPercent(raw: unknown): number {
+  if (raw === null || raw === undefined || raw === '') return 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw > 0 && raw <= 1) return Math.round(raw * 100);
+    return Math.min(100, Math.max(0, Math.round(raw)));
+  }
+  const str = String(raw).trim();
+  if (!str) return 0;
+  const hasPercent = str.includes('%');
+  const num = parseFloat(str.replace('%', '').replace(',', '.').trim());
+  if (!Number.isFinite(num)) return 0;
+  if (!hasPercent && num > 0 && num <= 1) return Math.round(num * 100);
+  return Math.min(100, Math.max(0, Math.round(num)));
+}
+
+function parseNonNegativeInt(raw: unknown): number {
+  if (raw === null || raw === undefined || raw === '') return 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(0, Math.round(raw));
+  }
+  const cleaned = String(raw).replace(/[^\d-]/g, '');
+  const n = parseInt(cleaned, 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function cleanHeaderLabel(text: string): string {
+  return text.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+function isKodeHeader(label: string): boolean {
+  if (!label) return false;
+  if (label.includes('KODE BARANG')) return false;
+  return (
+    label.includes('KODE PROJECT') ||
+    label.includes('KODE PROYEK') ||
+    label.includes('PROJECT CODE') ||
+    label.includes('CODE PROJECT') ||
+    label.includes('KODE PRF') ||
+    label.includes('NO PRF') ||
+    label.includes('NO. PRF') ||
+    label.includes('ID PROJECT') ||
+    label.includes('ID PROYEK') ||
+    label === 'KODE' ||
+    label === 'CODE'
+  );
+}
+
+function isNamaHeader(label: string): boolean {
+  if (!label) return false;
+  return (
+    label.includes('NAMA PROJECT') ||
+    label.includes('NAMA PROYEK') ||
+    label.includes('PROJECT NAME') ||
+    label.includes('JUDUL PROJECT') ||
+    label.includes('JUDUL PROYEK') ||
+    label.includes('NAMA KEGIATAN') ||
+    label.includes('DESKRIPSI PROJECT') ||
+    label === 'PROJECT' ||
+    label === 'PROYEK' ||
+    label === 'NAMA'
+  );
+}
+
+function matchStageHeader(
+  mainText: string,
+  subText: string,
+  alreadyHasPt1: boolean
+): { idx: number; label: string; isPt2?: boolean } | null {
+  const main = cleanHeaderLabel(mainText);
+  const sub = cleanHeaderLabel(subText);
+  const combined = `${main} ${sub}`.trim();
+  if (!combined) return null;
+
+  // Exclude non-stage columns that happen to have numbers or similar words
+  if (
+    combined.includes('KODE PROJECT') ||
+    combined.includes('KODE PROYEK') ||
+    combined.includes('NAMA PROJECT') ||
+    combined.includes('TARGET PENYELESAIAN') ||
+    combined.includes('AKUMULASI') ||
+    combined.includes('KEMUNDURAN') ||
+    combined.includes('TOTAL PROSES') ||
+    combined.includes('ACTUAL PROSES') ||
+    combined.includes('STANDAR DURASI') ||
+    combined.includes('PROGRESS (%)') ||
+    combined === 'NO' ||
+    combined === 'NO.'
+  ) {
+    return null;
+  }
+
+  // Explicit PT1 / PT2 (Stage 6a / 6b)
+  if (/\bPT\s*2\b/i.test(combined) || /\bPRODUCTION\s+TRIAL\s*2\b/i.test(combined) || /^S\s*6\s*B\b/i.test(combined)) {
+    return { idx: 5, label: 'S6b', isPt2: true };
+  }
+  if (/\bPT\s*1\b/i.test(combined) || /\bPRODUCTION\s+TRIAL\s*1\b/i.test(combined) || /^S\s*6\s*A\b/i.test(combined)) {
+    return { idx: 5, label: 'S6a' };
+  }
+
+  // Explicit S1..S14 or Tahap 1..14 or Stage 1..14 or Step 1..14 or SLA 1..14
+  const explicitS = combined.match(/^(?:S|TAHAP|STAGE|STEP|SLA)\s*0?(\d{1,2})(?:\s*([AB]))?(?:\b|[\s\-:./(])/i);
+  if (explicitS) {
+    const num = parseInt(explicitS[1], 10);
+    const suffix = (explicitS[2] || '').toUpperCase();
+    if (num >= 1 && num <= 14) {
+      if (num === 6 && suffix === 'B') return { idx: 5, label: 'S6b', isPt2: true };
+      if (num === 6 && suffix === 'A') return { idx: 5, label: 'S6a' };
+      return { idx: num - 1, label: `S${num}` };
+    }
+  }
+
+  // Numbered SLA header like "1\nBRIEF PRF...", "6" (with PT1/PT2 sub), "14\nKOORDINASI..."
+  const numbered = main.match(/^0?(\d{1,2})(?:\s|$|[.\-:/)])/);
+  if (numbered) {
+    const num = parseInt(numbered[1], 10);
+    if (num >= 1 && num <= 14) {
+      if (num === 6) {
+        if (alreadyHasPt1) return { idx: 5, label: 'S6b', isPt2: true };
+        return { idx: 5, label: 'S6a' };
+      }
+      return { idx: num - 1, label: `S${num}` };
+    }
+  }
+
+  // Keyword matching for unnumbered SLA stage columns
+  if (combined.includes('BRIEF PRF') || combined.includes('TIMELINE PLANNING')) return { idx: 0, label: 'S1' };
+  if (combined.includes('REVIEW PRF')) return { idx: 1, label: 'S2' };
+  if (combined.includes('PEMENUHAN BAHAN')) return { idx: 2, label: 'S3' };
+  if (combined.includes('TRIAL INTERMEDIATE') || combined.includes('VERIFIKASI TRIAL') || combined.includes('LAB SCALE') || combined.includes('TRIAL LAB')) {
+    return { idx: 3, label: 'S4' };
+  }
+  if (combined.includes('BENCHTOP PRODUKSI')) return { idx: 4, label: 'S5' };
+  if (combined.includes('PRODUCTION TRIAL')) {
+    return alreadyHasPt1 ? { idx: 5, label: 'S6b', isPt2: true } : { idx: 5, label: 'S6a' };
+  }
+  if (combined.includes('EVALUASI PRODUK')) return { idx: 6, label: 'S7' };
+  if (combined.includes('BENCHTOP STORE')) return { idx: 7, label: 'S8' };
+  if (combined.includes('KOMPOSISI') || combined.includes('COST CONTROL')) return { idx: 8, label: 'S9' };
+  if (combined.includes('LHP') || combined.includes('RESUME INTERNAL') || combined.includes('SURAT INFORMASI')) {
+    return { idx: 9, label: 'S10' };
+  }
+  if (combined.includes('KODE BARANG')) return { idx: 10, label: 'S11' };
+  if (combined.includes('RANCANGAN MUTU') || combined.includes('RANC MUTU')) return { idx: 11, label: 'S12' };
+  if (combined.includes('SERAH TERIMA')) return { idx: 12, label: 'S13' };
+  if (combined.includes('SOSIALISASI') || combined.includes('KOORDINASI DENGAN ONT') || combined.includes('KOORDINASI ONT')) {
+    return { idx: 13, label: 'S14' };
+  }
+
+  return null;
+}
+
+function isLikelySubHeaderRow(
   sheet: ExcelJS.Worksheet,
   headerRowNum: number,
+  kodeCol: number,
+  namaCol: number,
+  maxCol: number
+): boolean {
+  const nextRowNum = headerRowNum + 1;
+  if (nextRowNum > sheet.rowCount) return false;
+
+  const headerRow = sheet.getRow(headerRowNum);
+  const nextRow = sheet.getRow(nextRowNum);
+
+  // 1. Check if Kode or Nama cell is vertically merged across headerRowNum -> nextRowNum
+  if (kodeCol > 0) {
+    const kc = nextRow.getCell(kodeCol);
+    if (kc.isMerged && kc.master.address === headerRow.getCell(kodeCol).address) {
+      return true;
+    }
+  }
+  if (namaCol > 0) {
+    const nc = nextRow.getCell(namaCol);
+    if (nc.isMerged && nc.master.address === headerRow.getCell(namaCol).address) {
+      return true;
+    }
+  }
+
+  // 2. Check if any cell in nextRow contains sub-header keywords while Kode & Nama cells are empty
+  const nextKodeText = kodeCol > 0 ? cellText(nextRow.getCell(kodeCol)) : '';
+  const nextNamaText = namaCol > 0 ? cellText(nextRow.getCell(namaCol)) : '';
+  if (!nextKodeText && !nextNamaText) {
+    let subHits = 0;
+    for (let c = 1; c <= maxCol; c++) {
+      const txt = cleanHeaderLabel(cellText(nextRow.getCell(c)));
+      if (!txt) continue;
+      if (
+        txt === 'AWAL' ||
+        txt === 'PERUBAHAN' ||
+        txt === 'REVISI' ||
+        txt === 'RENCANA' ||
+        txt === 'ACTUAL' ||
+        txt === 'AKTUAL' ||
+        /\bPT\s*[12]\b/.test(txt) ||
+        /^S\s*\d{1,2}\b/.test(txt) ||
+        /^TAHAP\s*\d{1,2}\b/.test(txt)
+      ) {
+        subHits++;
+      }
+    }
+    if (subHits >= 1) return true;
+  }
+
+  return false;
+}
+
+function detectSheetColumns(sheet: ExcelJS.Worksheet): DetectedColumnMap | null {
+  const scanRows = Math.min(20, sheet.rowCount);
+  const maxCol = Math.min(60, Math.max(sheet.columnCount || 0, 36));
+
+  let headerRowNum = -1;
+  let kodeCol = -1;
+  let namaCol = -1;
+
+  for (let r = 1; r <= scanRows; r++) {
+    const row = sheet.getRow(r);
+    let foundKode = -1;
+    let foundNama = -1;
+    let auxHits = 0;
+
+    for (let c = 1; c <= maxCol; c++) {
+      const label = cleanHeaderLabel(cellText(row.getCell(c)));
+      if (!label) continue;
+      if (foundKode < 0 && isKodeHeader(label)) {
+        foundKode = c;
+      } else if (foundNama < 0 && isNamaHeader(label)) {
+        foundNama = c;
+      } else if (
+        label.includes('PIC') ||
+        label.includes('TARGET') ||
+        label.includes('KATEGORI') ||
+        label.includes('COMPLEXITY') ||
+        label.includes('REQUEST') ||
+        label === 'STATUS'
+      ) {
+        auxHits++;
+      }
+    }
+
+    if (foundKode > 0 && foundNama > 0) {
+      headerRowNum = r;
+      kodeCol = foundKode;
+      namaCol = foundNama;
+      break;
+    }
+    // Allow sheets that only have Nama Project + >=2 standard columns (auto-generate codes)
+    if (foundNama > 0 && auxHits >= 2 && headerRowNum < 0) {
+      headerRowNum = r;
+      kodeCol = -1;
+      namaCol = foundNama;
+    }
+  }
+
+  if (headerRowNum < 0 || namaCol < 0) return null;
+
+  const hasSubHeader = isLikelySubHeaderRow(sheet, headerRowNum, kodeCol, namaCol, maxCol);
+  const subHeaderRowNum = hasSubHeader ? headerRowNum + 1 : -1;
+  const startRow = hasSubHeader ? headerRowNum + 2 : headerRowNum + 1;
+
+  const headerRow = sheet.getRow(headerRowNum);
+  const subRow = subHeaderRowNum > 0 ? sheet.getRow(subHeaderRowNum) : null;
+
+  let kategoriCol = -1;
+  let noCol = -1;
+  let requestByCol = -1;
+  let picCol = -1;
+  let statusCol = -1;
+  let targetHCol = -1;
+  let targetInitialCol = -1;
+  let targetRevisedCol = -1;
+  let delayCol = -1;
+  let totalProsesCol = -1;
+  let actualProsesCol = -1;
+  let progressPctCol = -1;
+  let notesCol = -1;
+  const stageCols: StageColRef[] = [];
+
+  // Track horizontally merged parent headers (e.g. X9:Y9 "Target Penyelesaian", N9:O9 "6")
+  const getEffectiveMainHeader = (c: number): string => {
+    const cell = headerRow.getCell(c);
+    return cleanHeaderLabel(cellText(cell));
+  };
+  const getEffectiveSubHeader = (c: number): string => {
+    if (!subRow) return '';
+    const cell = subRow.getCell(c);
+    if (cell.isMerged && cell.master.address === headerRow.getCell(c).address) {
+      return '';
+    }
+    return cleanHeaderLabel(cellText(cell));
+  };
+
+  for (let c = 1; c <= maxCol; c++) {
+    if (c === kodeCol || c === namaCol) continue;
+    const main = getEffectiveMainHeader(c);
+    const sub = getEffectiveSubHeader(c);
+    const combined = `${main} ${sub}`.trim();
+    if (!combined) continue;
+
+    // 1. Metadata columns
+    if (
+      kategoriCol < 0 &&
+      (combined.includes('KATEGORI') ||
+        combined.includes('COMPLEXITY') ||
+        combined.includes('KOMPLEKSITAS') ||
+        combined === 'KAT' ||
+        combined === 'KAT.')
+    ) {
+      kategoriCol = c;
+      continue;
+    }
+
+    if (noCol < 0 && (main === 'NO' || main === 'NO.' || main === 'NOMOR' || main === '#')) {
+      noCol = c;
+      continue;
+    }
+
+    if (
+      requestByCol < 0 &&
+      (combined.includes('REQUEST BY') ||
+        combined.includes('REQUESTER') ||
+        combined.includes('DEPARTEMEN') ||
+        combined.includes('DEPT') ||
+        combined === 'REQUEST')
+    ) {
+      requestByCol = c;
+      continue;
+    }
+
+    if (picCol < 0 && (combined === 'PIC' || combined.startsWith('PIC ') || combined.includes('PIC R&D') || combined.includes('PENANGGUNG JAWAB') || combined === 'OWNER')) {
+      picCol = c;
+      continue;
+    }
+
+    if (
+      statusCol < 0 &&
+      (combined === 'STATUS' || combined === 'STATUS PROJECT' || combined === 'STATUS PROYEK' || combined === 'PROJECT STATUS')
+    ) {
+      statusCol = c;
+      continue;
+    }
+
+    // 2. Target columns (distinguish Target Penyelesaian Awal/Perubahan vs Standar durasi Awal/Perubahan!)
+    if (combined.includes('STANDAR DURASI') || combined.includes('DURASI PENGUJIAN')) {
+      continue;
+    }
+
+    if (
+      combined.includes('TARGET') ||
+      combined.includes('DUE DATE') ||
+      combined.includes('DEADLINE')
+    ) {
+      const isInitial = sub === 'AWAL' || combined.includes('TARGET AWAL') || combined.includes('INITIAL TARGET');
+      const isRevised =
+        sub === 'PERUBAHAN' ||
+        sub === 'REVISI' ||
+        combined.includes('TARGET PERUBAHAN') ||
+        combined.includes('TARGET REVISI') ||
+        combined.includes('REVISED TARGET');
+
+      if (isInitial && targetInitialCol < 0) {
+        targetInitialCol = c;
+        continue;
+      }
+      if (isRevised && targetRevisedCol < 0) {
+        targetRevisedCol = c;
+        continue;
+      }
+      if (targetHCol < 0) {
+        targetHCol = c;
+        continue;
+      }
+    }
+
+    // 3. Summary / KPI / Progress / Notes columns
+    if (delayCol < 0 && (combined.includes('KEMUNDURAN') || combined.includes('DELAY'))) {
+      delayCol = c;
+      continue;
+    }
+    if (totalProsesCol < 0 && (combined.includes('TOTAL PROSES') || combined.includes('TOTAL TAHAP') || combined.includes('TOTAL STAGE'))) {
+      totalProsesCol = c;
+      continue;
+    }
+    if (actualProsesCol < 0 && (combined.includes('ACTUAL PROSES') || combined.includes('AKTUAL PROSES') || combined.includes('ACTUAL TAHAP') || combined.includes('TAHAP SELESAI'))) {
+      actualProsesCol = c;
+      continue;
+    }
+    if (
+      progressPctCol < 0 &&
+      (combined.includes('PROGRESS (%)') ||
+        combined.includes('PROGRESS %') ||
+        combined.includes('% PROGRESS') ||
+        combined.includes('PERSENTASE') ||
+        combined === 'PROG (%)' ||
+        combined === 'PROG %' ||
+        (combined === 'PROGRESS' && stageCols.length === 0 && notesCol > 0))
+    ) {
+      progressPctCol = c;
+      continue;
+    }
+    if (
+      notesCol < 0 &&
+      (combined.includes('CATATAN') ||
+        combined.includes('NOTES') ||
+        combined.includes('NOTE') ||
+        combined.includes('KETERANGAN') ||
+        combined.includes('REMARK') ||
+        combined.includes('UPDATE PROGRESS') ||
+        combined === 'PROGRESS')
+    ) {
+      // Wait: if header is literally "PROGRESS" in a flat table without any Progress (%) column,
+      // check whether cells below look numeric (progress %) or narrative text (notes).
+      if (combined === 'PROGRESS' && progressPctCol < 0) {
+        let numericSamples = 0;
+        let textSamples = 0;
+        for (let sr = startRow; sr <= Math.min(startRow + 8, sheet.rowCount); sr++) {
+          const v = cellRawValue(sheet.getRow(sr).getCell(c));
+          if (typeof v === 'number') numericSamples++;
+          else if (typeof v === 'string' && v.trim()) {
+            if (/^\d+(?:\.\d+)?\s*%?$/.test(v.trim())) numericSamples++;
+            else textSamples++;
+          }
+        }
+        if (numericSamples > textSamples) {
+          progressPctCol = c;
+          continue;
+        }
+      }
+      notesCol = c;
+      continue;
+    }
+
+    // 4. Stage columns (S1..S14, PT1/PT2, numbered 1..14, or SLA keywords)
+    const alreadyHasPt1 = stageCols.some((s) => s.idx === 5 && !s.isPt2);
+    const stageMatch = matchStageHeader(main, sub, alreadyHasPt1);
+    if (stageMatch) {
+      // Avoid mapping duplicate stage idx unless it's PT2
+      const exists = stageCols.some(
+        (s) => s.idx === stageMatch.idx && Boolean(s.isPt2) === Boolean(stageMatch.isPt2)
+      );
+      if (!exists) {
+        stageCols.push({ col: c, ...stageMatch });
+      }
+    }
+  }
+
+  // Fallback for exact classic Section 10 layout if headers were truncated/unlabeled
+  if (stageCols.length === 0 && kodeCol === 4 && namaCol === 5 && targetHCol === 8) {
+    const sampleCell = headerRow.getCell(9);
+    if (cellText(sampleCell)) {
+      stageCols.push(...CLASSIC_STAGE_COL_MAPPING);
+    }
+  }
+
+  const columnLabels: string[] = [];
+  if (kodeCol > 0) columnLabels.push('Kode');
+  if (namaCol > 0) columnLabels.push('Nama');
+  if (kategoriCol > 0) columnLabels.push('Kategori');
+  if (requestByCol > 0) columnLabels.push('Request By');
+  if (picCol > 0) columnLabels.push('PIC');
+  if (targetHCol > 0 || targetInitialCol > 0 || targetRevisedCol > 0) columnLabels.push('Target');
+  if (stageCols.length > 0) columnLabels.push(`${stageCols.length} Kolom Tahap SLA`);
+  if (statusCol > 0) columnLabels.push('Status');
+  if (delayCol > 0) columnLabels.push('Delay');
+  if (totalProsesCol > 0 || actualProsesCol > 0 || progressPctCol > 0) columnLabels.push('Progress');
+  if (notesCol > 0) columnLabels.push('Catatan');
+
+  return {
+    headerRowNum,
+    subHeaderRowNum,
+    startRow,
+    kategoriCol,
+    noCol,
+    kodeCol,
+    namaCol,
+    requestByCol,
+    picCol,
+    statusCol,
+    targetHCol,
+    targetInitialCol,
+    targetRevisedCol,
+    delayCol,
+    totalProsesCol,
+    actualProsesCol,
+    progressPctCol,
+    notesCol,
+    stageCols,
+    columnLabels,
+  };
+}
+
+function isRecapOrFooterRow(namaText: string, kodeText: string): boolean {
+  const nUp = namaText.toUpperCase().trim();
+  const kUp = kodeText.toUpperCase().trim();
+  if (
+    nUp.startsWith('PENCAPAIAN PER') ||
+    nUp === 'KATEGORI PROJECT' ||
+    nUp === 'CLOSED PROJECT' ||
+    nUp === 'TOTAL PROJECT' ||
+    nUp === 'REKAPITULASI' ||
+    nUp === 'GRAND TOTAL' ||
+    nUp === 'SUBTOTAL' ||
+    kUp === 'TOTAL' ||
+    kUp === 'GRAND TOTAL'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function parseMappedSheet(
+  sheet: ExcelJS.Worksheet,
+  colMap: DetectedColumnMap,
   options: ExcelImportOptions,
   fixedTypos: FixedDateTypo[],
-  warnings: string[]
+  warnings: string[],
+  skippedRows: SkippedImportRow[]
 ): { projects: Project[]; extendRowCount: number; commentCount: number } {
   const sheetNameUpper = sheet.name.toUpperCase();
   const sheetType: 'MAIN' | 'ADDITIONAL' = sheetNameUpper.includes('ADDITIONAL')
     ? 'ADDITIONAL'
     : 'MAIN';
+  const hasStages = colMap.stageCols.length > 0;
+  const yy = options.defaultYear.slice(-2);
 
   const projects: Project[] = [];
   let extendRowCount = 0;
   let commentCount = 0;
+  let autoCodeCounter = 0;
   let currentGroupLabel = '';
   let lastProject: Project | null = null;
   let lastProjectExtendCounter = 0;
 
-  // Data starts after the 2-row header (headerRowNum + 2)
-  const startRow = headerRowNum + 2;
-  const maxRow = sheet.rowCount;
+  const s1StageRef = colMap.stageCols.find((s) => s.idx === 0) || colMap.stageCols[0];
 
-  for (let r = startRow; r <= maxRow; r++) {
+  for (let r = colMap.startRow; r <= sheet.rowCount; r++) {
     const row = sheet.getRow(r);
-    const colB = cellText(row.getCell(2));
-    const colC = cellText(row.getCell(3));
-    const colD = cellText(row.getCell(4));
-    const colE = cellText(row.getCell(5));
+    const katText = colMap.kategoriCol > 0 ? cellText(row.getCell(colMap.kategoriCol)) : '';
+    const noText = colMap.noCol > 0 ? cellText(row.getCell(colMap.noCol)) : '';
+    const rawKode = colMap.kodeCol > 0 ? cellText(row.getCell(colMap.kodeCol)) : '';
+    const rawNama = colMap.namaCol > 0 ? cellText(row.getCell(colMap.namaCol)) : '';
 
     // Stop when reaching the Recap block at bottom of sheet
-    if (
-      colE.toUpperCase().startsWith('PENCAPAIAN PER') ||
-      colE.toUpperCase() === 'KATEGORI PROJECT' ||
-      colE.toUpperCase() === 'CLOSED PROJECT'
-    ) {
+    if (isRecapOrFooterRow(rawNama, rawKode)) {
       break;
     }
 
-    // Empty row check
-    if (!colB && !colC && !colD && !colE) continue;
-
-    // Group divider row (unmerged text in B only, OR horizontally merged B:H / B:D where D/E inherit master B)
-    const isMergedGroupHeader =
-      Boolean(colB) &&
-      ((!colD && !colE) ||
-        (colD === colB && colE === colB) ||
-        (row.getCell(4).isMerged && row.getCell(4).master.address === row.getCell(2).address));
-
-    if (isMergedGroupHeader) {
-      currentGroupLabel = colB;
+    // Skip repeated header rows inside the sheet
+    if (isKodeHeader(cleanHeaderLabel(rawKode)) && isNamaHeader(cleanHeaderLabel(rawNama))) {
       continue;
     }
 
-    // Extend row check: directly beneath parent project, E mentions "(extend" OR D matches parent's raw code with extend text in E
+    // Empty row check (check core columns + first few stages)
+    if (!katText && !noText && !rawKode && !rawNama) {
+      continue;
+    }
+
+    // Group divider row (unmerged text in Kategori only, OR horizontally merged Kategori..Nama)
+    if (colMap.kategoriCol > 0 && katText) {
+      const kodeCell = colMap.kodeCol > 0 ? row.getCell(colMap.kodeCol) : null;
+      const katCell = row.getCell(colMap.kategoriCol);
+      const isMergedGroupHeader =
+        (!rawKode && !rawNama) ||
+        (rawKode === katText && rawNama === katText) ||
+        Boolean(kodeCell && kodeCell.isMerged && kodeCell.master.address === katCell.address);
+      if (isMergedGroupHeader) {
+        currentGroupLabel = katText;
+        continue;
+      }
+    }
+
+    // Extend row check: directly beneath parent project, Nama mentions "extend" AND Kode is empty or matches parent
+    const normalizedCandidateCode = rawKode
+      ? normalizeCodePrefix(rawKode, options.targetSection, options.defaultYear, options.normalizeCodePrefix)
+      : '';
     const isExtendRow =
+      hasStages &&
       Boolean(lastProject) &&
-      colE.toLowerCase().includes('extend') &&
-      (!colD ||
-        normalizeCodePrefix(colD, options.targetSection, options.defaultYear, options.normalizeCodePrefix) ===
-          lastProject!.kodeProject);
+      rawNama.toLowerCase().includes('extend') &&
+      (!rawKode || normalizedCandidateCode === lastProject!.kodeProject);
 
     if (isExtendRow && lastProject) {
       extendRowCount++;
@@ -392,18 +1185,25 @@ function parseTimelineSheet(
       let extPt2: string | undefined;
 
       const s1Date = lastProject.targetDates?.[0] || '';
-      const extHDate = parseFlexibleDate(cellRawValue(row.getCell(8)));
-      const cellExtX = row.getCell(24);
+      const extHDate =
+        colMap.targetHCol > 0
+          ? parseFlexibleDate(cellRawValue(row.getCell(colMap.targetHCol)), options.defaultYear)
+          : '';
+      const cellExtX = colMap.targetInitialCol > 0 ? row.getCell(colMap.targetInitialCol) : null;
       const extXDate =
-        cellExtX.isMerged && cellExtX.master.address !== cellExtX.address
+        !cellExtX || (cellExtX.isMerged && cellExtX.master.address !== cellExtX.address)
           ? ''
-          : parseFlexibleDate(cellRawValue(cellExtX));
-      const extYDate = parseFlexibleDate(cellRawValue(row.getCell(25)));
-      const extDelay = Math.max(0, parseInt(cellText(row.getCell(28)) || '0', 10) || 0);
+          : parseFlexibleDate(cellRawValue(cellExtX), options.defaultYear);
+      const extYDate =
+        colMap.targetRevisedCol > 0
+          ? parseFlexibleDate(cellRawValue(row.getCell(colMap.targetRevisedCol)), options.defaultYear)
+          : '';
+      const extDelay =
+        colMap.delayCol > 0 ? parseNonNegativeInt(cellRawValue(row.getCell(colMap.delayCol))) : 0;
 
-      for (const sc of STAGE_COL_MAPPING) {
+      for (const sc of colMap.stageCols) {
         const cell = row.getCell(sc.col);
-        const dt = parseFlexibleDate(cellRawValue(cell));
+        const dt = parseFlexibleDate(cellRawValue(cell), options.defaultYear);
         const note = readCellNote(cell);
         if (dt) {
           let finalDt = dt;
@@ -431,14 +1231,9 @@ function parseTimelineSheet(
           if (lastProject.skippedSteps && lastProject.skippedSteps[sc.idx]) {
             delete lastProject.skippedSteps[sc.idx];
           }
-          // Keep completed stage actualDates synced to latest extended date unless overridden by an actual-date comment
           const existingComment = lastProject.stageComments?.[sc.idx];
           const hasCommentActual = Boolean(existingComment && parseFlexibleDate(existingComment));
-          if (
-            options.fillCompletedActualDates &&
-            lastProject.steps[sc.idx] &&
-            !hasCommentActual
-          ) {
+          if (options.fillCompletedActualDates && lastProject.steps[sc.idx] && !hasCommentActual) {
             lastProject.actualDates = {
               ...(lastProject.actualDates as Record<number, string>),
               [sc.idx]: finalDt,
@@ -460,7 +1255,7 @@ function parseTimelineSheet(
               [sc.idx]: `${existingNote} | ${cleanNote}`,
             };
           }
-          const parsedAct = parseFlexibleDate(cleanNote);
+          const parsedAct = parseFlexibleDate(cleanNote, options.defaultYear);
           if (parsedAct) {
             lastProject.actualDates = {
               ...(lastProject.actualDates as Record<number, string>),
@@ -483,7 +1278,11 @@ function parseTimelineSheet(
 
       const newestTarget = extYDate || extHDate;
       if (newestTarget) {
-        if (!lastProject.initialTargetDate && lastProject.targetPenyelesaian && lastProject.targetPenyelesaian !== newestTarget) {
+        if (
+          !lastProject.initialTargetDate &&
+          lastProject.targetPenyelesaian &&
+          lastProject.targetPenyelesaian !== newestTarget
+        ) {
           lastProject.initialTargetDate = lastProject.targetPenyelesaian;
         }
         lastProject.targetPenyelesaian = newestTarget;
@@ -498,59 +1297,61 @@ function parseTimelineSheet(
       continue;
     }
 
-    // Must have a project code & name to be a valid project row
-    if (!colD || !colE) continue;
-
-    const kodeProject = normalizeCodePrefix(
-      colD,
-      options.targetSection,
-      options.defaultYear,
-      options.normalizeCodePrefix
-    );
-    const namaProject = colE
-      .split(/\r?\n+/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .join(' — ');
-    const kategori = normalizeComplexity(colB, row.getCell(2));
-    const requestBy = cellText(row.getCell(6)) || 'INTERNAL';
-    const pic = normalizePicList(cellText(row.getCell(7)));
-    const cellAF = row.getCell(32);
-    const notes =
-      cellAF.isMerged && cellAF.master.address !== cellAF.address ? '' : cellText(cellAF);
-
-    let status = detectStatusFromFill(row.getCell(4));
-    if (status === 'On-Going') {
-      const altStatus = detectStatusFromFill(row.getCell(5));
-      if (altStatus !== 'On-Going') status = altStatus;
-    }
-    if (options.treatHoldNotesAsHold && /\bhold\s*on\b/i.test(notes)) {
-      status = 'Hold/Cancel';
+    // Must have Nama Project to be a valid project row
+    if (!rawNama) {
+      if (rawKode) {
+        skippedRows.push({
+          sheet: sheet.name,
+          row: r,
+          reason: `Baris berkode "${rawKode}" tidak memiliki Nama Project.`,
+        });
+      }
+      continue;
     }
 
-    const rawH = cellRawValue(row.getCell(8));
-    const targetHDate = parseFlexibleDate(rawH);
+    // Read PIC / Request / Target early so we can validate rows without Kode Project
+    const requestBy =
+      colMap.requestByCol > 0 ? cellText(row.getCell(colMap.requestByCol)) || 'INTERNAL' : 'INTERNAL';
+    const pic =
+      colMap.picCol > 0 ? normalizePicList(cellText(row.getCell(colMap.picCol))).slice(0, 300) : '';
+    const rawH = colMap.targetHCol > 0 ? cellRawValue(row.getCell(colMap.targetHCol)) : '';
+    const targetHDate = parseFlexibleDate(rawH, options.defaultYear);
     const targetNote = !targetHDate && typeof rawH === 'string' ? rawH.trim() : '';
-    const targetXDate = parseFlexibleDate(cellRawValue(row.getCell(24))) || targetHDate;
-    const targetYDate = parseFlexibleDate(cellRawValue(row.getCell(25))) || targetXDate;
-    const delayDays = Math.max(0, parseInt(cellText(row.getCell(28)) || '0', 10) || 0);
-    status = resolveProjectStatusForActiveDelay(status, delayDays);
-    const totalProses = parseInt(cellText(row.getCell(29)) || '0', 10) || 0;
-    const actualProses = parseInt(cellText(row.getCell(30)) || '0', 10) || 0;
+    const targetXDate =
+      (colMap.targetInitialCol > 0
+        ? parseFlexibleDate(cellRawValue(row.getCell(colMap.targetInitialCol)), options.defaultYear)
+        : '') || targetHDate;
+    const targetYDate =
+      (colMap.targetRevisedCol > 0
+        ? parseFlexibleDate(cellRawValue(row.getCell(colMap.targetRevisedCol)), options.defaultYear)
+        : '') || targetXDate;
 
     // Extract S1..S14 dates, PT2, text cells, and Excel comments
     const targetDates: Record<number, string> = {};
     const stageComments: Record<number, string> = {};
     const commentActualDates: Record<number, string> = {};
     const activeStageSet = new Set<number>();
+    const fillCompletedStages = new Set<number>();
     let pt2TargetDate: string | undefined;
 
-    const s1Raw = parseFlexibleDate(cellRawValue(row.getCell(9)));
+    const s1Raw = s1StageRef
+      ? parseFlexibleDate(cellRawValue(row.getCell(s1StageRef.col)), options.defaultYear)
+      : '';
 
-    for (const sc of STAGE_COL_MAPPING) {
+    let kodeProject = rawKode
+      ? normalizeCodePrefix(
+          rawKode,
+          options.targetSection,
+          options.defaultYear,
+          options.normalizeCodePrefix
+        ).slice(0, 120)
+      : '';
+
+    // Inspect stages first so we know whether a codeless row is a real project or a stray note/title
+    for (const sc of colMap.stageCols) {
       const cell = row.getCell(sc.col);
       const raw = cellRawValue(cell);
-      const dt = parseFlexibleDate(raw);
+      const dt = parseFlexibleDate(raw, options.defaultYear);
       const note = readCellNote(cell);
 
       if (dt) {
@@ -561,7 +1362,7 @@ function parseTimelineSheet(
             const bumped = `${options.defaultYear}-${dt.slice(5)}`;
             if (bumped >= s1Raw) {
               fixedTypos.push({
-                kodeProject,
+                kodeProject: kodeProject || `ROW-${r}`,
                 stageLabel: sc.label,
                 from: dt,
                 to: bumped,
@@ -577,8 +1378,10 @@ function parseTimelineSheet(
         } else {
           targetDates[sc.idx] = finalDt;
         }
+        if (isStageCellMarkedCompleteByFill(cell)) {
+          fillCompletedStages.add(sc.idx);
+        }
       } else if (typeof raw === 'string' && raw.trim().length > 0 && raw.trim() !== '-') {
-        // Text-valued stage cell (e.g. shelf-life schedule in S7)
         activeStageSet.add(sc.idx);
         stageComments[sc.idx] = raw.trim();
         commentCount++;
@@ -590,12 +1393,111 @@ function parseTimelineSheet(
         stageComments[sc.idx] = stageComments[sc.idx]
           ? `${stageComments[sc.idx]} | ${cleanNote}`
           : cleanNote;
-        const parsedAct = parseFlexibleDate(cleanNote);
+        const parsedAct = parseFlexibleDate(cleanNote, options.defaultYear);
         if (parsedAct) {
           commentActualDates[sc.idx] = parsedAct;
         }
       }
     }
+
+    // If Kode Project is missing, auto-generate ONLY if the row has real project data
+    if (!kodeProject) {
+      const hasProjectSignal =
+        Boolean(pic) ||
+        Boolean(targetYDate) ||
+        activeStageSet.size > 0 ||
+        Boolean(colMap.statusCol > 0 && cellText(row.getCell(colMap.statusCol)));
+
+      if (!hasProjectSignal) {
+        // Likely a sub-header/group label placed in the Nama column
+        if (rawNama.length <= 80 && !rawNama.includes('\n')) {
+          currentGroupLabel = rawNama;
+        } else {
+          skippedRows.push({
+            sheet: sheet.name,
+            row: r,
+            reason: `Baris "${rawNama.slice(0, 40)}" tidak memiliki Kode Project maupun data jadwal/PIC.`,
+          });
+        }
+        continue;
+      }
+
+      autoCodeCounter++;
+      kodeProject = `${options.targetSection}${yy}-AUTO-${String(autoCodeCounter).padStart(2, '0')}`;
+      warnings.push(
+        `Baris ${r} (${sheet.name}): Kode Project kosong untuk "${rawNama.slice(0, 45)}", kode dibuat otomatis ${kodeProject}.`
+      );
+      // Update any typo records recorded with temporary ROW-r label
+      fixedTypos.forEach((ft) => {
+        if (ft.kodeProject === `ROW-${r}`) ft.kodeProject = kodeProject;
+      });
+    }
+
+    let namaProject = rawNama
+      .split(/\r?\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join(' — ');
+    if (namaProject.length > 500) {
+      namaProject = namaProject.slice(0, 500);
+      warnings.push(`Nama project "${kodeProject}" dipotong ke 500 karakter agar sesuai batas sistem.`);
+    }
+
+    const kategori =
+      colMap.kategoriCol > 0
+        ? normalizeComplexity(katText, row.getCell(colMap.kategoriCol))
+        : 'Medium';
+
+    const cellNotes = colMap.notesCol > 0 ? row.getCell(colMap.notesCol) : null;
+    const notes =
+      !cellNotes || (cellNotes.isMerged && cellNotes.master.address !== cellNotes.address)
+        ? ''
+        : cellText(cellNotes);
+
+    // Status resolution: 1) explicit Status text column, 2) cell fill color, 3) Hold notes
+    let status: Status = 'On-Going';
+    const explicitStatus =
+      colMap.statusCol > 0 ? parseStatusText(cellText(row.getCell(colMap.statusCol))) : null;
+    if (explicitStatus) {
+      status = explicitStatus;
+    } else {
+      if (colMap.kodeCol > 0) {
+        status = detectStatusFromFill(row.getCell(colMap.kodeCol));
+      }
+      if (status === 'On-Going') {
+        const altNama = detectStatusFromFill(row.getCell(colMap.namaCol));
+        if (altNama !== 'On-Going') status = altNama;
+      }
+      if (status === 'On-Going' && colMap.statusCol > 0) {
+        const altStatusCell = detectStatusFromFill(row.getCell(colMap.statusCol));
+        if (altStatusCell !== 'On-Going') status = altStatusCell;
+      }
+    }
+
+    if (
+      options.treatHoldNotesAsHold &&
+      !explicitStatus &&
+      /\bhold\s*on\b|\bprojec?t\s+(?:di\s*)?(?:hold|cancel|batal|ditunda)\b/i.test(notes)
+    ) {
+      status = 'Hold/Cancel';
+    }
+
+    const delayDays =
+      colMap.delayCol > 0 ? parseNonNegativeInt(cellRawValue(row.getCell(colMap.delayCol))) : 0;
+    status = resolveProjectStatusForActiveDelay(status, delayDays);
+
+    const totalProses =
+      colMap.totalProsesCol > 0
+        ? parseNonNegativeInt(cellRawValue(row.getCell(colMap.totalProsesCol)))
+        : 0;
+    const actualProses =
+      colMap.actualProsesCol > 0
+        ? parseNonNegativeInt(cellRawValue(row.getCell(colMap.actualProsesCol)))
+        : 0;
+    const progressPctFromCol =
+      colMap.progressPctCol > 0
+        ? parseNumericPercent(cellRawValue(row.getCell(colMap.progressPctCol)))
+        : 0;
 
     // Build steps[] and skippedSteps
     const activeIndices = Array.from(activeStageSet).sort((a, b) => a - b);
@@ -607,11 +1509,16 @@ function parseTimelineSheet(
         if (!activeStageSet.has(i)) skippedSteps[i] = true;
       }
       let doneCount = 0;
+      let usedCellFillFallback = false;
+
       if (status === 'Completed') {
         if (totalProses > 0 && actualProses < totalProses) {
           doneCount = Math.max(
             0,
-            Math.min(activeIndices.length, Math.round((actualProses / totalProses) * activeIndices.length))
+            Math.min(
+              activeIndices.length,
+              Math.round((actualProses / totalProses) * activeIndices.length)
+            )
           );
         } else {
           doneCount = activeIndices.length;
@@ -619,13 +1526,41 @@ function parseTimelineSheet(
       } else if (totalProses > 0) {
         doneCount = Math.max(
           0,
-          Math.min(activeIndices.length, Math.round((actualProses / totalProses) * activeIndices.length))
+          Math.min(
+            activeIndices.length,
+            Math.round((actualProses / totalProses) * activeIndices.length)
+          )
         );
-      } else {
+      } else if (actualProses > 0) {
         doneCount = Math.min(activeIndices.length, actualProses);
+      } else if (progressPctFromCol > 0) {
+        doneCount = Math.max(
+          0,
+          Math.min(
+            activeIndices.length,
+            Math.round((progressPctFromCol / 100) * activeIndices.length)
+          )
+        );
+      } else if (fillCompletedStages.size > 0 && status !== 'Hold/Cancel') {
+        usedCellFillFallback = true;
+        activeIndices.forEach((idx) => {
+          if (fillCompletedStages.has(idx)) steps[idx] = true;
+        });
       }
-      for (let k = 0; k < doneCount; k++) {
-        steps[activeIndices[k]] = true;
+
+      if (!usedCellFillFallback) {
+        for (let k = 0; k < doneCount; k++) {
+          steps[activeIndices[k]] = true;
+        }
+      }
+    } else if (!hasStages) {
+      // Pure flat table without stage columns: derive steps from Progress (%) or Completed status
+      const doneSteps =
+        status === 'Completed'
+          ? SLA_STEPS.length
+          : Math.round((progressPctFromCol / 100) * SLA_STEPS.length);
+      for (let i = 0; i < doneSteps; i++) {
+        steps[i] = true;
       }
     }
 
@@ -637,11 +1572,16 @@ function parseTimelineSheet(
         if (!skippedSteps[i]) steps[i] = true;
       } else if (options.fillCompletedActualDates && steps[i] && !skippedSteps[i]) {
         if (targetDates[i]) actualDates[i] = targetDates[i];
-        else if (targetYDate) actualDates[i] = targetYDate;
+        else if (targetYDate && hasStages) actualDates[i] = targetYDate;
       }
     }
 
-    if (status === 'Completed' && targetYDate && activeIndices.length > 0 && options.fillCompletedActualDates) {
+    if (
+      status === 'Completed' &&
+      targetYDate &&
+      activeIndices.length > 0 &&
+      options.fillCompletedActualDates
+    ) {
       const lastActive = activeIndices[activeIndices.length - 1];
       if (steps[lastActive] && !commentActualDates[lastActive]) {
         if (!actualDates[lastActive] || (delayDays > 0 && actualDates[lastActive] < targetYDate)) {
@@ -649,6 +1589,18 @@ function parseTimelineSheet(
         }
       }
     }
+
+    // Derive final Target Penyelesaian if target column wasn't filled but stage dates exist
+    const latestStageTarget =
+      activeIndices.length > 0
+        ? activeIndices
+            .map((idx) => targetDates[idx])
+            .filter(Boolean)
+            .sort()
+            .pop() || ''
+        : '';
+    const resolvedTargetY = targetYDate || latestStageTarget;
+    const resolvedTargetX = targetXDate || resolvedTargetY;
 
     const doneActiveCount = activeIndices.filter((i) => steps[i]).length;
     const progress =
@@ -658,22 +1610,33 @@ function parseTimelineSheet(
         ? Math.round((doneActiveCount / activeIndices.length) * 100)
         : status === 'Completed'
         ? 100
-        : 0;
+        : progressPctFromCol;
 
-    const resolvedYear = extractYearFromDate(targetYDate) || options.defaultYear;
+    const resolvedYear = extractYearFromDate(resolvedTargetY) || options.defaultYear;
+    const inferredSheetGroup: 'MAIN' | 'ADDITIONAL' =
+      sheetNameUpper.includes('ADDITIONAL') || (!hasStages && kodeProject.toUpperCase().includes('ADD'))
+        ? 'ADDITIONAL'
+        : sheetType;
 
     const proj: Project = normalizeProject({
-      id: kodeProject,
+      id: kodeProject.slice(0, 120),
       kodeProject,
       namaProject,
       section: options.targetSection,
-      sheetGroup: sheetType,
-      projectGroup: inferGroupKeyFromCode(kodeProject, sheetType, currentGroupLabel),
+      sheetGroup: inferredSheetGroup,
+      projectGroup: inferGroupKeyFromCode(
+        kodeProject,
+        inferredSheetGroup,
+        currentGroupLabel,
+        options.targetSection
+      ),
       kategori,
       requestBy,
       pic: pic || 'TBD',
-      targetPenyelesaian: targetYDate,
-      ...(targetXDate && targetXDate !== targetYDate ? { initialTargetDate: targetXDate } : {}),
+      targetPenyelesaian: resolvedTargetY,
+      ...(resolvedTargetX && resolvedTargetX !== resolvedTargetY
+        ? { initialTargetDate: resolvedTargetX }
+        : {}),
       ...(targetNote ? { targetNote } : {}),
       year: resolvedYear,
       progress,
@@ -694,97 +1657,15 @@ function parseTimelineSheet(
   }
 
   if (projects.length === 0) {
-    warnings.push(`Sheet "${sheet.name}" tidak memiliki baris project yang terbaca.`);
+    warnings.push(`Sheet "${sheet.name}" memiliki header tabel, tetapi tidak ada baris project yang terisi.`);
   }
 
   return { projects, extendRowCount, commentCount };
 }
 
-function parseFlatSheet(
-  sheet: ExcelJS.Worksheet,
-  headerRowNum: number,
-  options: ExcelImportOptions
-): Project[] {
-  const headerRow = sheet.getRow(headerRowNum);
-  const colIndex = new Map<string, number>();
-  headerRow.eachCell((cell, colNumber) => {
-    const label = cellText(cell).toLowerCase();
-    if (label) colIndex.set(label, colNumber);
-  });
-
-  const findCol = (aliases: string[]): number => {
-    for (const alias of aliases) {
-      for (const [k, idx] of colIndex.entries()) {
-        if (k.includes(alias)) return idx;
-      }
-    }
-    return -1;
-  };
-
-  const cCode = findCol(['project code', 'kode project', 'kode']);
-  const cName = findCol(['project name', 'nama project', 'nama']);
-  const cCat = findCol(['complexity', 'kategori']);
-  const cReq = findCol(['request by', 'requester']);
-  const cPic = findCol(['pic']);
-  const cStatus = findCol(['status']);
-  const cTarget = findCol(['target date', 'target penyelesaian', 'target']);
-  const cDelay = findCol(['delay', 'kemunduran']);
-  const cProg = findCol(['prog', 'progress']);
-  const cNotes = findCol(['notes', 'catatan']);
-
-  const projects: Project[] = [];
-  for (let r = headerRowNum + 1; r <= sheet.rowCount; r++) {
-    const row = sheet.getRow(r);
-    const rawCode = cCode > 0 ? cellText(row.getCell(cCode)) : '';
-    const namaProject = cName > 0 ? cellText(row.getCell(cName)) : '';
-    if (!rawCode || !namaProject) continue;
-
-    const kodeProject = normalizeCodePrefix(
-      rawCode,
-      options.targetSection,
-      options.defaultYear,
-      options.normalizeCodePrefix
-    );
-    const kategori = cCat > 0 ? normalizeComplexity(cellText(row.getCell(cCat))) : 'Medium';
-    const requestBy = cReq > 0 ? cellText(row.getCell(cReq)) || 'INTERNAL' : 'INTERNAL';
-    const pic = cPic > 0 ? normalizePicList(cellText(row.getCell(cPic))) || 'TBD' : 'TBD';
-    const rawStatus = cStatus > 0 ? cellText(row.getCell(cStatus)).toLowerCase() : '';
-    let status: Status = 'On-Going';
-    if (rawStatus.includes('comp') || rawStatus.includes('closed')) status = 'Completed';
-    else if (rawStatus.includes('hold') || rawStatus.includes('cancel')) status = 'Hold/Cancel';
-    else if (rawStatus.includes('overdue')) status = 'Overdue';
-
-    const targetPenyelesaian = cTarget > 0 ? parseFlexibleDate(cellRawValue(row.getCell(cTarget))) : '';
-    const delayDays = cDelay > 0 ? Math.max(0, parseInt(cellText(row.getCell(cDelay)) || '0', 10) || 0) : 0;
-    const rawProg = cProg > 0 ? parseFloat(cellText(row.getCell(cProg)) || '0') || 0 : 0;
-    const progress = status === 'Completed' || status === 'Hold/Cancel' ? 100 : Math.min(100, Math.max(0, Math.round(rawProg)));
-    const notes = cNotes > 0 ? cellText(row.getCell(cNotes)) : '';
-
-    const doneSteps = status === 'Completed' ? SLA_STEPS.length : Math.round((progress / 100) * SLA_STEPS.length);
-    const steps = Array.from({ length: SLA_STEPS.length }, (_, i) => i < doneSteps);
-
-    projects.push(
-      normalizeProject({
-        id: kodeProject,
-        kodeProject,
-        namaProject,
-        section: options.targetSection,
-        sheetGroup: kodeProject.toUpperCase().includes('ADD') ? 'ADDITIONAL' : 'MAIN',
-        kategori,
-        requestBy,
-        pic,
-        targetPenyelesaian,
-        year: extractYearFromDate(targetPenyelesaian) || options.defaultYear,
-        progress,
-        status,
-        delayDays,
-        notes,
-        steps,
-        actualDates: {},
-      })
-    );
-  }
-  return projects;
+function isIgnoredSheetName(name: string): boolean {
+  const trimmed = name.trim();
+  return IGNORED_SHEET_PATTERNS.some((re) => re.test(trimmed));
 }
 
 export async function parseExcelWorkbook(
@@ -797,7 +1678,8 @@ export async function parseExcelWorkbook(
   } catch {
     return {
       ok: false,
-      error: 'File Excel tidak dapat dibaca. Pastikan format file adalah .xlsx yang valid.',
+      error:
+        'File Excel tidak dapat dibaca. Pastikan file berekstensi .xlsx (bukan .xls lama) dan tidak terproteksi password.',
     };
   }
 
@@ -808,56 +1690,61 @@ export async function parseExcelWorkbook(
   const allProjects: Project[] = [];
   const fixedTypos: FixedDateTypo[] = [];
   const warnings: string[] = [];
+  const skippedRows: SkippedImportRow[] = [];
   const parsedSheets: string[] = [];
-  let detectedFormat: 'timeline_sla' | 'flat_table' = 'timeline_sla';
+  const ignoredSheets: string[] = [];
+  const detectedColumnsSet = new Set<string>();
+  let anyTimelineSheet = false;
+  let maxDetectedStages = 0;
   let extendRowCount = 0;
   let commentCount = 0;
 
+  const primarySheets: ExcelJS.Worksheet[] = [];
+  const fallbackSheets: ExcelJS.Worksheet[] = [];
+
   for (const sheet of workbook.worksheets) {
-    // Detect header row (scan rows 1–15)
-    let timelineHeaderRow = -1;
-    let flatHeaderRow = -1;
-
-    for (let r = 1; r <= Math.min(15, sheet.rowCount); r++) {
-      const row = sheet.getRow(r);
-      const colDText = cellText(row.getCell(4)).toUpperCase();
-      const colEText = cellText(row.getCell(5)).toUpperCase();
-      if (colDText.includes('KODE PROJECT') && colEText.includes('NAMA PROJECT')) {
-        timelineHeaderRow = r;
-        break;
-      }
-      const rowTexts: string[] = [];
-      for (let c = 1; c <= Math.min(15, sheet.columnCount); c++) {
-        rowTexts.push(cellText(row.getCell(c)).toUpperCase());
-      }
-      if (
-        (rowTexts.some((t) => t.includes('PROJECT CODE')) || rowTexts.some((t) => t.includes('KODE'))) &&
-        (rowTexts.some((t) => t.includes('PROJECT NAME')) || rowTexts.some((t) => t.includes('NAMA PROJECT')))
-      ) {
-        flatHeaderRow = r;
-      }
-    }
-
-    if (timelineHeaderRow > 0) {
-      detectedFormat = 'timeline_sla';
-      parsedSheets.push(sheet.name);
-      const res = parseTimelineSheet(sheet, timelineHeaderRow, options, fixedTypos, warnings);
-      allProjects.push(...res.projects);
-      extendRowCount += res.extendRowCount;
-      commentCount += res.commentCount;
-    } else if (flatHeaderRow > 0) {
-      detectedFormat = 'flat_table';
-      parsedSheets.push(sheet.name);
-      const flatProjs = parseFlatSheet(sheet, flatHeaderRow, options);
-      allProjects.push(...flatProjs);
+    if (isIgnoredSheetName(sheet.name)) {
+      fallbackSheets.push(sheet);
+    } else {
+      primarySheets.push(sheet);
     }
   }
 
+  const processSheets = (sheets: ExcelJS.Worksheet[]) => {
+    for (const sheet of sheets) {
+      const colMap = detectSheetColumns(sheet);
+      if (!colMap) {
+        if (!ignoredSheets.includes(sheet.name)) ignoredSheets.push(sheet.name);
+        continue;
+      }
+
+      parsedSheets.push(sheet.name);
+      colMap.columnLabels.forEach((lbl) => detectedColumnsSet.add(lbl));
+      if (colMap.stageCols.length > 0) {
+        anyTimelineSheet = true;
+        maxDetectedStages = Math.max(maxDetectedStages, colMap.stageCols.length);
+      }
+
+      const res = parseMappedSheet(sheet, colMap, options, fixedTypos, warnings, skippedRows);
+      allProjects.push(...res.projects);
+      extendRowCount += res.extendRowCount;
+      commentCount += res.commentCount;
+    }
+  };
+
+  processSheets(primarySheets);
+  if (allProjects.length > 0) {
+    fallbackSheets.forEach((s) => ignoredSheets.push(s.name));
+  } else {
+    // Only inspect Recap/Summary/etc. sheets if no primary sheet yielded projects
+    processSheets(fallbackSheets);
+  }
+
   if (allProjects.length === 0) {
+    const sheetList = workbook.worksheets.map((s) => `"${s.name}"`).join(', ');
     return {
       ok: false,
-      error:
-        'Tidak ditemukan tabel project yang valid. Gunakan file Excel Timeline SLA (kolom KODE PROJECT & NAMA PROJECT) atau unduh Template Excel terlebih dahulu.',
+      error: `Tidak ditemukan tabel project yang valid di sheet ${sheetList}. Pastikan ada baris header dengan kolom "Kode Project" & "Nama Project" (atau gunakan tombol Download Template).`,
     };
   }
 
@@ -886,8 +1773,12 @@ export async function parseExcelWorkbook(
 
   return {
     ok: true,
-    detectedFormat,
+    detectedFormat: anyTimelineSheet ? 'timeline_sla' : 'flat_table',
     sheetNames: parsedSheets,
+    ignoredSheets,
+    detectedStageCount: maxDetectedStages,
+    detectedColumns: Array.from(detectedColumnsSet),
+    skippedRows,
     projects: deduped,
     summary,
     fixedTypos,
@@ -897,6 +1788,8 @@ export async function parseExcelWorkbook(
 
 export function buildTemplateWorkbook(section: WorkSection, year: string): ExcelJS.Workbook {
   const yy = year.slice(-2);
+  const [picMain, picAdd] = SECTION_DEFAULT_PICS[section] || ['YUDI', 'NAUFAL'];
+
   const sampleMain: Project = normalizeProject({
     id: `${section}${yy}-MAIN-01`,
     kodeProject: `${section}${yy}-MAIN-01`,
@@ -906,7 +1799,7 @@ export function buildTemplateWorkbook(section: WorkSection, year: string): Excel
     projectGroup: section === 'MTPP' ? 'MTP' : `${section} MAIN`,
     kategori: 'Medium',
     requestBy: 'INTERNAL',
-    pic: section === 'LAB' ? 'MUTIA' : section === 'ADM' ? 'RADIT' : 'YUDI',
+    pic: picMain,
     targetPenyelesaian: `${year}-06-30`,
     year,
     progress: 50,
@@ -934,7 +1827,7 @@ export function buildTemplateWorkbook(section: WorkSection, year: string): Excel
     projectGroup: section === 'MTPP' ? 'MTADD' : `${section} ADDITIONAL`,
     kategori: 'Easy',
     requestBy: 'PROCUREMENT',
-    pic: section === 'LAB' ? 'NANDA' : section === 'ADM' ? 'RADIT' : 'NAUFAL',
+    pic: picAdd,
     targetPenyelesaian: `${year}-03-20`,
     year,
     progress: 100,
@@ -956,8 +1849,119 @@ export function buildTemplateWorkbook(section: WorkSection, year: string): Excel
   return buildTimelineWorkbook([sampleMain, sampleAdd], year, section);
 }
 
-export async function downloadExcelTemplate(section: WorkSection, year: string): Promise<void> {
-  const wb = buildTemplateWorkbook(section, year);
+/**
+ * Clean 1-row-header Excel template (no merged cells) that supports both simple project tracking
+ * and full 14-stage SLA target dates (S1–S14). Much easier to fill for non-MTPP sections.
+ */
+export function buildSimpleTemplateWorkbook(section: WorkSection, year: string): ExcelJS.Workbook {
+  const wb = new ExcelJS.Workbook();
+  const yy = year.slice(-2);
+  const [picMain, picAdd] = SECTION_DEFAULT_PICS[section] || ['YUDI', 'NAUFAL'];
+
+  const sheet = wb.addWorksheet(`TIMELINE ${section} ${year}`, {
+    views: [{ state: 'frozen', xSplit: 2, ySplit: 1 }],
+  });
+
+  const headers = [
+    'Kode Project',
+    'Nama Project',
+    'Kategori',
+    'Request By',
+    'PIC',
+    'Target Penyelesaian',
+    'Status',
+    'Progress (%)',
+    'Delay (Hari)',
+    'Catatan',
+    ...SIMPLE_STAGE_HEADERS,
+  ];
+
+  const headerRow = sheet.addRow(headers);
+  headerRow.height = 28;
+  headerRow.eachCell((cell) => {
+    cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF1E293B' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'thin', color: { argb: 'FF94A3B8' } },
+      left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    };
+  });
+
+  const row1 = sheet.addRow([
+    `${section}${yy}-01`,
+    `Contoh Project Aktif Section ${section}`,
+    'Medium',
+    'INTERNAL',
+    picMain,
+    new Date(Date.UTC(Number(year), 5, 30)),
+    'On-Going',
+    50,
+    0,
+    'Briefing selesai, lanjut persiapan trial',
+    new Date(Date.UTC(Number(year), 1, 2)),
+    new Date(Date.UTC(Number(year), 1, 10)),
+    new Date(Date.UTC(Number(year), 1, 20)),
+    new Date(Date.UTC(Number(year), 2, 15)),
+    '',
+    '',
+    new Date(Date.UTC(Number(year), 4, 15)),
+    '',
+    '',
+    new Date(Date.UTC(Number(year), 5, 30)),
+    '',
+    '',
+    '',
+    '',
+  ]);
+
+  const row2 = sheet.addRow([
+    `${section}${yy}-02`,
+    `Contoh Project Selesai Section ${section}`,
+    'Easy',
+    'PROCUREMENT',
+    picAdd,
+    new Date(Date.UTC(Number(year), 2, 20)),
+    'Completed',
+    100,
+    0,
+    'Seluruh tahapan selesai dan LHP terkirim',
+    new Date(Date.UTC(Number(year), 0, 15)),
+    new Date(Date.UTC(Number(year), 0, 20)),
+    new Date(Date.UTC(Number(year), 1, 1)),
+    new Date(Date.UTC(Number(year), 1, 15)),
+    '',
+    '',
+    new Date(Date.UTC(Number(year), 2, 5)),
+    '',
+    '',
+    new Date(Date.UTC(Number(year), 2, 20)),
+    '',
+    '',
+    '',
+    '',
+  ]);
+
+  [row1, row2].forEach((r) => {
+    r.eachCell((cell) => {
+      if (cell.value instanceof Date) {
+        cell.numFmt = 'dd-mmm-yyyy';
+      }
+      cell.alignment = { vertical: 'middle', wrapText: true };
+    });
+  });
+
+  const widths = [18, 38, 12, 16, 16, 18, 14, 13, 12, 34, ...Array(14).fill(16)];
+  widths.forEach((w, idx) => {
+    sheet.getColumn(idx + 1).width = w;
+  });
+
+  return wb;
+}
+
+async function triggerWorkbookDownload(wb: ExcelJS.Workbook, filename: string): Promise<void> {
   const buffer = await wb.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -965,9 +1969,19 @@ export async function downloadExcelTemplate(section: WorkSection, year: string):
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `TEMPLATE_TIMELINE_SLA_${section}_${year}.xlsx`;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+export async function downloadExcelTemplate(section: WorkSection, year: string): Promise<void> {
+  const wb = buildTemplateWorkbook(section, year);
+  await triggerWorkbookDownload(wb, `TEMPLATE_TIMELINE_SLA_${section}_${year}.xlsx`);
+}
+
+export async function downloadSimpleExcelTemplate(section: WorkSection, year: string): Promise<void> {
+  const wb = buildSimpleTemplateWorkbook(section, year);
+  await triggerWorkbookDownload(wb, `TEMPLATE_SEDERHANA_${section}_${year}.xlsx`);
 }

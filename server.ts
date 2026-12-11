@@ -21,6 +21,7 @@ import {
   deleteWorkspaceYear,
   ensureWorkspaceSeeded,
   getWorkspacePicProjectCounts,
+  getWorkspaceSyncRevision,
   getWorkspaceYearsMetadata,
   handoverWorkspaceActiveProjects,
   importWorkspaceProjects,
@@ -589,6 +590,22 @@ async function startServer() {
       res.status(200).json(result.data);
     } catch {
       res.status(500).json({ error: 'Terjadi kesalahan saat memulihkan backup.' });
+    }
+  });
+
+  app.get('/api/sync', async (req, res) => {
+    try {
+      const result = await getWorkspaceSyncRevision(db, {
+        bearerToken: extractBearerToken(req),
+        envDefaultPassword,
+      });
+      if (!result.ok || !result.data) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.status(200).json(result.data);
+    } catch {
+      res.status(500).json({ error: 'Terjadi kesalahan saat memeriksa sinkronisasi.' });
     }
   });
 

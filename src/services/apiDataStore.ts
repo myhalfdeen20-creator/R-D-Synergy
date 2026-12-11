@@ -183,6 +183,11 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       return Boolean(data.duplicate);
     },
 
+    async getSyncRevision(): Promise<string> {
+      const data = await workspaceApiRequest<{ revision?: string }>('/api/sync');
+      return typeof data.revision === 'string' ? data.revision : '0';
+    },
+
     async createProject(project: Project): Promise<Project> {
       const data = await workspaceApiRequest<{ project: Project }>('/api/projects', {
         method: 'POST',

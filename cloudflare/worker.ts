@@ -13,6 +13,7 @@ import {
   deleteWorkspaceProject,
   deleteWorkspaceYear,
   getWorkspacePicProjectCounts,
+  getWorkspaceSyncRevision,
   getWorkspaceYearsMetadata,
   handoverWorkspaceActiveProjects,
   importWorkspaceProjects,
@@ -374,6 +375,21 @@ async function handleWorkspaceRoute(
       bearerToken,
       payload: body.payload,
       mode: body.mode,
+      envDefaultPassword,
+    });
+    return result.ok && result.data
+      ? jsonResponse(request, env, result.data, 200)
+      : jsonResponse(request, env, { error: result.error }, result.status);
+  }
+
+  // /api/sync (1-row D1 revision watermark check for quota-efficient auto-sync)
+  if (pathname === '/api/sync') {
+    if (!env.DB) return dbMissingResponse(request, env);
+    if (method !== 'GET') {
+      return jsonResponse(request, env, { error: 'Metode HTTP tidak didukung.' }, 405);
+    }
+    const result = await getWorkspaceSyncRevision(env.DB, {
+      bearerToken,
       envDefaultPassword,
     });
     return result.ok && result.data

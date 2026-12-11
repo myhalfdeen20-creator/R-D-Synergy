@@ -62,6 +62,13 @@ import {
   resetMemberPassword,
   syncDatabaseUsers,
 } from './services/authClient';
+import {
+  AUTO_SYNC_INTERVAL_MS,
+  FOCUS_SYNC_COOLDOWN_MS,
+  SYNC_BROADCAST_CHANNEL,
+  shouldReloadForRevision,
+  shouldRunSyncCheck,
+} from './utils/syncScheduler';
 
 interface YearCacheEntry {
   projects: Project[];
@@ -103,6 +110,11 @@ export default function App() {
   const [operationError, setOperationError] = useState<string | null>(null);
   // Synced ref of ProjectTracker's currently visible filtered rows so Header Export matches screen 1:1
   const trackerVisibleProjectsRef = useRef<Project[] | null>(null);
+  // Quota-saving auto-sync watermark refs (1-row D1 check via GET /api/sync)
+  const lastSyncRevRef = useRef<string | null>(null);
+  const lastSyncCheckAtRef = useRef<number>(0);
+  const syncInFlightRef = useRef<boolean>(false);
+  const syncChannelRef = useRef<BroadcastChannel | null>(null);
 
   const [currentSection, setCurrentSection] = useState<Section>('All');
   const [selectedYear, setSelectedYear] = useState<string>(() => dataStore.loadSelectedYear('2026'));
@@ -247,6 +259,139 @@ export default function App() {
       cancelled = true;
     };
   }, [currentUserScopeKey, selectedYear, loadScopedYearData, makeCacheKey]);
+
+  const notifyWorkspaceMutated = useCallback(() => {
+    if (dataStore.getSyncRevision) {
+      dataStore
+        .getSyncRevision()
+        .then((rev) => {
+          if (rev) lastSyncRevRef.current = rev;
+        })
+        .catch(() => {});
+    }
+    try {
+      syncChannelRef.current?.postMessage({ type: 'mutated', at: Date.now() });
+    } catch {
+      // BroadcastChannel may be unavailable in restricted contexts
+    }
+  }, []);
+
+  // Quota-efficient background auto-sync:
+  // Checks only 1 row (`GET /api/sync`) every 45s while tab is visible or on tab focus/online.
+  // Re-fetches active year data ONLY when another user/tab actually modified the database.
+  useEffect(() => {
+    if (!currentUser || !dataStore.getSyncRevision) {
+      lastSyncRevRef.current = null;
+      lastSyncCheckAtRef.current = 0;
+      return;
+    }
+
+    let cancelled = false;
+    const getRev = dataStore.getSyncRevision;
+
+    // Seed baseline revision without triggering an extra full reload
+    getRev()
+      .then((rev) => {
+        if (!cancelled && rev) {
+          lastSyncRevRef.current = rev;
+          lastSyncCheckAtRef.current = Date.now();
+        }
+      })
+      .catch(() => {});
+
+    const runSyncCheck = async (bypassCooldown = false) => {
+      const now = Date.now();
+      const canRun = shouldRunSyncCheck({
+        isAuthenticated: Boolean(currentUser),
+        isVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+        isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+        isInFlight: syncInFlightRef.current,
+        nowMs: now,
+        lastCheckedAtMs: lastSyncCheckAtRef.current,
+        minCooldownMs: bypassCooldown ? 0 : FOCUS_SYNC_COOLDOWN_MS,
+      });
+      if (!canRun) return;
+
+      syncInFlightRef.current = true;
+      lastSyncCheckAtRef.current = now;
+      try {
+        const incomingRev = await getRev();
+        if (cancelled) return;
+        if (lastSyncRevRef.current === null) {
+          if (incomingRev) lastSyncRevRef.current = incomingRev;
+          return;
+        }
+        if (shouldReloadForRevision(lastSyncRevRef.current, incomingRev)) {
+          lastSyncRevRef.current = incomingRev;
+          yearDataCacheRef.current.clear();
+          setPicCountsCache({});
+          const { scopedProjects, scopedKPIs, yearsMeta } = await loadScopedYearData(
+            currentUser,
+            selectedYear
+          );
+          if (cancelled) return;
+          const cacheKey = makeCacheKey(currentUserScopeKey, selectedYear);
+          yearDataCacheRef.current.set(cacheKey, {
+            projects: scopedProjects,
+            manualKPIs: scopedKPIs,
+          });
+          setProjects(scopedProjects);
+          setManualKPIs(scopedKPIs);
+          setYearsMetadata(yearsMeta);
+          setAvailableYears(yearsMeta.years);
+          setCustomYears(yearsMeta.customYears);
+        }
+      } catch {
+        // Silently ignore transient offline/network blips during background sync
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runSyncCheck(false);
+      }
+    };
+    const handleFocusOrOnline = () => {
+      void runSyncCheck(false);
+    };
+
+    const intervalId = window.setInterval(() => {
+      void runSyncCheck(false);
+    }, AUTO_SYNC_INTERVAL_MS);
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocusOrOnline);
+    window.addEventListener('online', handleFocusOrOnline);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel(SYNC_BROADCAST_CHANNEL);
+        syncChannelRef.current = channel;
+        channel.onmessage = () => {
+          void runSyncCheck(true);
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocusOrOnline);
+      window.removeEventListener('online', handleFocusOrOnline);
+      if (channel) {
+        channel.close();
+        if (syncChannelRef.current === channel) {
+          syncChannelRef.current = null;
+        }
+      }
+    };
+  }, [currentUser, currentUserScopeKey, selectedYear, loadScopedYearData, makeCacheKey]);
 
   // Keep selectedYear valid whenever availableYears updates
   useEffect(() => {
@@ -540,6 +685,7 @@ export default function App() {
           await refreshYearsMetaQuietly();
         }
       }
+      notifyWorkspaceMutated();
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Gagal menyimpan proyek baru. Silakan coba lagi.';
@@ -571,6 +717,7 @@ export default function App() {
         });
         await refreshYearsMetaQuietly();
       }
+      notifyWorkspaceMutated();
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Gagal memperbarui data proyek. Perubahan tidak tersimpan.';
@@ -590,6 +737,7 @@ export default function App() {
         syncYearCache(selectedYear, next, manualKPIsRef.current);
         return next;
       });
+      notifyWorkspaceMutated();
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Gagal menghapus proyek. Silakan coba lagi.';
@@ -630,6 +778,7 @@ export default function App() {
       if (!availableYears.includes(targetYear)) {
         await refreshYearsMetaQuietly();
       }
+      notifyWorkspaceMutated();
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Gagal menyimpan Support Data KPI. Silakan coba lagi.';
@@ -656,6 +805,7 @@ export default function App() {
       await dataStore.addCustomYear(trimmed);
       await refreshYearsMetaQuietly();
       setSelectedYear(trimmed);
+      notifyWorkspaceMutated();
       return { ok: true };
     } catch (err) {
       const msg =
@@ -707,6 +857,7 @@ export default function App() {
       syncYearCache(nextSelectedYear, scopedProjects, scopedKPIs);
       setProjects(scopedProjects);
       setManualKPIs(scopedKPIs);
+      notifyWorkspaceMutated();
 
       return result;
     } catch (err) {
@@ -814,6 +965,7 @@ export default function App() {
       setCustomYears(yearsMeta.customYears);
       setProjects(scopedProjects);
       setManualKPIs(scopedKPIs);
+      notifyWorkspaceMutated();
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Gagal memulihkan data backup JSON. Silakan coba lagi.';
@@ -849,6 +1001,7 @@ export default function App() {
       setYearsMetadata(yearsMeta);
       setAvailableYears(yearsMeta.years);
       setCustomYears(yearsMeta.customYears);
+      notifyWorkspaceMutated();
       return result;
     } catch (err) {
       const msg =
@@ -1007,6 +1160,7 @@ export default function App() {
       setPicCountsCache({});
     }
 
+    notifyWorkspaceMutated();
     return handoverSummary;
   };
 
