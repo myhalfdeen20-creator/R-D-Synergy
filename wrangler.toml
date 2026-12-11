@@ -1,6 +1,7 @@
 name = "r-d-synergy"
 main = "cloudflare/worker.ts"
 compatibility_date = "2026-01-01"
+# Worker Previews configuration (triggered automatically on non-main branches)
 previews = { }
 
 [assets]
