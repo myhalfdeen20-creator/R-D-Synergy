@@ -586,6 +586,7 @@ export function getUserPermissions(user: UserAccount): UserPermissions {
   return {
     canViewAllSections: isManager || isAdmin,
     canCreateProject: true,
+    canImportExcel: isManager || isAdmin || isSectionHead,
     canDeleteProject: isManager || isSectionHead,
     canEditSupportData: true,
     canEditBehaviorScore: isManager || isSectionHead,

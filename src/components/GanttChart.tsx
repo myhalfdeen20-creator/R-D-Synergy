@@ -331,9 +331,9 @@ export function GanttChart({ projects, onSelectProject }: GanttChartProps) {
                   <div
                     aria-hidden="true"
                     style={{ left: `${todayOffsetPx}px` }}
-                    className="absolute top-0 bottom-0 w-px bg-[#5B52F0] z-20 pointer-events-none"
+                    className="absolute top-0 bottom-0 w-px bg-[#D9232E] z-20 pointer-events-none"
                   >
-                    <span className="absolute top-1 left-1 text-[9.5px] font-semibold text-[#5B52F0] bg-[#EEF0FF] px-1 rounded whitespace-nowrap">
+                    <span className="absolute top-1 left-1 text-[9.5px] font-semibold text-[#D9232E] bg-[#FEF2F2] px-1 rounded whitespace-nowrap">
                       Hari ini
                     </span>
                   </div>
@@ -371,7 +371,7 @@ export function GanttChart({ projects, onSelectProject }: GanttChartProps) {
                             className={cn('w-2 h-2 rounded-full shrink-0', barStyles.dot)}
                             aria-hidden="true"
                           />
-                          <span className="text-xs font-medium text-slate-900 group-hover:text-[#5B52F0] truncate transition-colors">
+                          <span className="text-xs font-medium text-slate-900 group-hover:text-[#D9232E] truncate transition-colors">
                             {row.name}
                           </span>
                         </div>
@@ -407,7 +407,7 @@ export function GanttChart({ projects, onSelectProject }: GanttChartProps) {
                         <div
                           aria-hidden="true"
                           style={{ left: `${todayOffsetPx}px` }}
-                          className="absolute top-0 bottom-0 w-px bg-[#5B52F0]/45 pointer-events-none z-10"
+                          className="absolute top-0 bottom-0 w-px bg-[#D9232E]/45 pointer-events-none z-10"
                         />
                       )}
 

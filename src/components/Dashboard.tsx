@@ -26,7 +26,6 @@ import {
   FolderKanban,
   ShieldCheck,
   Clock,
-  Presentation,
 } from 'lucide-react';
 import {
   calculateDashboardStats,
@@ -59,6 +58,7 @@ import { BottleneckPanel } from './dashboard/BottleneckPanel';
 import { PortfolioMixPanel } from './dashboard/PortfolioMixPanel';
 import { KPIGovernancePanel } from './dashboard/KPIGovernancePanel';
 import { DashboardPptExportModal } from './DashboardPptExportModal';
+import { ExportDropdown, ExportDropdownItem } from './ExportDropdown';
 
 type DashboardTab = 'overview' | 'team' | 'governance';
 
@@ -72,6 +72,8 @@ interface DashboardProps {
   onSectionChange: (section: Section) => void;
   manualKPIs?: Record<string, EmployeeSupportData>;
   teamUsers?: UserAccount[];
+  onExport?: (format: 'excel' | 'pdf') => void;
+  isExporting?: boolean;
   onNavigateToProjects?: (
     filter: string | null,
     section?: Section,
@@ -100,6 +102,8 @@ export function Dashboard({
   onSectionChange,
   manualKPIs = {},
   teamUsers = [],
+  onExport,
+  isExporting = false,
   onNavigateToProjects,
   onOpenProject,
   onNavigateToSupport,
@@ -470,17 +474,45 @@ export function Dashboard({
     ...(scopeFilter !== 'ALL' ? [activeScopeLabel] : []),
   ];
 
+  const dashboardExportItems: ExportDropdownItem[] = [
+    {
+      id: 'dashboard-ppt',
+      label: 'Export Slide PPT',
+      description: 'Presentasi eksekutif per section',
+      icon: 'ppt',
+      onClick: () => setIsPptModalOpen(true),
+    },
+    ...(onExport
+      ? [
+          {
+            id: 'dashboard-excel',
+            label: 'Export Projects (Excel)',
+            description: 'Rekap proyek section aktif',
+            icon: 'excel' as const,
+            onClick: () => onExport('excel'),
+          },
+          {
+            id: 'dashboard-pdf',
+            label: 'Export Projects (PDF)',
+            description: 'Laporan ringkas PDF',
+            icon: 'pdf' as const,
+            onClick: () => onExport('pdf'),
+          },
+        ]
+      : []),
+  ];
+
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#F8F9FB]">
       {/* Flush Single-Row View & Filter Bar (Full-width matching Projects Hub & Performance KPI) */}
-      <div className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0">
+      <div className="bg-white border-b border-slate-200/80 px-4 xl:px-6 shrink-0">
         <div className="w-full flex flex-col lg:flex-row lg:items-center justify-between gap-2">
           {/* Left: Clean Underline View Tabs */}
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 shrink-0">
             <div
               role="tablist"
               aria-label="Tampilan Dashboard"
-              className="flex items-center gap-5 sm:gap-6 overflow-x-auto"
+              className="flex items-center gap-4 xl:gap-6 overflow-x-auto"
             >
               {dashboardTabs.map((tab) => {
                 const isSelected = activeTab === tab.id;
@@ -492,18 +524,18 @@ export function Dashboard({
                     aria-selected={isSelected}
                     onClick={() => setActiveTab(tab.id)}
                     className={cn(
-                      'relative py-3 text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-[#5B52F0]',
+                      'relative py-3 text-[12.5px] xl:text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-[#D9232E]',
                       isSelected
                         ? 'font-semibold text-slate-900'
                         : 'font-medium text-slate-500 hover:text-slate-800'
                     )}
                   >
-                    <span className="sm:hidden">{tab.label}</span>
-                    <span className="hidden sm:inline">{tab.desktopLabel}</span>
+                    <span className="xl:hidden">{tab.label}</span>
+                    <span className="hidden xl:inline">{tab.desktopLabel}</span>
                     {isSelected && (
                       <span
                         aria-hidden="true"
-                        className="absolute inset-x-0 bottom-0 h-[2px] bg-[#5B52F0] rounded-full"
+                        className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D9232E] rounded-full"
                       />
                     )}
                   </button>
@@ -511,26 +543,24 @@ export function Dashboard({
               })}
             </div>
 
-            {/* Mobile Filter Drawer & Export PPT Trigger (< lg) */}
+            {/* Mobile Filter Drawer & Export Trigger (< lg) */}
             <div className="flex lg:hidden items-center gap-1.5 shrink-0 py-1.5">
               {hasActiveFilters && (
                 <button
                   type="button"
                   onClick={handleResetFilters}
-                  className="text-xs font-medium text-[#5B52F0] hover:text-[#4338CA] px-1.5 py-1 cursor-pointer whitespace-nowrap shrink-0"
+                  className="text-xs font-medium text-[#D9232E] hover:text-[#B91C26] px-1.5 py-1 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   Reset
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setIsPptModalOpen(true)}
-                aria-label="Export Dashboard ke PPT"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-700 hover:text-slate-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Presentation className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
-                <span>PPT</span>
-              </button>
+              <ExportDropdown
+                label="Export"
+                mobileLabel="Export"
+                testId="dashboard-export-mobile-btn"
+                isExporting={isExporting}
+                items={dashboardExportItems}
+              />
               <button
                 type="button"
                 onClick={() => setIsMobileFilterOpen((prev) => !prev)}
@@ -539,7 +569,7 @@ export function Dashboard({
                 className={cn(
                   'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
                   isMobileFilterOpen || activeFilterCount > 0
-                    ? 'border-[#5B52F0]/40 bg-[#EEF0FF]/70 text-[#4338CA]'
+                    ? 'border-[#D9232E]/40 bg-[#FEF2F2]/70 text-[#B91C26]'
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                 )}
               >
@@ -557,15 +587,15 @@ export function Dashboard({
             </div>
           </div>
 
-          {/* Right (Desktop lg+): Quiet Inline Filter Controls */}
+          {/* Right (Desktop lg+): Quiet Single-Row Inline Filter Controls */}
           <div
             id="dashboard-filter-panel"
             className={cn(
-              'py-2.5 lg:py-0 border-t border-slate-100 lg:border-t-0 flex-col lg:flex-row lg:items-center gap-2',
+              'py-2.5 lg:py-0 border-t border-slate-100 lg:border-t-0 flex-col lg:flex-row lg:items-center gap-1.5 xl:gap-2 min-w-0',
               isMobileFilterOpen ? 'flex' : 'hidden lg:flex'
             )}
           >
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap lg:flex-nowrap items-center gap-1.5 xl:gap-2 w-full lg:w-auto">
               <label htmlFor="dashboard-section-filter" className="sr-only">
                 Section
               </label>
@@ -575,7 +605,7 @@ export function Dashboard({
                 value={currentSection}
                 disabled={accessibleSections.length <= 1}
                 onChange={(e) => onSectionChange(e.target.value as Section)}
-                className="bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                className="bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2 xl:px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
               >
                 {accessibleSections.map((sec) => (
                   <option key={sec} value={sec}>
@@ -594,7 +624,7 @@ export function Dashboard({
                     aria-label="PIC"
                     value={selectedPIC}
                     onChange={(e) => setSelectedPIC(e.target.value)}
-                    className="bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors cursor-pointer"
+                    className="bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2 xl:px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors cursor-pointer"
                   >
                     <option value="All">Semua PIC</option>
                     {allPICsList.map((pic) => (
@@ -615,7 +645,7 @@ export function Dashboard({
                 value={periodFilter}
                 onChange={(e) => setPeriodFilter(e.target.value as DashboardPeriodFilter)}
                 className={cn(
-                  'bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors cursor-pointer',
+                  'bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2 xl:px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors cursor-pointer',
                   isManagerOrLead && 'col-span-2 sm:col-span-1'
                 )}
               >
@@ -626,13 +656,13 @@ export function Dashboard({
                 ))}
               </select>
 
-              <div className="hidden lg:block h-4 w-px bg-slate-200 mx-0.5" />
+              <div className="hidden xl:block h-4 w-px bg-slate-200 mx-0.5" />
 
               {/* Compact Scope Switcher */}
               <div
                 role="group"
                 aria-label="Filter tipe project Main atau Additional"
-                className="col-span-2 sm:col-span-1 grid grid-cols-3 sm:inline-flex items-center gap-0.5 bg-slate-100/80 p-0.5 rounded-lg"
+                className="col-span-2 sm:col-span-1 grid grid-cols-3 sm:inline-flex items-center gap-0.5 bg-slate-100/80 p-0.5 rounded-lg shrink-0"
               >
                 {(
                   [
@@ -647,7 +677,7 @@ export function Dashboard({
                     aria-pressed={scopeFilter === item.id}
                     onClick={() => setScopeFilter(item.id)}
                     className={cn(
-                      'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 text-center cursor-pointer',
+                      'px-2 xl:px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 text-center cursor-pointer',
                       scopeFilter === item.id
                         ? 'bg-white text-slate-900 font-semibold shadow-2xs'
                         : 'text-slate-500 hover:text-slate-800'
@@ -663,23 +693,21 @@ export function Dashboard({
               <button
                 type="button"
                 onClick={handleResetFilters}
-                className="hidden lg:inline-block text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer ml-1"
+                className="hidden lg:inline-block text-xs font-semibold text-[#D9232E] hover:text-[#B91C26] whitespace-nowrap shrink-0 cursor-pointer ml-0.5"
               >
                 Reset
               </button>
             )}
 
-            <div className="hidden lg:block h-4 w-px bg-slate-200 mx-0.5" />
+            <div className="hidden xl:block h-4 w-px bg-slate-200 mx-0.5" />
 
-            <button
-              type="button"
-              onClick={() => setIsPptModalOpen(true)}
-              data-testid="dashboard-export-ppt-btn"
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-700 hover:text-slate-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Presentation className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
-              <span>Export PPT</span>
-            </button>
+            <ExportDropdown
+              label="Export"
+              testId="dashboard-export-btn"
+              isExporting={isExporting}
+              items={dashboardExportItems}
+              className="hidden lg:block"
+            />
           </div>
         </div>
 
@@ -736,7 +764,7 @@ export function Dashboard({
                   <button
                     type="button"
                     onClick={() => setActiveTab('team')}
-                    className="self-start sm:self-center inline-flex items-center gap-1 text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer"
+                    className="self-start sm:self-center inline-flex items-center gap-1 text-xs font-semibold text-[#D9232E] hover:text-[#B91C26] whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Cek beban tim
                     <ArrowUpRight className="w-3.5 h-3.5" />
@@ -745,21 +773,21 @@ export function Dashboard({
               </div>
 
               {/* 4 EXECUTIVE KPI CARDS (Scoped strictly to Ringkasan tab) */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                 <button
                   type="button"
                   onClick={() => navigateWithContext(null)}
-                  className="bg-white border border-slate-200/80 rounded-xl p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 hover:shadow-xs transition-all group"
+                  className="bg-white border border-slate-200/80 rounded-xl p-3.5 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 hover:shadow-xs transition-all group min-w-0"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 truncate">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 min-w-0">
                       <FolderKanban className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       <span className="truncate">Total Project</span>
                     </span>
-                    <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-[#5B52F0] transition-colors shrink-0" />
+                    <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-[#D9232E] transition-colors shrink-0" />
                   </div>
                   <div className="mt-3">
-                    <div className="flex items-baseline gap-2">
+                    <div className="flex items-baseline gap-1.5 sm:gap-2">
                       <span className="text-2xl sm:text-[28px] font-bold tracking-tight text-slate-900 tabular-nums leading-none">
                         {stats.totalProjects}
                       </span>
@@ -768,7 +796,12 @@ export function Dashboard({
                       </span>
                     </div>
                     <div className="mt-2.5 text-xs text-slate-500 tabular-nums truncate">
-                      Main {mainAdditionalCounts.mainCount} · Additional {mainAdditionalCounts.additionalCount}
+                      <span className="sm:hidden">
+                        Main {mainAdditionalCounts.mainCount} · Add {mainAdditionalCounts.additionalCount}
+                      </span>
+                      <span className="hidden sm:inline">
+                        Main {mainAdditionalCounts.mainCount} · Additional {mainAdditionalCounts.additionalCount}
+                      </span>
                     </div>
                   </div>
                 </button>
@@ -776,24 +809,29 @@ export function Dashboard({
                 <button
                   type="button"
                   onClick={() => navigateWithContext('Completed')}
-                  className="bg-white border border-slate-200/80 rounded-xl p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 hover:shadow-xs transition-all group"
+                  className="bg-white border border-slate-200/80 rounded-xl p-3.5 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 hover:shadow-xs transition-all group min-w-0"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 truncate">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 min-w-0">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                      <span className="truncate">Project Selesai</span>
+                      <span className="whitespace-nowrap">Project Selesai</span>
                     </span>
-                    <span className="text-xs font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                    <span className="hidden sm:inline text-xs font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
                       {stats.completedPercentage}%
                     </span>
                   </div>
                   <div className="mt-3">
-                    <div className="flex items-baseline gap-2">
-                      <span className="text-2xl sm:text-[28px] font-bold tracking-tight text-slate-900 tabular-nums leading-none">
-                        {stats.completedProjects}
-                      </span>
-                      <span className="text-xs font-medium text-slate-400 whitespace-nowrap">
-                        selesai
+                    <div className="flex items-baseline justify-between sm:justify-start gap-2">
+                      <div className="flex items-baseline gap-1.5 sm:gap-2">
+                        <span className="text-2xl sm:text-[28px] font-bold tracking-tight text-slate-900 tabular-nums leading-none">
+                          {stats.completedProjects}
+                        </span>
+                        <span className="text-xs font-medium text-slate-400 whitespace-nowrap">
+                          selesai
+                        </span>
+                      </div>
+                      <span className="sm:hidden text-xs font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                        {stats.completedPercentage}%
                       </span>
                     </div>
                     <div className="mt-2.5 text-xs text-slate-500 tabular-nums truncate">
@@ -805,21 +843,21 @@ export function Dashboard({
                 <button
                   type="button"
                   onClick={handleFocusWatchlist}
-                  className="bg-white border border-slate-200/80 rounded-xl p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 hover:shadow-xs transition-all group"
+                  className="bg-white border border-slate-200/80 rounded-xl p-3.5 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 hover:shadow-xs transition-all group min-w-0"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 truncate">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 min-w-0">
                       <Clock
                         className={cn(
                           'w-3.5 h-3.5 shrink-0',
                           watchlist.counts.overdue > 0 ? 'text-rose-500' : 'text-slate-400'
                         )}
                       />
-                      <span className="truncate">Perlu Perhatian</span>
+                      <span className="whitespace-nowrap">Perlu Perhatian</span>
                     </span>
                     <span
                       className={cn(
-                        'hidden sm:inline text-xs font-semibold tabular-nums whitespace-nowrap',
+                        'hidden xl:inline text-xs font-semibold tabular-nums whitespace-nowrap',
                         watchlist.counts.overdue > 0 ? 'text-rose-600' : 'text-emerald-700'
                       )}
                     >
@@ -829,7 +867,7 @@ export function Dashboard({
                     </span>
                   </div>
                   <div className="mt-3">
-                    <div className="flex items-baseline gap-2">
+                    <div className="flex items-baseline gap-1.5 sm:gap-2">
                       <span
                         className={cn(
                           'text-2xl sm:text-[28px] font-bold tracking-tight tabular-nums leading-none',
@@ -843,10 +881,10 @@ export function Dashboard({
                       </span>
                     </div>
                     <div className="mt-2.5 text-xs text-slate-500 tabular-nums truncate">
-                      <span className="sm:hidden">
+                      <span className="xl:hidden">
                         Telat {watchlist.counts.overdue} · ≤14h {watchlist.counts.dueSoon} · Ext {watchlist.counts.extended}
                       </span>
-                      <span className="hidden sm:inline">
+                      <span className="hidden xl:inline">
                         Jatuh tempo ≤ 14h: {watchlist.counts.dueSoon} · Extend: {watchlist.counts.extended}
                       </span>
                     </div>
@@ -856,14 +894,14 @@ export function Dashboard({
                 <button
                   type="button"
                   onClick={() => navigateWithContext('Critical Delays')}
-                  className="bg-white border border-slate-200/80 rounded-xl p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 hover:shadow-xs transition-all group"
+                  className="bg-white border border-slate-200/80 rounded-xl p-3.5 sm:p-5 flex flex-col justify-between text-left cursor-pointer hover:border-slate-300 hover:shadow-xs transition-all group min-w-0"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 truncate">
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
-                      <span className="truncate">On-Time SLA</span>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 min-w-0">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#D9232E] shrink-0" />
+                      <span className="whitespace-nowrap">On-Time SLA</span>
                     </span>
-                    <span className="hidden sm:inline text-xs font-medium text-slate-400 tabular-nums whitespace-nowrap">
+                    <span className="hidden xl:inline text-xs font-medium text-slate-400 tabular-nums whitespace-nowrap">
                       Target 85%
                     </span>
                   </div>
@@ -1060,7 +1098,7 @@ export function Dashboard({
                           className="w-full text-left p-2.5 rounded-lg hover:bg-slate-50 transition-colors group cursor-pointer"
                         >
                           <div className="flex justify-between items-baseline mb-2 gap-2">
-                            <span className="text-[13px] font-semibold text-slate-800 group-hover:text-[#5B52F0] transition-colors inline-flex items-center gap-2">
+                            <span className="text-[13px] font-semibold text-slate-800 group-hover:text-[#D9232E] transition-colors inline-flex items-center gap-2">
                               <span
                                 className={cn('w-1.5 h-3.5 rounded-xs shrink-0 inline-block', cat.barBg)}
                                 aria-hidden="true"
@@ -1130,7 +1168,7 @@ export function Dashboard({
                     setActiveTab('governance');
                     scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
-                  className="inline-flex items-center gap-1 font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+                  className="inline-flex items-center gap-1 font-semibold text-[#D9232E] hover:text-[#B91C26] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
                 >
                   Buka tab Analisa
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1226,7 +1264,7 @@ export function Dashboard({
 
                     <div className="flex items-center gap-3 text-xs text-slate-500 tabular-nums shrink-0">
                       <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
-                        <span className="w-3 h-0.5 bg-[#5B52F0] inline-block rounded-full" />
+                        <span className="w-3 h-0.5 bg-[#D9232E] inline-block rounded-full" />
                         Skor ({trendSeries.latestScore.toFixed(1)})
                       </span>
                       <span className="inline-flex items-center gap-1.5">
@@ -1296,10 +1334,10 @@ export function Dashboard({
                       <Line
                         type="monotone"
                         dataKey="score"
-                        stroke="#5B52F0"
+                        stroke="#D9232E"
                         strokeWidth={2.5}
                         connectNulls={false}
-                        dot={{ r: 3.5, strokeWidth: 2, fill: '#5B52F0' }}
+                        dot={{ r: 3.5, strokeWidth: 2, fill: '#D9232E' }}
                         activeDot={{ r: 5.5 }}
                         name="score"
                         isAnimationActive={false}
@@ -1344,7 +1382,7 @@ export function Dashboard({
                         block: 'start',
                       })
                     }
-                    className="text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer text-left"
+                    className="text-xs font-semibold text-[#D9232E] hover:text-[#B91C26] whitespace-nowrap shrink-0 cursor-pointer text-left"
                   >
                     Lihat audit kelengkapan KPI ↓
                   </button>

@@ -456,7 +456,7 @@ export function YearDataModal({
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200/80 flex items-center justify-between bg-[#FBFBFD] shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#EEF0FF] text-[#4338CA] flex items-center justify-center">
+            <div className="w-8 h-8 rounded-lg bg-[#FEF2F2] text-[#B91C26] flex items-center justify-center">
               <Archive className="w-4 h-4" />
             </div>
             <div>
@@ -486,7 +486,7 @@ export function YearDataModal({
           {isSectionScoped && (
             <div
               data-testid="year-modal-scope-notice"
-              className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-800"
+              className="rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-800"
             >
               <strong>Scope Section {sectionScope}:</strong> Arsip JSON dan ringkasan data hanya
               mencakup proyek dan KPI milik Section {sectionScope}.
@@ -500,7 +500,7 @@ export function YearDataModal({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <HardDrive className="w-4 h-4 text-[#5B52F0] shrink-0" />
+                <HardDrive className="w-4 h-4 text-[#D9232E] shrink-0" />
                 <div>
                   <h3 className="text-sm font-bold text-slate-800">
                     Kapasitas Penyimpanan Cloudflare D1
@@ -574,7 +574,7 @@ export function YearDataModal({
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-[#5B52F0]" />
+                <Calendar className="w-4 h-4 text-[#D9232E]" />
                 <h3 className="text-sm font-bold text-slate-800">Periode Tahun Tersimpan</h3>
               </div>
               {!canDeletePopulatedYear && (
@@ -607,7 +607,7 @@ export function YearDataModal({
                         isPendingDelete
                           ? 'bg-rose-50/70 border-rose-400 ring-2 ring-rose-200'
                           : isActive
-                          ? 'bg-[#EEF0FF]/70 border-[#5B52F0]/40'
+                          ? 'bg-[#FEF2F2]/70 border-[#D9232E]/40'
                           : 'bg-slate-50 border-slate-200'
                       }`}
                     >
@@ -617,7 +617,7 @@ export function YearDataModal({
                             Tahun {year}
                           </span>
                           {isActive && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#5B52F0] text-white">
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#D9232E] text-white">
                               Aktif
                             </span>
                           )}
@@ -653,7 +653,7 @@ export function YearDataModal({
                           <button
                             type="button"
                             onClick={() => onSelectYear(year)}
-                            className="px-2.5 py-1 text-xs font-semibold text-[#4338CA] bg-white border border-indigo-200 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer"
+                            className="px-2.5 py-1 text-xs font-semibold text-[#B91C26] bg-white border border-amber-200 hover:bg-amber-50 rounded-md transition-colors cursor-pointer"
                           >
                             Pilih
                           </button>
@@ -713,7 +713,7 @@ export function YearDataModal({
                     <button
                       type="button"
                       onClick={() => handleDownloadClick(pendingDeleteStats.year)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-[11px] font-semibold rounded-md transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#D9232E] hover:bg-[#B91C26] text-white text-[11px] font-semibold rounded-md transition-colors cursor-pointer"
                     >
                       <Download className="w-3 h-3" /> Simpan JSON Dulu
                     </button>
@@ -779,13 +779,13 @@ export function YearDataModal({
                       setYearSuccess('');
                     }}
                     placeholder="Contoh: 2028"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/20 focus:border-[#5B52F0]"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20 focus:border-[#D9232E]"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={isAddingYear}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#5B52F0] hover:bg-[#4C43DB] disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors shrink-0 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#D9232E] hover:bg-[#B91C26] disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" /> {isAddingYear ? 'Menyimpan...' : 'Tambah Tahun'}
                 </button>
@@ -841,7 +841,7 @@ export function YearDataModal({
                       setExportTargetYear(e.target.value);
                       setExportNotice('');
                     }}
-                    className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/20"
+                    className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20"
                   >
                     {availableYears.map((yr) => (
                       <option key={yr} value={yr}>
@@ -867,7 +867,7 @@ export function YearDataModal({
                 type="button"
                 disabled={isDownloading}
                 onClick={() => handleDownloadClick(exportTargetYear)}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#5B52F0] hover:bg-[#4C43DB] disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#D9232E] hover:bg-[#B91C26] disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />{' '}
                 {isDownloading ? 'Menyiapkan...' : 'Simpan JSON'}
@@ -963,7 +963,7 @@ export function YearDataModal({
                         value="replace"
                         checked={restoreMode === 'replace'}
                         onChange={() => setRestoreMode('replace')}
-                        className="text-[#5B52F0] focus:ring-[#5B52F0]"
+                        className="text-[#D9232E] focus:ring-[#D9232E]"
                       />
                       <span>
                         <strong>Ganti Tahun {parsedBackup.year} Saja</strong> (tahun lain tetap
@@ -977,7 +977,7 @@ export function YearDataModal({
                         value="merge"
                         checked={restoreMode === 'merge'}
                         onChange={() => setRestoreMode('merge')}
-                        className="text-[#5B52F0] focus:ring-[#5B52F0]"
+                        className="text-[#D9232E] focus:ring-[#D9232E]"
                       />
                       <span>
                         <strong>Gabungkan (Merge)</strong>
@@ -1001,7 +1001,7 @@ export function YearDataModal({
                       type="button"
                       disabled={isRestoring}
                       onClick={handleApplyRestore}
-                      className="px-4 py-1.5 text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                      className="px-4 py-1.5 text-xs font-semibold text-white bg-[#D9232E] hover:bg-[#B91C26] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                     >
                       {isRestoring ? 'Memulihkan...' : 'Terapkan Restore'}
                     </button>

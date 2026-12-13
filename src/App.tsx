@@ -3,18 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
-import { Dashboard } from './components/Dashboard';
-import { ProjectTracker } from './components/ProjectTracker';
-import { PerformanceKPI } from './components/PerformanceKPI';
-import { SupportDataForm } from './components/SupportDataForm';
-import { YearDataModal } from './components/YearDataModal';
-import { KPIExportModal } from './components/KPIExportModal';
 import { LoginScreen } from './components/LoginScreen';
-import { ChangePasswordModal } from './components/ChangePasswordModal';
-import { TeamManagement } from './components/TeamManagement';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import {
   AppView,
@@ -33,7 +25,6 @@ import { ExcelImportMode } from './excelImport';
 import {
   buildYearlyBackup,
   calculateOverallSLACompliance,
-  extractPICs,
   filterManualKPIsForEmployees,
   getEffectiveProjectStatus,
   getMasterPICs,
@@ -56,6 +47,7 @@ import {
 } from './auth/users';
 import { apiDataStore as dataStore } from './services/apiDataStore';
 import {
+  consumeLatestAuthSyncRevision,
   fetchAuthenticatedUser,
   fetchDatabaseUsers,
   logoutSession,
@@ -63,12 +55,42 @@ import {
   syncDatabaseUsers,
 } from './services/authClient';
 import {
-  AUTO_SYNC_INTERVAL_MS,
   FOCUS_SYNC_COOLDOWN_MS,
   SYNC_BROADCAST_CHANNEL,
+  computeNextSyncIntervalMs,
   shouldReloadForRevision,
   shouldRunSyncCheck,
 } from './utils/syncScheduler';
+import { selectDefaultEmployeeWithData } from './utils/kpiViewHelpers';
+import {
+  SIDEBAR_AUTO_COLLAPSE_MAX_WIDTH,
+  shouldAutoCollapseSidebar,
+} from './utils/layoutHelpers';
+
+const Dashboard = lazy(() =>
+  import('./components/Dashboard').then((m) => ({ default: m.Dashboard }))
+);
+const ProjectTracker = lazy(() =>
+  import('./components/ProjectTracker').then((m) => ({ default: m.ProjectTracker }))
+);
+const PerformanceKPI = lazy(() =>
+  import('./components/PerformanceKPI').then((m) => ({ default: m.PerformanceKPI }))
+);
+const SupportDataForm = lazy(() =>
+  import('./components/SupportDataForm').then((m) => ({ default: m.SupportDataForm }))
+);
+const TeamManagement = lazy(() =>
+  import('./components/TeamManagement').then((m) => ({ default: m.TeamManagement }))
+);
+const YearDataModal = lazy(() =>
+  import('./components/YearDataModal').then((m) => ({ default: m.YearDataModal }))
+);
+const KPIExportModal = lazy(() =>
+  import('./components/KPIExportModal').then((m) => ({ default: m.KPIExportModal }))
+);
+const ChangePasswordModal = lazy(() =>
+  import('./components/ChangePasswordModal').then((m) => ({ default: m.ChangePasswordModal }))
+);
 
 interface YearCacheEntry {
   projects: Project[];
@@ -86,6 +108,8 @@ export default function App() {
   teamUsersRef.current = teamUsers;
 
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const currentUserRef = useRef<UserAccount | null>(currentUser);
+  currentUserRef.current = currentUser;
   const [isRestoringSession, setIsRestoringSession] = useState(true);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const [dismissedPasswordPrompt, setDismissedPasswordPrompt] = useState(false);
@@ -110,9 +134,10 @@ export default function App() {
   const [operationError, setOperationError] = useState<string | null>(null);
   // Synced ref of ProjectTracker's currently visible filtered rows so Header Export matches screen 1:1
   const trackerVisibleProjectsRef = useRef<Project[] | null>(null);
-  // Quota-saving auto-sync watermark refs (1-row D1 check via GET /api/sync)
+  // Quota-saving auto-sync watermark refs (1-row D1 check via GET /api/sync with adaptive active/idle polling)
   const lastSyncRevRef = useRef<string | null>(null);
   const lastSyncCheckAtRef = useRef<number>(0);
+  const lastActivityAtRef = useRef<number>(Date.now());
   const syncInFlightRef = useRef<boolean>(false);
   const syncChannelRef = useRef<BroadcastChannel | null>(null);
 
@@ -120,7 +145,9 @@ export default function App() {
   const [selectedYear, setSelectedYear] = useState<string>(() => dataStore.loadSelectedYear('2026'));
   const [activeView, setActiveView] = useState<AppView>('dashboard');
   const [searchTerm, setSearchTerm] = useState('');
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? shouldAutoCollapseSidebar(window.innerWidth) : false
+  );
   const [isYearModalOpen, setIsYearModalOpen] = useState(false);
   const [isKPIExportModalOpen, setIsKPIExportModalOpen] = useState(false);
   const [dashboardFilter, setDashboardFilter] = useState<string | null>(null);
@@ -128,6 +155,18 @@ export default function App() {
   const [initialProjectIdToOpen, setInitialProjectIdToOpen] = useState<string | null>(null);
   const [supportTarget, setSupportTarget] = useState<{ emp: string; month: string } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+
+  // Auto-collapse sidebar when viewport enters laptop/narrow desktop range (< 1280px, e.g. 1024px)
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(`(max-width: ${SIDEBAR_AUTO_COLLAPSE_MAX_WIDTH}px)`);
+    const handleViewportChange = (event: MediaQueryListEvent) => {
+      setIsSidebarCollapsed(event.matches);
+    };
+    setIsSidebarCollapsed(mq.matches);
+    mq.addEventListener('change', handleViewportChange);
+    return () => mq.removeEventListener('change', handleViewportChange);
+  }, []);
 
   // Persist lightweight UI preferences locally (session auth stays in HttpOnly cookie + memory)
   useEffect(() => {
@@ -179,32 +218,39 @@ export default function App() {
     []
   );
 
-  // Helper to fetch scoped projects & KPIs for the active user + year (quota-efficient)
+  // Helper to fetch scoped projects & KPIs for the active user + year (quota-efficient & parallelized)
   const loadScopedYearData = useCallback(
     async (user: UserAccount, year: string, usersList: UserAccount[] = teamUsersRef.current) => {
+      if (hasAllSectionAccess(user.role)) {
+        const [scopedProjects, rawKPIs, yearsMeta] = await Promise.all([
+          dataStore.listProjects({ year, user }),
+          dataStore.listKPIs({ year }),
+          dataStore.getYearsMetadata({ light: true }),
+        ]);
+        return {
+          scopedProjects,
+          scopedKPIs: rawKPIs,
+          yearsMeta,
+        };
+      }
+
       const [scopedProjects, yearsMeta] = await Promise.all([
         dataStore.listProjects({ year, user }),
-        dataStore.getYearsMetadata(),
+        dataStore.getYearsMetadata({ light: true }),
       ]);
 
       // For Section Head, include collaborating/transferred PICs who worked on this section's projects
-      const visibleEmployees = hasAllSectionAccess(user.role)
-        ? []
-        : getVisibleKPIEmployees(user, scopedProjects, usersList);
+      const visibleEmployees = getVisibleKPIEmployees(user, scopedProjects, usersList);
 
-      const kpiFilter = hasAllSectionAccess(user.role)
-        ? { year }
-        : user.role === 'Section Head' && user.section !== 'All'
-        ? visibleEmployees.length > 0 && visibleEmployees.length <= 30
-          ? { year, employeeKeys: visibleEmployees }
-          : { year, section: user.section }
-        : { year, employeeKeys: [user.picKey] };
+      const kpiFilter =
+        user.role === 'Section Head' && user.section !== 'All'
+          ? visibleEmployees.length > 0 && visibleEmployees.length <= 30
+            ? { year, employeeKeys: visibleEmployees }
+            : { year, section: user.section }
+          : { year, employeeKeys: [user.picKey] };
 
       const rawKPIs = await dataStore.listKPIs(kpiFilter);
-
-      const scopedKPIs = hasAllSectionAccess(user.role)
-        ? rawKPIs
-        : filterManualKPIsForEmployees(rawKPIs, visibleEmployees);
+      const scopedKPIs = filterManualKPIsForEmployees(rawKPIs, visibleEmployees);
 
       return {
         scopedProjects,
@@ -248,6 +294,9 @@ export default function App() {
         setYearsMetadata(yearsMeta);
         setAvailableYears(yearsMeta.years);
         setCustomYears(yearsMeta.customYears);
+        if (yearsMeta.backupHistory && Object.keys(yearsMeta.backupHistory).length > 0) {
+          setBackupHistory(yearsMeta.backupHistory);
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -261,7 +310,12 @@ export default function App() {
   }, [currentUserScopeKey, selectedYear, loadScopedYearData, makeCacheKey]);
 
   const notifyWorkspaceMutated = useCallback(() => {
-    if (dataStore.getSyncRevision) {
+    const piggybackedRev =
+      dataStore.consumeLatestMutationRevision?.() || consumeLatestAuthSyncRevision();
+    if (piggybackedRev) {
+      lastSyncRevRef.current = piggybackedRev;
+      lastSyncCheckAtRef.current = Date.now();
+    } else if (dataStore.getSyncRevision) {
       dataStore
         .getSyncRevision()
         .then((rev) => {
@@ -276,17 +330,18 @@ export default function App() {
     }
   }, []);
 
-  // Quota-efficient background auto-sync:
-  // Checks only 1 row (`GET /api/sync`) every 45s while tab is visible or on tab focus/online.
-  // Re-fetches active year data ONLY when another user/tab actually modified the database.
+  // Quota-efficient background auto-sync with adaptive active/idle polling:
+  // Active session: 90s | Idle (>= 3m without input): 5m | Tab focus/online: 10s cooldown.
+  // Checks only 1 row (`GET /api/sync`) and reloads active year ONLY when revision actually changed.
   useEffect(() => {
-    if (!currentUser || !dataStore.getSyncRevision) {
+    if (!currentUserScopeKey || !dataStore.getSyncRevision) {
       lastSyncRevRef.current = null;
       lastSyncCheckAtRef.current = 0;
       return;
     }
 
     let cancelled = false;
+    let pollTimerId: number | null = null;
     const getRev = dataStore.getSyncRevision;
 
     // Seed baseline revision without triggering an extra full reload
@@ -300,9 +355,10 @@ export default function App() {
       .catch(() => {});
 
     const runSyncCheck = async (bypassCooldown = false) => {
+      const activeUser = currentUserRef.current;
       const now = Date.now();
       const canRun = shouldRunSyncCheck({
-        isAuthenticated: Boolean(currentUser),
+        isAuthenticated: Boolean(activeUser),
         isVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
         isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
         isInFlight: syncInFlightRef.current,
@@ -310,7 +366,7 @@ export default function App() {
         lastCheckedAtMs: lastSyncCheckAtRef.current,
         minCooldownMs: bypassCooldown ? 0 : FOCUS_SYNC_COOLDOWN_MS,
       });
-      if (!canRun) return;
+      if (!canRun || !activeUser) return;
 
       syncInFlightRef.current = true;
       lastSyncCheckAtRef.current = now;
@@ -325,11 +381,30 @@ export default function App() {
           lastSyncRevRef.current = incomingRev;
           yearDataCacheRef.current.clear();
           setPicCountsCache({});
-          const { scopedProjects, scopedKPIs, yearsMeta } = await loadScopedYearData(
-            currentUser,
-            selectedYear
-          );
+          const [{ scopedProjects, scopedKPIs, yearsMeta }, dbUsers] = await Promise.all([
+            loadScopedYearData(activeUser, selectedYear),
+            fetchDatabaseUsers().catch(() => null),
+          ]);
           if (cancelled) return;
+          if (dbUsers && dbUsers.length > 0) {
+            setTeamUsers(dbUsers);
+            void dataStore.saveTeamDirectory(dbUsers);
+            const refreshedUser = getUserById(activeUser.id, dbUsers);
+            if (!refreshedUser || !isUserActive(refreshedUser)) {
+              void logoutSession();
+              setCurrentUser(null);
+              return;
+            }
+            if (
+              refreshedUser.role !== activeUser.role ||
+              refreshedUser.section !== activeUser.section ||
+              refreshedUser.picKey !== activeUser.picKey ||
+              refreshedUser.fullName !== activeUser.fullName ||
+              refreshedUser.mustChangePassword !== activeUser.mustChangePassword
+            ) {
+              setCurrentUser(refreshedUser);
+            }
+          }
           const cacheKey = makeCacheKey(currentUserScopeKey, selectedYear);
           yearDataCacheRef.current.set(cacheKey, {
             projects: scopedProjects,
@@ -337,9 +412,21 @@ export default function App() {
           });
           setProjects(scopedProjects);
           setManualKPIs(scopedKPIs);
-          setYearsMetadata(yearsMeta);
+          setYearsMetadata((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  years: yearsMeta.years,
+                  customYears: yearsMeta.customYears,
+                  ...(yearsMeta.backupHistory ? { backupHistory: yearsMeta.backupHistory } : {}),
+                }
+              : yearsMeta
+          );
           setAvailableYears(yearsMeta.years);
           setCustomYears(yearsMeta.customYears);
+          if (yearsMeta.backupHistory && Object.keys(yearsMeta.backupHistory).length > 0) {
+            setBackupHistory(yearsMeta.backupHistory);
+          }
         }
       } catch {
         // Silently ignore transient offline/network blips during background sync
@@ -348,22 +435,45 @@ export default function App() {
       }
     };
 
+    const scheduleNextPoll = () => {
+      if (cancelled) return;
+      if (pollTimerId !== null) {
+        window.clearTimeout(pollTimerId);
+      }
+      const nextDelay = computeNextSyncIntervalMs({
+        nowMs: Date.now(),
+        lastActivityAtMs: lastActivityAtRef.current,
+      });
+      pollTimerId = window.setTimeout(() => {
+        void runSyncCheck(false).finally(() => {
+          scheduleNextPoll();
+        });
+      }, nextDelay);
+    };
+
+    const markUserActivity = () => {
+      lastActivityAtRef.current = Date.now();
+    };
+
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
+        markUserActivity();
         void runSyncCheck(false);
+        scheduleNextPoll();
       }
     };
     const handleFocusOrOnline = () => {
+      markUserActivity();
       void runSyncCheck(false);
     };
 
-    const intervalId = window.setInterval(() => {
-      void runSyncCheck(false);
-    }, AUTO_SYNC_INTERVAL_MS);
+    scheduleNextPoll();
 
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('focus', handleFocusOrOnline);
     window.addEventListener('online', handleFocusOrOnline);
+    window.addEventListener('pointerdown', markUserActivity, { passive: true });
+    window.addEventListener('keydown', markUserActivity, { passive: true });
 
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
@@ -380,10 +490,14 @@ export default function App() {
 
     return () => {
       cancelled = true;
-      window.clearInterval(intervalId);
+      if (pollTimerId !== null) {
+        window.clearTimeout(pollTimerId);
+      }
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocusOrOnline);
       window.removeEventListener('online', handleFocusOrOnline);
+      window.removeEventListener('pointerdown', markUserActivity);
+      window.removeEventListener('keydown', markUserActivity);
       if (channel) {
         channel.close();
         if (syncChannelRef.current === channel) {
@@ -391,7 +505,7 @@ export default function App() {
         }
       }
     };
-  }, [currentUser, currentUserScopeKey, selectedYear, loadScopedYearData, makeCacheKey]);
+  }, [currentUserScopeKey, selectedYear, loadScopedYearData, makeCacheKey]);
 
   // Keep selectedYear valid whenever availableYears updates
   useEffect(() => {
@@ -411,6 +525,9 @@ export default function App() {
         setYearsMetadata(meta);
         setAvailableYears(meta.years);
         setCustomYears(meta.customYears);
+        if (meta.backupHistory && Object.keys(meta.backupHistory).length > 0) {
+          setBackupHistory(meta.backupHistory);
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -469,24 +586,22 @@ export default function App() {
     return getVisibleKPIEmployees(currentUser, baseProjects, teamUsers);
   }, [currentUser, baseProjects, teamUsers]);
 
-  // Smart default: pick first visible PIC that actually has projects in the active year/section
-  const defaultKPIEmployee = useMemo(() => {
-    if (visibleKPIEmployees.length === 0) return '';
-    const activePicSet = new Set<string>();
-    const scopedPool =
-      currentSection === 'All'
-        ? baseProjects
-        : baseProjects.filter((p) => p.section === currentSection);
-    const pool = scopedPool.length > 0 ? scopedPool : baseProjects;
-    pool.forEach((p) => {
-      const keys = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
-      keys.forEach((k) => activePicSet.add(k.toUpperCase()));
-    });
-    const firstWithProjects = visibleKPIEmployees.find((emp) =>
-      activePicSet.has(emp.trim().toUpperCase())
-    );
-    return firstWithProjects || visibleKPIEmployees[0];
-  }, [visibleKPIEmployees, baseProjects, currentSection]);
+  // Smart default: pick first visible PIC that actually has projects or manual KPI data in the active year/section
+  const defaultKPIEmployee = useMemo(
+    () =>
+      selectDefaultEmployeeWithData({
+        employees: visibleKPIEmployees,
+        projects: baseProjects,
+        manualKPIs,
+        selectedYear,
+        currentSection,
+      }),
+    [visibleKPIEmployees, baseProjects, manualKPIs, selectedYear, currentSection]
+  );
+
+  useEffect(() => {
+    hasManualKPIEmployeeRef.current = false;
+  }, [selectedYear, currentUserScopeKey]);
 
   useEffect(() => {
     if (visibleKPIEmployees.length === 0) return;
@@ -607,8 +722,10 @@ export default function App() {
   );
 
   const refreshYearsMetaQuietly = useCallback(async () => {
-    const meta = await dataStore.getYearsMetadata();
-    setYearsMetadata(meta);
+    const meta = await dataStore.getYearsMetadata({ light: true });
+    setYearsMetadata((prev) =>
+      prev ? { ...prev, years: meta.years, customYears: meta.customYears } : meta
+    );
     setAvailableYears(meta.years);
     setCustomYears(meta.customYears);
   }, []);
@@ -914,6 +1031,18 @@ export default function App() {
 
       const payload = buildYearlyBackup(year, scopedProjects, scopedKPIs, sectionScope);
       const filename = dataStore.downloadYearlyBackupJSON(payload);
+      if (dataStore.recordBackupHistory) {
+        try {
+          const syncedHistory = await dataStore.recordBackupHistory(year, availableYears);
+          if (syncedHistory && Object.keys(syncedHistory).length > 0) {
+            setBackupHistory(syncedHistory);
+            notifyWorkspaceMutated();
+            return filename;
+          }
+        } catch {
+          // Fall back to local timestamp if offline/transient error
+        }
+      }
       const nowIso = new Date().toISOString();
       setBackupHistory((prev) => {
         if (year === 'All') {
@@ -1083,6 +1212,7 @@ export default function App() {
           setCurrentUser(updatedCurrent);
         }
       }
+      notifyWorkspaceMutated();
     } catch (err) {
       setOperationError(
         err instanceof Error ? err.message : 'Gagal menyimpan perubahan direktori tim.'
@@ -1167,7 +1297,7 @@ export default function App() {
   if (isRestoringSession) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#F7F8FA] text-slate-600 gap-3 px-4">
-        <div className="w-8 h-8 rounded-full border-2 border-[#5B52F0]/25 border-t-[#5B52F0] animate-spin" />
+        <div className="w-8 h-8 rounded-full border-2 border-[#D9232E]/25 border-t-[#D9232E] animate-spin" />
         <p className="text-xs font-medium text-slate-500">Memeriksa sesi login...</p>
       </div>
     );
@@ -1176,13 +1306,6 @@ export default function App() {
   if (!currentUser || !permissions) {
     return <LoginScreen onLoginSuccess={handleLogin} />;
   }
-
-  const sidebarScopeLabel =
-    hasAllSectionAccess(currentUser.role)
-      ? 'R&D Sections'
-      : currentUser.role === 'Section Head'
-      ? 'Akses Section'
-      : 'Project Saya';
 
   const sectionScope: Section =
     hasAllSectionAccess(currentUser.role) ? 'All' : currentUser.section;
@@ -1201,15 +1324,6 @@ export default function App() {
   return (
     <div className="flex h-screen h-dvh w-full bg-[#F7F8FA] font-sans text-slate-800 overflow-hidden">
       <Sidebar
-        currentSection={currentSection}
-        accessibleSections={accessibleSections}
-        scopeLabel={sidebarScopeLabel}
-        onSectionChange={(sec) => {
-          if (!accessibleSections.includes(sec)) return;
-          setCurrentSection(sec);
-          setDashboardFilter(null);
-          setTrackerPicFilter('');
-        }}
         activeView={activeView}
         onViewChange={handleViewChange}
         isCollapsed={isSidebarCollapsed}
@@ -1225,8 +1339,6 @@ export default function App() {
           permissions={permissions}
           onLogout={handleLogout}
           onOpenChangePassword={() => setIsChangePasswordOpen(true)}
-          onExport={handleExport}
-          isExporting={isExporting}
           searchTerm={searchTerm}
           onSearchChange={setSearchTerm}
           onSearchSubmit={() => setActiveView('tracker')}
@@ -1252,7 +1364,6 @@ export default function App() {
             setActiveView('tracker');
           }}
           onOpenYearManager={() => setIsYearModalOpen(true)}
-          onExportJSON={() => handleDownloadYearlyJSON(selectedYear)}
         />
         {currentUser.mustChangePassword && !dismissedPasswordPrompt && (
           <div
@@ -1297,161 +1408,188 @@ export default function App() {
             </button>
           </div>
         )}
-        {activeView === 'dashboard' ? (
-          <Dashboard
-            projects={baseProjects}
-            currentUser={currentUser}
-            role={currentUser.role}
-            selectedYear={selectedYear}
-            accessibleSections={accessibleSections}
-            currentSection={currentSection}
-            onSectionChange={(sec) => {
-              if (!accessibleSections.includes(sec)) return;
-              setCurrentSection(sec);
-            }}
-            manualKPIs={manualKPIs}
-            teamUsers={teamUsers}
-            onNavigateToProjects={(filter, section, pic) => {
-              setDashboardFilter(filter);
-              if (section && accessibleSections.includes(section)) {
-                setCurrentSection(section);
+        <Suspense
+          fallback={
+            <div className="flex-1 flex flex-col items-center justify-center bg-[#F7F8FA] text-slate-500 gap-2.5 p-6">
+              <div className="w-7 h-7 rounded-full border-2 border-[#D9232E]/25 border-t-[#D9232E] animate-spin" />
+              <p className="text-xs font-medium">Memuat tampilan...</p>
+            </div>
+          }
+        >
+          {activeView === 'dashboard' ? (
+            <Dashboard
+              projects={baseProjects}
+              currentUser={currentUser}
+              role={currentUser.role}
+              selectedYear={selectedYear}
+              accessibleSections={accessibleSections}
+              currentSection={currentSection}
+              onSectionChange={(sec) => {
+                if (!accessibleSections.includes(sec)) return;
+                setCurrentSection(sec);
+              }}
+              manualKPIs={manualKPIs}
+              teamUsers={teamUsers}
+              onExport={handleExport}
+              isExporting={isExporting}
+              onNavigateToProjects={(filter, section, pic) => {
+                setDashboardFilter(filter);
+                if (section && accessibleSections.includes(section)) {
+                  setCurrentSection(section);
+                }
+                setTrackerPicFilter(currentUser.role === 'PIC / Staff' ? '' : pic || '');
+                setActiveView('tracker');
+              }}
+              onOpenProject={(project) => {
+                setDashboardFilter(null);
+                if (accessibleSections.includes(project.section)) {
+                  setCurrentSection(project.section);
+                }
+                setTrackerPicFilter('');
+                setInitialProjectIdToOpen(project.id);
+                setActiveView('tracker');
+              }}
+              onNavigateToSupport={(picKey, month) => {
+                setSupportTarget({ emp: picKey, month });
+                setActiveView('support');
+              }}
+            />
+          ) : activeView === 'tracker' ? (
+            <ProjectTracker
+              projects={trackerProjects}
+              allProjects={baseProjects}
+              availablePICs={masterPICs}
+              onAddProject={handleAddProject}
+              onUpdateProject={handleUpdateProject}
+              onDeleteProject={handleDeleteProject}
+              onImportExcelProjects={handleImportExcelProjects}
+              onValidateDuplicateCode={(kode, section, year, excludeId) =>
+                dataStore.hasDuplicateProjectCode(kode, section, year, excludeId)
               }
-              setTrackerPicFilter(currentUser.role === 'PIC / Staff' ? '' : pic || '');
-              setActiveView('tracker');
-            }}
-            onOpenProject={(project) => {
-              setDashboardFilter(null);
-              if (accessibleSections.includes(project.section)) {
-                setCurrentSection(project.section);
-              }
-              setTrackerPicFilter('');
-              setInitialProjectIdToOpen(project.id);
-              setActiveView('tracker');
-            }}
-            onNavigateToSupport={(picKey, month) => {
-              setSupportTarget({ emp: picKey, month });
-              setActiveView('support');
-            }}
-          />
-        ) : activeView === 'tracker' ? (
-          <ProjectTracker
-            projects={trackerProjects}
-            allProjects={baseProjects}
-            availablePICs={masterPICs}
-            onAddProject={handleAddProject}
-            onUpdateProject={handleUpdateProject}
-            onDeleteProject={handleDeleteProject}
-            onImportExcelProjects={handleImportExcelProjects}
-            onValidateDuplicateCode={(kode, section, year, excludeId) =>
-              dataStore.hasDuplicateProjectCode(kode, section, year, excludeId)
-            }
-            onFilteredProjectsChange={(visibleList) => {
-              trackerVisibleProjectsRef.current = visibleList;
-            }}
-            currentUser={currentUser}
-            permissions={permissions}
-            currentSection={currentSection}
-            accessibleSections={accessibleSections}
-            onSectionChange={(sec) => {
-              if (!accessibleSections.includes(sec)) return;
-              setCurrentSection(sec);
-              setDashboardFilter(null);
-              setTrackerPicFilter('');
-            }}
-            selectedYear={selectedYear}
-            dashboardFilter={dashboardFilter}
-            onClearFilter={() => setDashboardFilter(null)}
-            initialPicFilter={trackerPicFilter}
-            initialSelectedProjectId={initialProjectIdToOpen}
-            onConsumeInitialProject={() => setInitialProjectIdToOpen(null)}
-            teamUsers={teamUsers}
-          />
-        ) : activeView === 'support' ? (
-          <SupportDataForm
-            projects={baseProjects}
-            manualKPIs={manualKPIs}
-            selectedYear={selectedYear}
-            allowedEmployees={visibleKPIEmployees}
-            defaultEmployee={selectedKPIEmployee || defaultKPIEmployee}
-            canEditBehavior={permissions.canEditBehaviorScore}
-            onUpdate={handleSaveSupportData}
-            initialEmployee={supportTarget?.emp}
-            initialMonth={supportTarget?.month}
-            onConsumeInitialTarget={() => setSupportTarget(null)}
-            onActiveEmployeeChange={handleManualSelectKPIEmployee}
-            teamUsers={teamUsers}
-          />
-        ) : activeView === 'team' && permissions.canManageTeam ? (
-          <TeamManagement
-            users={teamUsers}
-            allProjects={baseProjects}
-            allYearsPicCounts={picCountsCache}
-            onFetchPicCounts={handleFetchPicCounts}
-            selectedYear={selectedYear}
-            currentUserId={currentUser.id}
-            onSaveUsers={handleSaveTeamUsers}
-            onResetUserPassword={handleResetUserPassword}
-            onDeactivateWithHandover={handleDeactivateWithHandover}
-          />
-        ) : (
-          <PerformanceKPI
-            projects={baseProjects}
-            manualKPIs={manualKPIs}
-            selectedYear={selectedYear}
-            selectedEmployee={selectedKPIEmployee}
-            onSelectEmployee={handleManualSelectKPIEmployee}
-            allowedEmployees={visibleKPIEmployees}
-            teamUsers={teamUsers}
-            onOpenIPPExport={() => setIsKPIExportModalOpen(true)}
-          />
-        )}
+              onFilteredProjectsChange={(visibleList) => {
+                trackerVisibleProjectsRef.current = visibleList;
+              }}
+              onExport={handleExport}
+              isExporting={isExporting}
+              currentUser={currentUser}
+              permissions={permissions}
+              currentSection={currentSection}
+              accessibleSections={accessibleSections}
+              onSectionChange={(sec) => {
+                if (!accessibleSections.includes(sec)) return;
+                setCurrentSection(sec);
+                setDashboardFilter(null);
+                setTrackerPicFilter('');
+              }}
+              selectedYear={selectedYear}
+              dashboardFilter={dashboardFilter}
+              onClearFilter={() => setDashboardFilter(null)}
+              initialPicFilter={trackerPicFilter}
+              initialSelectedProjectId={initialProjectIdToOpen}
+              onConsumeInitialProject={() => setInitialProjectIdToOpen(null)}
+              teamUsers={teamUsers}
+            />
+          ) : activeView === 'support' ? (
+            <SupportDataForm
+              projects={baseProjects}
+              manualKPIs={manualKPIs}
+              selectedYear={selectedYear}
+              allowedEmployees={visibleKPIEmployees}
+              defaultEmployee={selectedKPIEmployee || defaultKPIEmployee}
+              canEditBehavior={permissions.canEditBehaviorScore}
+              onUpdate={handleSaveSupportData}
+              initialEmployee={supportTarget?.emp}
+              initialMonth={supportTarget?.month}
+              onConsumeInitialTarget={() => setSupportTarget(null)}
+              onActiveEmployeeChange={handleManualSelectKPIEmployee}
+              teamUsers={teamUsers}
+              onExport={handleExport}
+              isExporting={isExporting}
+            />
+          ) : activeView === 'team' && permissions.canManageTeam ? (
+            <TeamManagement
+              users={teamUsers}
+              allProjects={baseProjects}
+              allYearsPicCounts={picCountsCache}
+              onFetchPicCounts={handleFetchPicCounts}
+              selectedYear={selectedYear}
+              currentUserId={currentUser.id}
+              onSaveUsers={handleSaveTeamUsers}
+              onResetUserPassword={handleResetUserPassword}
+              onDeactivateWithHandover={handleDeactivateWithHandover}
+            />
+          ) : (
+            <PerformanceKPI
+              projects={baseProjects}
+              manualKPIs={manualKPIs}
+              selectedYear={selectedYear}
+              selectedEmployee={selectedKPIEmployee}
+              onSelectEmployee={handleManualSelectKPIEmployee}
+              allowedEmployees={visibleKPIEmployees}
+              teamUsers={teamUsers}
+              onOpenIPPExport={() => setIsKPIExportModalOpen(true)}
+              onExport={handleExport}
+              isExporting={isExporting}
+            />
+          )}
+        </Suspense>
         <MobileBottomNav
           activeView={activeView}
           canManageTeam={permissions.canManageTeam}
           onViewChange={handleViewChange}
         />
       </main>
-      <ChangePasswordModal
-        isOpen={isChangePasswordOpen}
-        currentUser={currentUser}
-        onClose={() => setIsChangePasswordOpen(false)}
-        onPasswordUpdated={(updatedUser) => {
-          setCurrentUser(updatedUser);
-          setTeamUsers((prev) =>
-            prev.map((u) => (u.id === updatedUser.id ? { ...u, mustChangePassword: false } : u))
-          );
-        }}
-      />
-      <YearDataModal
-        isOpen={isYearModalOpen}
-        onClose={() => setIsYearModalOpen(false)}
-        currentRole={currentUser.role}
-        sectionScope={sectionScope}
-        selectedYear={selectedYear}
-        availableYears={availableYears}
-        customYears={customYears}
-        yearStats={yearsMetadata?.yearStats}
-        databaseBytes={yearsMetadata?.databaseBytes}
-        storageLimitBytes={yearsMetadata?.storageLimitBytes}
-        activeYearProjects={baseProjects}
-        activeYearKPIs={manualKPIs}
-        backupHistory={backupHistory}
-        onSelectYear={setSelectedYear}
-        onAddYear={handleAddYear}
-        onDeleteYear={handleDeleteYear}
-        onDownloadYearlyJSON={handleDownloadYearlyJSON}
-        onRestoreBackup={handleRestoreYearlyBackup}
-      />
-      <KPIExportModal
-        isOpen={isKPIExportModalOpen}
-        onClose={() => setIsKPIExportModalOpen(false)}
-        projects={baseProjects}
-        manualKPIs={manualKPIs}
-        selectedYear={selectedYear}
-        allowedEmployees={visibleKPIEmployees}
-        initialEmployee={selectedKPIEmployee || visibleKPIEmployees[0] || ''}
-        teamUsers={teamUsers}
-      />
+      <Suspense fallback={null}>
+        {isChangePasswordOpen && (
+          <ChangePasswordModal
+            isOpen={isChangePasswordOpen}
+            currentUser={currentUser}
+            onClose={() => setIsChangePasswordOpen(false)}
+            onPasswordUpdated={(updatedUser) => {
+              setCurrentUser(updatedUser);
+              setTeamUsers((prev) =>
+                prev.map((u) =>
+                  u.id === updatedUser.id ? { ...u, mustChangePassword: false } : u
+                )
+              );
+            }}
+          />
+        )}
+        {isYearModalOpen && (
+          <YearDataModal
+            isOpen={isYearModalOpen}
+            onClose={() => setIsYearModalOpen(false)}
+            currentRole={currentUser.role}
+            sectionScope={sectionScope}
+            selectedYear={selectedYear}
+            availableYears={availableYears}
+            customYears={customYears}
+            yearStats={yearsMetadata?.yearStats}
+            databaseBytes={yearsMetadata?.databaseBytes}
+            storageLimitBytes={yearsMetadata?.storageLimitBytes}
+            activeYearProjects={baseProjects}
+            activeYearKPIs={manualKPIs}
+            backupHistory={backupHistory}
+            onSelectYear={setSelectedYear}
+            onAddYear={handleAddYear}
+            onDeleteYear={handleDeleteYear}
+            onDownloadYearlyJSON={handleDownloadYearlyJSON}
+            onRestoreBackup={handleRestoreYearlyBackup}
+          />
+        )}
+        {isKPIExportModalOpen && (
+          <KPIExportModal
+            isOpen={isKPIExportModalOpen}
+            onClose={() => setIsKPIExportModalOpen(false)}
+            projects={baseProjects}
+            manualKPIs={manualKPIs}
+            selectedYear={selectedYear}
+            allowedEmployees={visibleKPIEmployees}
+            initialEmployee={selectedKPIEmployee || visibleKPIEmployees[0] || ''}
+            teamUsers={teamUsers}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

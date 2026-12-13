@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Project,
   EmployeeSupportData,
@@ -16,6 +16,8 @@ import {
   DEFAULT_BEHAVIOR,
   MONTHS,
 } from '../utils';
+import { reconcileRemoteDraft, serializeDraftSnapshot } from '../utils/draftSyncGuard';
+import { selectDefaultEmployeeWithData } from '../utils/kpiViewHelpers';
 import {
   Plus,
   Trash2,
@@ -26,8 +28,10 @@ import {
   Lock,
   ChevronDown,
   ChevronRight,
+  RefreshCw,
 } from 'lucide-react';
 import { formatEmployeeLabel } from '../auth/users';
+import { ExportDropdown } from './ExportDropdown';
 
 interface SupportDataFormProps {
   projects: Project[];
@@ -42,6 +46,8 @@ interface SupportDataFormProps {
   onConsumeInitialTarget?: () => void;
   onActiveEmployeeChange?: (emp: string) => void;
   teamUsers?: UserAccount[];
+  onExport?: (format: 'excel' | 'pdf') => void;
+  isExporting?: boolean;
 }
 
 const BEHAVIOR_FIELDS: { key: keyof BehaviorScores; label: string }[] = [
@@ -118,6 +124,8 @@ export function SupportDataForm({
   onConsumeInitialTarget,
   onActiveEmployeeChange,
   teamUsers,
+  onExport,
+  isExporting = false,
 }: SupportDataFormProps) {
   const employees = useMemo(
     () =>
@@ -127,10 +135,21 @@ export function SupportDataForm({
     [allowedEmployees, projects]
   );
 
+  const smartDefaultEmployee = useMemo(
+    () =>
+      selectDefaultEmployeeWithData({
+        employees,
+        projects,
+        manualKPIs,
+        selectedYear,
+      }),
+    [employees, projects, manualKPIs, selectedYear]
+  );
+
   const fallbackEmployee =
     defaultEmployee && employees.includes(defaultEmployee)
       ? defaultEmployee
-      : employees[0] || '';
+      : smartDefaultEmployee || employees[0] || '';
 
   const [selectedEmployee, setSelectedEmployee] = useState(
     initialEmployee && employees.includes(initialEmployee) ? initialEmployee : fallbackEmployee
@@ -139,6 +158,7 @@ export function SupportDataForm({
     initialMonth && MONTHS.includes(initialMonth) ? initialMonth : MONTHS[0]
   );
   const [isDirty, setIsDirty] = useState(false);
+  const [hasRemoteUpdate, setHasRemoteUpdate] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [validationError, setValidationError] = useState('');
@@ -147,10 +167,23 @@ export function SupportDataForm({
     type: 'employee' | 'month';
     value: string;
   } | null>(null);
+  const isDirtyRef = useRef(false);
+  const hasManualSelectRef = useRef(Boolean(initialEmployee));
+  const prevContextKeyRef = useRef<string | null>(null);
+  const baseSnapshotRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    isDirtyRef.current = isDirty;
+  }, [isDirty]);
+
+  useEffect(() => {
+    hasManualSelectRef.current = false;
+  }, [selectedYear]);
 
   useEffect(() => {
     if (!initialEmployee && !initialMonth) return;
     if (initialEmployee && employees.includes(initialEmployee)) {
+      hasManualSelectRef.current = true;
       setSelectedEmployee(initialEmployee);
     }
     if (initialMonth && MONTHS.includes(initialMonth)) {
@@ -160,7 +193,12 @@ export function SupportDataForm({
   }, [initialEmployee, initialMonth, employees, onConsumeInitialTarget]);
 
   useEffect(() => {
-    if (employees.length > 0 && (!selectedEmployee || !employees.includes(selectedEmployee))) {
+    if (employees.length === 0) return;
+    if (
+      !selectedEmployee ||
+      !employees.includes(selectedEmployee) ||
+      (!hasManualSelectRef.current && !isDirtyRef.current && selectedEmployee !== fallbackEmployee)
+    ) {
       setSelectedEmployee(fallbackEmployee);
     }
   }, [employees, selectedEmployee, fallbackEmployee]);
@@ -169,12 +207,6 @@ export function SupportDataForm({
     selectedEmployee && employees.includes(selectedEmployee)
       ? selectedEmployee
       : fallbackEmployee;
-
-  useEffect(() => {
-    if (activeEmployee) {
-      onActiveEmployeeChange?.(activeEmployee);
-    }
-  }, [activeEmployee, onActiveEmployeeChange]);
 
   const savedData = useMemo(
     () =>
@@ -185,11 +217,36 @@ export function SupportDataForm({
   );
 
   const [draftData, setDraftData] = useState<MonthData>(savedData);
+  const contextKey = `${activeEmployee}|${selectedYear}|${selectedMonth}`;
 
   useEffect(() => {
+    const incomingSnapshot = serializeDraftSnapshot(savedData);
+    const isDifferentContext = prevContextKeyRef.current !== contextKey;
+    const action = reconcileRemoteDraft({
+      prevContextId: prevContextKeyRef.current,
+      nextContextId: contextKey,
+      isDirty: isDirtyRef.current,
+      baseSnapshot: baseSnapshotRef.current,
+      incomingSnapshot,
+    });
+
+    if (action === 'noop') {
+      return;
+    }
+    if (action === 'remote-update-pending') {
+      setHasRemoteUpdate(true);
+      return;
+    }
+
+    prevContextKeyRef.current = contextKey;
+    baseSnapshotRef.current = incomingSnapshot;
+    isDirtyRef.current = false;
     setDraftData(savedData);
     setIsDirty(false);
-    setSavedNotice(false);
+    setHasRemoteUpdate(false);
+    if (isDifferentContext) {
+      setSavedNotice(false);
+    }
     setValidationError('');
     setPendingSwitch(null);
     // Auto-expand the first cost trial entry if only 1 exists for quick editing
@@ -198,7 +255,7 @@ export function SupportDataForm({
       initialExpanded[savedData.costTrials![0].id] = true;
     }
     setExpandedTrialIds(initialExpanded);
-  }, [savedData, activeEmployee, selectedMonth, selectedYear]);
+  }, [savedData, contextKey]);
 
   const monthFilledStatus = useMemo(() => {
     const status: Record<string, boolean> = {};
@@ -326,8 +383,13 @@ export function SupportDataForm({
       setPendingSwitch({ type, value });
       return;
     }
-    if (type === 'employee') setSelectedEmployee(value);
-    else setSelectedMonth(value);
+    if (type === 'employee') {
+      hasManualSelectRef.current = true;
+      setSelectedEmployee(value);
+      onActiveEmployeeChange?.(value);
+    } else {
+      setSelectedMonth(value);
+    }
   };
 
   const handleConfirmSwitch = () => {
@@ -336,8 +398,13 @@ export function SupportDataForm({
     setPendingSwitch(null);
     setValidationError('');
     setIsDirty(false);
-    if (next.type === 'employee') setSelectedEmployee(next.value);
-    else setSelectedMonth(next.value);
+    if (next.type === 'employee') {
+      hasManualSelectRef.current = true;
+      setSelectedEmployee(next.value);
+      onActiveEmployeeChange?.(next.value);
+    } else {
+      setSelectedMonth(next.value);
+    }
   };
 
   const handleSave = async () => {
@@ -392,11 +459,15 @@ export function SupportDataForm({
     setPendingSwitch(null);
     setIsSaving(true);
     try {
+      isDirtyRef.current = false;
       await onUpdate(activeEmployee, selectedYear, selectedMonth, cleanedDraft);
+      baseSnapshotRef.current = serializeDraftSnapshot(cleanedDraft);
       setIsDirty(false);
+      setHasRemoteUpdate(false);
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 2500);
     } catch (err) {
+      isDirtyRef.current = true;
       setValidationError(
         err instanceof Error ? err.message : 'Gagal menyimpan data bulanan. Silakan coba lagi.'
       );
@@ -406,8 +477,11 @@ export function SupportDataForm({
   };
 
   const handleReset = () => {
+    baseSnapshotRef.current = serializeDraftSnapshot(savedData);
+    isDirtyRef.current = false;
     setDraftData(savedData);
     setIsDirty(false);
+    setHasRemoteUpdate(false);
     setSavedNotice(false);
     setValidationError('');
     setPendingSwitch(null);
@@ -423,53 +497,121 @@ export function SupportDataForm({
       {/* Compact Flush Workspace Bar (Matches Projects Hub & Performance KPI) */}
       <div className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0">
         <div className="w-full">
-          <div className="py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-              <label htmlFor="support-emp-select" className="text-xs font-medium text-slate-500">
-                Karyawan
-              </label>
-              {employees.length <= 1 ? (
-                <div className="px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50/70">
-                  {activeEmployee ? formatEmployeeLabel(activeEmployee, teamUsers) : '—'}
-                </div>
-              ) : (
-                <select
-                  id="support-emp-select"
-                  aria-label="Pilih Karyawan"
-                  value={activeEmployee}
-                  onChange={(e) => handleRequestSwitch('employee', e.target.value)}
-                  className="px-2.5 py-1.5 border border-slate-200/80 hover:border-slate-300 rounded-lg text-xs font-semibold text-slate-800 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer"
+          <div className="py-2 sm:py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2.5">
+            <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-2.5 min-w-0">
+              <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial">
+                <label
+                  htmlFor="support-emp-select"
+                  className="hidden sm:inline text-xs font-medium text-slate-500 shrink-0"
                 >
-                  {employees.map((emp) => (
-                    <option key={emp} value={emp}>
-                      {formatEmployeeLabel(emp, teamUsers)}
-                    </option>
-                  ))}
-                </select>
-              )}
+                  Karyawan
+                </label>
+                {employees.length <= 1 ? (
+                  <div className="px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50/70 truncate">
+                    {activeEmployee ? formatEmployeeLabel(activeEmployee, teamUsers) : '—'}
+                  </div>
+                ) : (
+                  <select
+                    id="support-emp-select"
+                    aria-label="Pilih Karyawan"
+                    value={activeEmployee}
+                    onChange={(e) => handleRequestSwitch('employee', e.target.value)}
+                    className="w-full sm:w-auto max-w-full px-2.5 py-1.5 border border-slate-200/80 hover:border-slate-300 rounded-lg text-xs font-semibold text-slate-800 bg-white focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer truncate"
+                  >
+                    {employees.map((emp) => (
+                      <option key={emp} value={emp}>
+                        {formatEmployeeLabel(emp, teamUsers)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
 
               <span className="hidden sm:inline text-slate-200" aria-hidden="true">
                 |
               </span>
-              <span className="text-xs font-semibold text-[#4338CA] tabular-nums">
+              <span className="hidden sm:inline text-xs font-semibold text-[#B91C26] tabular-nums whitespace-nowrap">
                 {selectedMonth} {selectedYear === 'All' ? 'Semua Tahun' : selectedYear}
               </span>
-              <span className="text-xs text-slate-400 tabular-nums">
+              <span className="hidden sm:inline text-xs text-slate-400 tabular-nums whitespace-nowrap">
                 ({filledMonthsCount}/12 bulan terisi)
+              </span>
+
+              {onExport && (
+                <div className="sm:hidden shrink-0">
+                  <ExportDropdown
+                    label="Export KPI"
+                    mobileLabel="Export"
+                    testId="support-toolbar-export-mobile"
+                    isExporting={isExporting}
+                    items={[
+                      {
+                        id: 'support-excel',
+                        label: 'Export IPP KPI (Excel)',
+                        description: 'Template IPP bulanan & tahunan',
+                        icon: 'excel',
+                        onClick: () => onExport('excel'),
+                      },
+                      {
+                        id: 'support-pdf',
+                        label: 'Export KPI (PDF)',
+                        description: 'Ringkasan skor karyawan aktif',
+                        icon: 'pdf',
+                        onClick: () => onExport('pdf'),
+                      },
+                    ]}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Compact mobile period status line (Row 2) */}
+            <div className="flex sm:hidden items-center justify-between gap-2 text-[11px] tabular-nums">
+              <span className="font-semibold text-[#B91C26]">
+                {selectedMonth} {selectedYear === 'All' ? 'Semua Tahun' : selectedYear}
+              </span>
+              <span className="text-slate-400">
+                {filledMonthsCount}/12 bulan terisi
               </span>
             </div>
 
-            <div className="hidden md:flex items-center gap-4 text-xs text-slate-500 tabular-nums">
-              <span>
-                Proyek selesai:{' '}
-                <strong className="font-semibold text-slate-800">{completedProjectsCount}</strong>
-              </span>
-              <span>
-                Cost Trial:{' '}
-                <strong className="font-semibold text-slate-800">
-                  {formatRupiah(totalCostTrialMonth)}
-                </strong>
-              </span>
+            <div className="hidden sm:flex items-center gap-3 sm:gap-4 shrink-0">
+              <div className="hidden lg:flex items-center gap-4 text-xs text-slate-500 tabular-nums">
+                <span>
+                  Proyek selesai:{' '}
+                  <strong className="font-semibold text-slate-800">{completedProjectsCount}</strong>
+                </span>
+                <span>
+                  Cost Trial:{' '}
+                  <strong className="font-semibold text-slate-800">
+                    {formatRupiah(totalCostTrialMonth)}
+                  </strong>
+                </span>
+              </div>
+              {onExport && (
+                <ExportDropdown
+                  label="Export KPI"
+                  mobileLabel="Export"
+                  testId="support-toolbar-export"
+                  isExporting={isExporting}
+                  items={[
+                    {
+                      id: 'support-excel',
+                      label: 'Export IPP KPI (Excel)',
+                      description: 'Template IPP bulanan & tahunan',
+                      icon: 'excel',
+                      onClick: () => onExport('excel'),
+                    },
+                    {
+                      id: 'support-pdf',
+                      label: 'Export KPI (PDF)',
+                      description: 'Ringkasan skor karyawan aktif',
+                      icon: 'pdf',
+                      onClick: () => onExport('pdf'),
+                    },
+                  ]}
+                />
+              )}
             </div>
           </div>
 
@@ -492,7 +634,7 @@ export function SupportDataForm({
                   className={cn(
                     'relative flex items-center gap-1.5 px-3 py-2 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none',
                     isSelected
-                      ? 'font-semibold text-[#4338CA]'
+                      ? 'font-semibold text-[#B91C26]'
                       : 'font-medium text-slate-500 hover:text-slate-800'
                   )}
                 >
@@ -507,7 +649,7 @@ export function SupportDataForm({
                   {isSelected && (
                     <span
                       aria-hidden="true"
-                      className="absolute inset-x-2 bottom-0 h-[2px] bg-[#5B52F0] rounded-full"
+                      className="absolute inset-x-2 bottom-0 h-[2px] bg-[#D9232E] rounded-full"
                     />
                   )}
                 </button>
@@ -520,6 +662,28 @@ export function SupportDataForm({
       {/* Main Scrollable Full-Width Workspace Canvas */}
       <div className="flex-1 overflow-y-auto min-h-0 px-4 sm:px-6 py-4 sm:py-5">
         <div className="w-full space-y-5">
+          {hasRemoteUpdate && isDirty && (
+            <div
+              role="status"
+              data-testid="support-remote-update-banner"
+              className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2 text-xs font-medium text-amber-900">
+                <RefreshCw className="w-4 h-4 text-[#D9232E] shrink-0" />
+                <span>
+                  Data bulan ini diperbarui di server oleh pengguna lain. Draft Anda tetap aman—muat ulang data terbaru atau lanjut simpan perubahan Anda.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleReset}
+                className="px-2.5 py-1 bg-white border border-amber-300 text-amber-800 text-xs font-semibold rounded-md hover:bg-amber-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Muat Data Terbaru
+              </button>
+            </div>
+          )}
+
           {pendingSwitch && isDirty && (
             <div
               role="alert"
@@ -604,7 +768,7 @@ export function SupportDataForm({
                             Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0))
                           )
                         }
-                        className="w-20 px-2.5 py-1.5 border border-slate-200 rounded-lg text-sm font-bold text-slate-900 bg-white tabular-nums focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
+                        className="w-20 px-2.5 py-1.5 border border-slate-200 rounded-lg text-sm font-bold text-slate-900 bg-white tabular-nums focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15"
                       />
                       <span className="text-xs font-medium text-slate-500">/ 100</span>
                     </div>
@@ -634,7 +798,7 @@ export function SupportDataForm({
                     )}
                   </div>
                   <div className="text-right tabular-nums">
-                    <div className="text-xs font-semibold text-[#4338CA]">
+                    <div className="text-xs font-semibold text-[#B91C26]">
                       {(behaviorAverage * 0.2).toFixed(1)} / 20
                     </div>
                     <div className="text-[11px] text-slate-400">Rata-rata {behaviorAverage}%</div>
@@ -672,7 +836,7 @@ export function SupportDataForm({
                               if (!canEditBehavior) return;
                               handleBehaviorChange(key, e.target.value);
                             }}
-                            className="w-20 px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-right tabular-nums text-slate-800 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
+                            className="w-20 px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-semibold text-right tabular-nums text-slate-800 bg-white focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                           />
                           <span className="text-xs text-slate-400 font-medium w-3">%</span>
                         </div>
@@ -708,7 +872,7 @@ export function SupportDataForm({
                       ];
                       handleDraftChange('kaizenEntries', newEntries);
                     }}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4338CA] hover:bg-[#E4E7FF] bg-[#EEF0FF] px-3 py-1.5 rounded-lg transition-colors shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B91C26] hover:bg-[#FEE2E2] bg-[#FEF2F2] px-3 py-1.5 rounded-lg transition-colors shrink-0 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Tambah Kaizen
@@ -761,7 +925,7 @@ export function SupportDataForm({
                                 );
                                 handleDraftChange('kaizenEntries', next);
                               }}
-                              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 bg-white"
+                              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 bg-white"
                               rows={2}
                               placeholder="Jelaskan perbaikan yang dilakukan..."
                             />
@@ -778,7 +942,7 @@ export function SupportDataForm({
                                 );
                                 handleDraftChange('kaizenEntries', next);
                               }}
-                              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 bg-white"
+                              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 bg-white"
                               rows={2}
                               placeholder="Dampak terhadap waktu, biaya, atau kualitas..."
                             />
@@ -811,7 +975,7 @@ export function SupportDataForm({
                       ];
                       handleDraftChange('slaEntries', newEntries);
                     }}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4338CA] hover:bg-[#E4E7FF] bg-[#EEF0FF] px-3 py-1.5 rounded-lg transition-colors shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B91C26] hover:bg-[#FEE2E2] bg-[#FEF2F2] px-3 py-1.5 rounded-lg transition-colors shrink-0 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Tambah Tugas SLA
@@ -843,7 +1007,7 @@ export function SupportDataForm({
                               );
                               handleDraftChange('slaEntries', next);
                             }}
-                            className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 bg-white"
+                            className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 bg-white"
                             rows={2}
                             placeholder="Tuliskan rincian tugas SLA..."
                           />
@@ -908,7 +1072,7 @@ export function SupportDataForm({
                       if (proj) handleAddCostTrial(proj);
                       e.target.value = '';
                     }}
-                    className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 bg-white hover:border-slate-300 focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer max-w-[260px]"
+                    className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 bg-white hover:border-slate-300 focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer max-w-[260px]"
                   >
                     <option value="">
                       + Pilih Proyek Selesai ({completedProjectsInMonth.length})
@@ -924,7 +1088,7 @@ export function SupportDataForm({
                 <button
                   type="button"
                   onClick={() => handleAddCostTrial()}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4338CA] hover:bg-[#E4E7FF] bg-[#EEF0FF] px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B91C26] hover:bg-[#FEE2E2] bg-[#FEF2F2] px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Tambah Cost Trial
@@ -1018,7 +1182,7 @@ export function SupportDataForm({
                                     }))
                                   }
                                   placeholder="Nama Proyek / Tugas Trial *"
-                                  className="flex-1 min-w-[200px] px-2.5 py-1.5 border border-slate-200 rounded-md bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15"
+                                  className="flex-1 min-w-[200px] px-2.5 py-1.5 border border-slate-200 rounded-md bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15"
                                 />
                               </div>
                             </td>
@@ -1027,7 +1191,7 @@ export function SupportDataForm({
                               <button
                                 type="button"
                                 onClick={() => toggleExpandTrial(entry.id)}
-                                className="text-xs font-medium text-[#5B52F0] hover:text-[#4338CA] cursor-pointer"
+                                className="text-xs font-medium text-[#D9232E] hover:text-[#B91C26] cursor-pointer"
                               >
                                 {entry.materials.length} bahan{' '}
                                 {isExpanded ? '(tutup)' : '(rincian)'}
@@ -1092,7 +1256,7 @@ export function SupportDataForm({
                                                 })
                                               }
                                               placeholder="Contoh: Bawang Putih / Botol PET"
-                                              className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-slate-800 focus:outline-none focus:border-[#5B52F0]"
+                                              className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-slate-800 focus:outline-none focus:border-[#D9232E]"
                                             />
                                           </td>
                                           <td className="py-1.5 px-1.5">
@@ -1109,7 +1273,7 @@ export function SupportDataForm({
                                                 )
                                               }
                                               placeholder="0"
-                                              className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-center tabular-nums text-slate-800 focus:outline-none focus:border-[#5B52F0]"
+                                              className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-center tabular-nums text-slate-800 focus:outline-none focus:border-[#D9232E]"
                                             />
                                           </td>
                                           <td className="py-1.5 px-1.5">
@@ -1123,7 +1287,7 @@ export function SupportDataForm({
                                                 })
                                               }
                                               placeholder="kg / pcs"
-                                              className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-center text-slate-800 focus:outline-none focus:border-[#5B52F0]"
+                                              className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-center text-slate-800 focus:outline-none focus:border-[#D9232E]"
                                             />
                                           </td>
                                           <td className="py-1.5 px-1.5">
@@ -1147,7 +1311,7 @@ export function SupportDataForm({
                                                 );
                                               }}
                                               placeholder="0"
-                                              className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-right tabular-nums text-slate-800 focus:outline-none focus:border-[#5B52F0]"
+                                              className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-right tabular-nums text-slate-800 focus:outline-none focus:border-[#D9232E]"
                                             />
                                           </td>
                                           <td className="py-1.5 px-1.5">
@@ -1164,7 +1328,7 @@ export function SupportDataForm({
                                                   ),
                                                 })
                                               }
-                                              className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white text-xs font-semibold text-right tabular-nums text-slate-900 focus:outline-none focus:border-[#5B52F0]"
+                                              className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white text-xs font-semibold text-right tabular-nums text-slate-900 focus:outline-none focus:border-[#D9232E]"
                                             />
                                           </td>
                                           <td className="py-1.5 px-1.5">
@@ -1178,7 +1342,7 @@ export function SupportDataForm({
                                                 })
                                               }
                                               placeholder="Opsional (Free / Lab)"
-                                              className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-slate-700 focus:outline-none focus:border-[#5B52F0]"
+                                              className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white text-xs text-slate-700 focus:outline-none focus:border-[#D9232E]"
                                             />
                                           </td>
                                           <td className="py-1.5 pl-1 text-right">
@@ -1266,7 +1430,7 @@ export function SupportDataForm({
               type="button"
               disabled={!isDirty || isSaving}
               onClick={handleSave}
-              className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] disabled:bg-slate-300 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#D9232E] hover:bg-[#B91C26] disabled:bg-slate-300 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               {isSaving ? 'Menyimpan...' : 'Simpan Data'}

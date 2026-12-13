@@ -299,7 +299,7 @@ export function ExcelImportModal({
                 id="import-target-section"
                 value={targetSection}
                 onChange={(e) => setTargetSection(e.target.value as WorkSection)}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/20 focus:border-[#5B52F0]"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20 focus:border-[#D9232E]"
               >
                 {allowedWorkSections.map((sec) => (
                   <option key={sec} value={sec}>
@@ -323,7 +323,7 @@ export function ExcelImportModal({
                 maxLength={4}
                 value={defaultYear}
                 onChange={(e) => setDefaultYear(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/20 focus:border-[#5B52F0]"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20 focus:border-[#D9232E]"
               />
             </div>
 
@@ -338,7 +338,7 @@ export function ExcelImportModal({
                 id="import-mode-select"
                 value={importMode}
                 onChange={(e) => setImportMode(e.target.value as ExcelImportMode)}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/20 focus:border-[#5B52F0]"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20 focus:border-[#D9232E]"
               >
                 <option value="merge">Merge / Update per Kode</option>
                 <option value="replace">Ganti Data Section &amp; Tahun</option>
@@ -353,7 +353,7 @@ export function ExcelImportModal({
                 type="checkbox"
                 checked={normalizeCodePrefix}
                 onChange={(e) => setNormalizeCodePrefix(e.target.checked)}
-                className="rounded border-slate-300 text-[#5B52F0] focus:ring-[#5B52F0]"
+                className="rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E]"
               />
               <span>
                 Seragamkan awalan kode ke{' '}
@@ -366,7 +366,7 @@ export function ExcelImportModal({
                 type="checkbox"
                 checked={treatHoldNotesAsHold}
                 onChange={(e) => setTreatHoldNotesAsHold(e.target.checked)}
-                className="rounded border-slate-300 text-[#5B52F0] focus:ring-[#5B52F0]"
+                className="rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E]"
               />
               <span>Tandai catatan &ldquo;Hold on&rdquo; sebagai Hold/Cancel</span>
             </label>
@@ -376,7 +376,7 @@ export function ExcelImportModal({
                 type="checkbox"
                 checked={fillCompletedActualDates}
                 onChange={(e) => setFillCompletedActualDates(e.target.checked)}
-                className="rounded border-slate-300 text-[#5B52F0] focus:ring-[#5B52F0]"
+                className="rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E]"
               />
               <span>Isi tanggal aktual tahap selesai mengikuti target (KPI)</span>
             </label>
@@ -386,7 +386,7 @@ export function ExcelImportModal({
                 type="checkbox"
                 checked={fixObviousYearTypos}
                 onChange={(e) => setFixObviousYearTypos(e.target.checked)}
-                className="rounded border-slate-300 text-[#5B52F0] focus:ring-[#5B52F0]"
+                className="rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E]"
               />
               <span>Perbaiki otomatis typo tahun (mis. 2025 &rarr; {defaultYear})</span>
             </label>
@@ -400,8 +400,8 @@ export function ExcelImportModal({
             className={cn(
               'border-2 border-dashed rounded-xl p-5 text-center transition-colors',
               isDragging
-                ? 'border-[#5B52F0] bg-[#EEF0FF]/70'
-                : 'border-slate-200 hover:border-[#5B52F0]/50 bg-slate-50/50'
+                ? 'border-[#D9232E] bg-[#FEF2F2]/70'
+                : 'border-slate-200 hover:border-[#D9232E]/50 bg-slate-50/50'
             )}
           >
             <input
@@ -413,7 +413,7 @@ export function ExcelImportModal({
               className="hidden"
             />
             <div className="flex flex-col items-center gap-2">
-              <div className="w-10 h-10 rounded-full bg-[#EEF0FF] text-[#5B52F0] flex items-center justify-center">
+              <div className="w-10 h-10 rounded-full bg-[#FEF2F2] text-[#D9232E] flex items-center justify-center">
                 <Upload className="w-5 h-5" />
               </div>
               {fileName ? (
@@ -422,7 +422,7 @@ export function ExcelImportModal({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="text-xs font-semibold text-[#5B52F0] hover:underline"
+                    className="text-xs font-semibold text-[#D9232E] hover:underline"
                   >
                     Ganti file Excel lain (atau seret file ke sini)
                   </button>
@@ -438,7 +438,7 @@ export function ExcelImportModal({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold transition-colors"
+                    className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold transition-colors"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     Pilih File Excel
@@ -450,7 +450,7 @@ export function ExcelImportModal({
 
           {/* Parsing / Error States */}
           {isParsing && (
-            <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-medium text-indigo-700">
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-medium text-amber-700">
               Mendeteksi kolom header, tanggal tahap SLA, warna/teks status, dan catatan...
             </div>
           )}
@@ -468,7 +468,7 @@ export function ExcelImportModal({
               {/* Detected Structure Bar */}
               <div className="p-3 rounded-xl bg-[#F8F9FC] border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <div className="flex items-center gap-2 text-slate-700 min-w-0">
-                  <Info className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
+                  <Info className="w-3.5 h-3.5 text-[#D9232E] shrink-0" />
                   <span className="font-semibold text-slate-900">
                     {preview.detectedFormat === 'timeline_sla'
                       ? `Timeline SLA (${preview.detectedStageCount} kolom tahap)`
@@ -518,9 +518,9 @@ export function ExcelImportModal({
                     {preview.summary.holdCount}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/40">
-                  <div className="text-[10px] font-semibold text-indigo-700 uppercase">Extend</div>
-                  <div className="text-base font-bold text-indigo-700 tabular-nums">
+                <div className="p-2.5 rounded-xl border border-amber-200/80 bg-amber-50/40">
+                  <div className="text-[10px] font-semibold text-amber-700 uppercase">Extend</div>
+                  <div className="text-base font-bold text-amber-700 tabular-nums">
                     {preview.summary.extendRowCount}
                   </div>
                 </div>
@@ -656,7 +656,7 @@ export function ExcelImportModal({
               type="button"
               onClick={handleConfirm}
               disabled={!preview || preview.projects.length === 0 || isParsing || isImporting}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#5B52F0] hover:bg-[#4C43DB] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               {isImporting

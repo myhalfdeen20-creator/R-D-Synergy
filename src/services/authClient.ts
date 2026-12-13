@@ -6,6 +6,7 @@ const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '
 
 // Session Bearer token lives strictly in JS memory (never persisted to localStorage/sessionStorage)
 let memoryAuthToken: string | null = null;
+let latestAuthSyncRevision: string | null = null;
 
 export function setAuthToken(token: string | null): void {
   memoryAuthToken = token;
@@ -13,6 +14,12 @@ export function setAuthToken(token: string | null): void {
 
 export function getAuthToken(): string | null {
   return memoryAuthToken;
+}
+
+export function consumeLatestAuthSyncRevision(): string | null {
+  const rev = latestAuthSyncRevision;
+  latestAuthSyncRevision = null;
+  return rev;
 }
 
 export interface LoginResponse {
@@ -151,9 +158,12 @@ export async function fetchDatabaseUsers(): Promise<UserAccount[]> {
 }
 
 export async function syncDatabaseUsers(users: UserAccount[]): Promise<UserAccount[]> {
-  const data = await apiRequest<{ users: UserAccount[] }>('/api/users', {
+  const data = await apiRequest<{ users: UserAccount[]; revision?: string }>('/api/users', {
     method: 'PUT',
     body: { users },
   });
+  if (typeof data.revision === 'string' && data.revision.trim()) {
+    latestAuthSyncRevision = data.revision.trim();
+  }
   return data.users;
 }

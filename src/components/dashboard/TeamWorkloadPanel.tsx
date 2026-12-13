@@ -211,13 +211,13 @@ export function TeamWorkloadPanel({
                           onClick={() => onInspectPIC(row.picKey, row.section)}
                           className="flex items-center gap-2.5 text-left focus:outline-none cursor-pointer"
                         >
-                          <div className="w-7 h-7 rounded-full bg-slate-100 text-slate-700 group-hover:bg-[#EEF0FF] group-hover:text-[#4338CA] text-[11px] font-semibold flex items-center justify-center shrink-0 transition-colors">
+                          <div className="w-7 h-7 rounded-full bg-slate-100 text-slate-700 group-hover:bg-[#FEF2F2] group-hover:text-[#B91C26] text-[11px] font-semibold flex items-center justify-center shrink-0 transition-colors">
                             {row.initials}
                           </div>
                           <div className="min-w-0">
-                            <div className="text-[13px] font-medium text-slate-900 group-hover:text-[#5B52F0] transition-colors flex items-center gap-1">
+                            <div className="text-[13px] font-medium text-slate-900 group-hover:text-[#D9232E] transition-colors flex items-center gap-1">
                               <span className="truncate">{row.fullName}</span>
-                              <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 text-[#5B52F0] transition-opacity shrink-0" />
+                              <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 text-[#D9232E] transition-opacity shrink-0" />
                             </div>
                             <div className="text-[11px] text-slate-500 tabular-nums">
                               {row.picKey} · {row.section} · {row.totalProjects} total

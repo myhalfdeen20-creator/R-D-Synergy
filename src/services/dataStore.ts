@@ -82,7 +82,7 @@ export interface DataStoreAdapter {
   listKPIDocs(filter?: KPIQueryFilter): Promise<EmployeeYearKPIDoc[]>;
   /** Reads lightweight `meta/years` doc (1 read total — NEVER scans projects/KPIs collections) */
   listAvailableYears(user?: UserAccount): Promise<string[]>;
-  getYearsMetadata(): Promise<YearsMetadataDoc>;
+  getYearsMetadata(options?: { light?: boolean }): Promise<YearsMetadataDoc>;
   /** Aggregates active & closed project counts per PIC across ALL years (use sparingly; prefer getPicProjectCounts for single member) */
   getAllProjectCountsByPic(): Promise<Record<string, PicProjectCounts>>;
   /** Quota-friendly targeted count for a single PIC across all years (maps to Firestore getCountFromServer) */
@@ -97,6 +97,8 @@ export interface DataStoreAdapter {
 
   /** Quota-friendly 1-row revision watermark check (`GET /api/sync`) for auto-sync */
   getSyncRevision?(): Promise<string>;
+  /** Consumes the sync revision piggybacked on the most recent mutation response (avoids extra GET /api/sync round-trip) */
+  consumeLatestMutationRevision?(): string | null;
 
   // Granular 1-write CRUD (NEVER overwrites whole collection in Firestore)
   createProject(project: Project): Promise<Project>;
@@ -123,6 +125,8 @@ export interface DataStoreAdapter {
     importedProjects: Project[],
     options: { mode: ExcelImportMode; section: WorkSection; year: string }
   ): Promise<{ added: number; updated: number; total: number }>;
+  /** Persists yearly JSON backup timestamps in shared backend metadata so backup status syncs across devices */
+  recordBackupHistory?(year: string, availableYears?: string[]): Promise<Record<string, string>>;
 
   // Single-doc team directory (1 Firestore read for whole R&D department) & handover batch
   loadTeamDirectory(): UserAccount[];
@@ -161,12 +165,10 @@ function getDefaultStorage(): StorageBackend {
   };
 }
 
-let lazyDefaultSeedPromise: Promise<Project[]> | null = null;
+// Production seeds live strictly on the server (D1 / SQLite). Keeping the client fallback empty
+// prevents Vite from bundling the 210+ KB mockProjects dataset into client dist/.
 async function loadDefaultSeedProjects(): Promise<Project[]> {
-  if (!lazyDefaultSeedPromise) {
-    lazyDefaultSeedPromise = import('../data').then((mod) => mod.mockProjects);
-  }
-  return lazyDefaultSeedPromise;
+  return [];
 }
 
 export const FIRESTORE_BATCH_LIMIT = 450;

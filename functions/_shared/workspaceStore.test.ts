@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createNodeSqliteD1Adapter } from '../../server/sqliteD1Adapter';
 import { Project } from '../../src/types';
-import { loginWithPassword } from './authStore';
+import { loginWithPassword, syncUsersDirectory } from './authStore';
 import {
   addWorkspaceCustomYear,
   checkDuplicateWorkspaceProjectCode,
@@ -11,12 +11,14 @@ import {
   deleteWorkspaceProject,
   deleteWorkspaceYear,
   getWorkspacePicProjectCounts,
+  getWorkspaceSyncRevision,
   getWorkspaceYearsMetadata,
   handoverWorkspaceActiveProjects,
   importWorkspaceProjects,
   listWorkspaceActivityLogs,
   listWorkspaceKPIs,
   listWorkspaceProjects,
+  recordWorkspaceBackupHistory,
   restoreWorkspaceYearlyBackup,
   saveWorkspaceEmployeeMonthKPI,
   updateWorkspaceProject,
@@ -325,3 +327,162 @@ test('workspaceStore handles Excel import, custom years, handover, backup restor
   assert.equal(logs.ok, true);
   assert.equal(logs.data?.logs.length, 4);
 });
+
+test('workspaceStore syncs backup history in D1, bumps workspace_rev on team sync, and isolates scoped imports', async () => {
+  const db = createTestDb();
+  const managerLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  assert.equal(managerLogin.ok, true);
+  const token = managerLogin.data!.token;
+
+  // Create a 2026 NPL project and a 2027 MTPP project
+  await createWorkspaceProject(db, {
+    bearerToken: token,
+    project: makeSampleProject({
+      id: 'npl-2026',
+      kodeProject: 'NPL26-01',
+      section: 'NPL',
+      year: '2026',
+      targetPenyelesaian: '2026-06-01',
+      pic: 'JAFAR',
+    }),
+    seedProjects: [],
+  });
+  await createWorkspaceProject(db, {
+    bearerToken: token,
+    project: makeSampleProject({
+      id: 'mtpp-2027',
+      kodeProject: 'MTPP27-01',
+      section: 'MTPP',
+      year: '2027',
+      targetPenyelesaian: '2027-06-01',
+      pic: 'YUDI',
+    }),
+    seedProjects: [],
+  });
+
+  // Replace-import into MTPP 2026 must NOT touch NPL 2026 or MTPP 2027
+  const imp = await importWorkspaceProjects(db, {
+    bearerToken: token,
+    section: 'MTPP',
+    year: '2026',
+    mode: 'replace',
+    projects: [
+      makeSampleProject({
+        id: 'mtpp-2026-new',
+        kodeProject: 'MTPP26-NEW',
+        section: 'MTPP',
+        year: '2026',
+        targetPenyelesaian: '2026-09-01',
+        pic: 'YUDI',
+      }),
+    ],
+    seedProjects: [],
+  });
+  assert.equal(imp.ok, true);
+  const allProjects = await listWorkspaceProjects(db, {
+    bearerToken: token,
+    year: 'All',
+    seedProjects: [],
+  });
+  assert.equal(allProjects.ok, true);
+  assert.deepEqual(
+    allProjects.data!.projects.map((p) => p.id).sort(),
+    ['mtpp-2026-new', 'mtpp-2027', 'npl-2026']
+  );
+
+  // Record backup history for 2026 & 2027 and verify it surfaces via getWorkspaceYearsMetadata (light & full)
+  const rec26 = await recordWorkspaceBackupHistory(db, {
+    bearerToken: token,
+    year: '2026',
+    seedProjects: [],
+  });
+  assert.equal(rec26.ok, true);
+  assert.ok(rec26.data?.backupHistory['2026']);
+
+  const rec27 = await recordWorkspaceBackupHistory(db, {
+    bearerToken: token,
+    year: '2027',
+    seedProjects: [],
+  });
+  assert.equal(rec27.ok, true);
+  assert.ok(rec27.data?.backupHistory['2027']);
+
+  const lightMeta = await getWorkspaceYearsMetadata(db, {
+    bearerToken: token,
+    light: true,
+    seedProjects: [],
+  });
+  assert.equal(lightMeta.ok, true);
+  assert.ok(lightMeta.data?.metadata.backupHistory?.['2026']);
+  assert.ok(lightMeta.data?.metadata.backupHistory?.['2027']);
+
+  // Deleting 2027 clears 2027 from backupHistory while keeping 2026
+  const del27 = await deleteWorkspaceYear(db, {
+    bearerToken: token,
+    year: '2027',
+    seedProjects: [],
+  });
+  assert.equal(del27.ok, true);
+
+  const fullMeta = await getWorkspaceYearsMetadata(db, {
+    bearerToken: token,
+    light: false,
+    seedProjects: [],
+  });
+  assert.equal(fullMeta.ok, true);
+  assert.ok(fullMeta.data?.metadata.backupHistory?.['2026']);
+  assert.equal(fullMeta.data?.metadata.backupHistory?.['2027'], undefined);
+
+  // Updating Team Directory via syncUsersDirectory must bump workspace_rev so other clients sync
+  const revBefore = await getWorkspaceSyncRevision(db, {
+    bearerToken: token,
+  });
+  assert.equal(revBefore.ok, true);
+
+  const usersBefore = await db.prepare('SELECT id FROM users').all<{ id: string }>();
+  assert.ok(usersBefore.results.length > 0);
+  const currentUsers = await listWorkspaceProjects(db, {
+    bearerToken: token,
+    year: '2026',
+    seedProjects: [],
+  });
+  assert.equal(currentUsers.ok, true);
+
+  const dirBefore = await syncUsersDirectory(db, {
+    bearerToken: token,
+    users: [
+      {
+        id: 'dyah-tantri',
+        fullName: 'Dyah Tantri Fridahni',
+        picKey: 'DYAH',
+        role: 'Manager R&D',
+        section: 'All',
+        title: 'Manager R&D',
+        initials: 'DT',
+        status: 'active',
+        username: 'dyah',
+      },
+      {
+        id: 'melia-trirachma',
+        fullName: 'Melia Trirachma',
+        picKey: 'MELIA',
+        role: 'Section Head',
+        section: 'MTPP',
+        title: 'Section Head · MTPP Updated',
+        initials: 'MT',
+        status: 'active',
+        username: 'melia',
+      },
+    ],
+  });
+  assert.equal(dirBefore.ok, true);
+  assert.ok(dirBefore.data?.revision);
+  assert.notEqual(dirBefore.data?.revision, revBefore.data?.revision);
+
+  const revAfter = await getWorkspaceSyncRevision(db, {
+    bearerToken: token,
+  });
+  assert.equal(revAfter.ok, true);
+  assert.equal(revAfter.data?.revision, dirBefore.data?.revision);
+});
+

@@ -11,41 +11,15 @@ import {
 } from 'lucide-react';
 import { UserAccount } from '../types';
 import { loginWithCredentials } from '../services/authClient';
-import studioBackdrop from '../assets/images/hokben_rnd_studio_1796967139676.jpg';
+import studioBackdrop from '../assets/images/hokben_rnd_studio.webp';
+import { HokBenEmblem } from './HokBenEmblem';
 
 interface LoginScreenProps {
   onLoginSuccess: (user: UserAccount) => void;
 }
 
-const HOKBEN_LOGO_SRC = '/assets/aistudio/image_98837b8e.png';
-
 function HokBenCorporateEmblem({ size = 'md' }: { size?: 'sm' | 'md' }) {
-  const [logoFailed, setLogoFailed] = useState(false);
-  const sizeClass = size === 'sm' ? 'w-9 h-9' : 'w-12 h-12';
-  const fallbackBoxClass = size === 'sm' ? 'w-9 h-9 rounded-full text-xs' : 'w-12 h-12 rounded-full text-sm';
-
-  if (logoFailed) {
-    return (
-      <div
-        aria-hidden="true"
-        className={`${fallbackBoxClass} bg-[#FDB913] text-[#181614] font-extrabold tracking-tight flex items-center justify-center relative overflow-hidden shrink-0 shadow-xs`}
-      >
-        <span className="relative z-10 leading-none">HB</span>
-        <span className="absolute bottom-0 inset-x-0 h-1.5 bg-[#D9232E]" />
-      </div>
-    );
-  }
-
-  return (
-    <img
-      src={HOKBEN_LOGO_SRC}
-      alt="Logo HokBen"
-      onError={() => setLogoFailed(true)}
-      className={`${sizeClass} rounded-full object-contain shrink-0 select-none ${
-        size === 'md' ? 'ring-2 ring-white/20 shadow-md' : 'shadow-xs'
-      }`}
-    />
-  );
+  return <HokBenEmblem size={size} variant={size === 'md' ? 'dark' : 'light'} />;
 }
 
 export function LoginScreen({ onLoginSuccess }: LoginScreenProps) {

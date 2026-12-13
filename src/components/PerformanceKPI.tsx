@@ -1,8 +1,17 @@
-import React, { useMemo, useEffect } from 'react';
-import { FileSpreadsheet } from 'lucide-react';
+import React, { useMemo, useEffect, useRef, useState, useCallback } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Project, EmployeeSupportData, UserAccount } from '../types';
 import { buildCumulativeMonthlyKPI, cn, getMasterPICs, MONTHS } from '../utils';
 import { formatEmployeeLabel } from '../auth/users';
+import { ExportDropdown, ExportDropdownItem } from './ExportDropdown';
+import {
+  KPIPeriodRange,
+  KPIQuarterId,
+  KPI_PERIOD_MONTHS,
+  KPI_QUARTER_MONTHS,
+  getQuarterForMonthIndex,
+  selectDefaultEmployeeWithData,
+} from '../utils/kpiViewHelpers';
 
 interface PerformanceKPIProps {
   projects: Project[];
@@ -13,26 +22,125 @@ interface PerformanceKPIProps {
   allowedEmployees?: string[];
   teamUsers?: UserAccount[];
   onOpenIPPExport?: () => void;
+  onExport?: (format: 'excel' | 'pdf') => void;
+  isExporting?: boolean;
 }
 
-type PeriodRange = 'ALL' | 'Q1' | 'Q2' | 'Q3' | 'Q4' | 'H1' | 'H2';
+type IndicatorKey =
+  | 'timeline'
+  | 'benefit'
+  | 'sensoric'
+  | 'speed'
+  | 'prod'
+  | 'imp'
+  | 'sla'
+  | 'comp'
+  | 'basic'
+  | 'doc'
+  | 'resp'
+  | 'pos'
+  | 'exc'
+  | 'compas'
+  | 'team';
 
-const PERIOD_MONTHS: Record<PeriodRange, string[]> = {
-  ALL: MONTHS,
-  Q1: ['Jan', 'Feb', 'Mar'],
-  Q2: ['Apr', 'May', 'Jun'],
-  Q3: ['Jul', 'Aug', 'Sep'],
-  Q4: ['Oct', 'Nov', 'Dec'],
-  H1: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'],
-  H2: ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+interface IndicatorGroup {
+  id: string;
+  section: 'goals' | 'behavior';
+  title: string;
+  weightLabel: string;
+  items: { label: string; weight: string; mobileWeight?: string; k: IndicatorKey }[];
+}
+
+const INDICATOR_GROUPS: IndicatorGroup[] = [
+  {
+    id: 'business-result',
+    section: 'goals',
+    title: 'Business Result',
+    weightLabel: '50%',
+    items: [
+      { label: 'Timeline Accuracy', weight: '15%', k: 'timeline' },
+      { label: 'Benefit', weight: '15%', k: 'benefit' },
+      { label: 'Sensoric Test level', weight: '10%', k: 'sensoric' },
+      { label: 'Speed', weight: '10%', k: 'speed' },
+    ],
+  },
+  {
+    id: 'productivity',
+    section: 'goals',
+    title: 'Productivity',
+    weightLabel: '20%',
+    items: [
+      { label: 'Productivity level', weight: '10%', k: 'prod' },
+      { label: 'Improvement level', weight: '5%', k: 'imp' },
+      { label: 'SLA', weight: '5%', k: 'sla' },
+    ],
+  },
+  {
+    id: 'business-process',
+    section: 'goals',
+    title: 'Business Process',
+    weightLabel: '30%',
+    items: [
+      { label: 'Sistem Compliance', weight: '10%', k: 'comp' },
+      { label: 'Basic Principle', weight: '10%', k: 'basic' },
+      { label: 'Documentation', weight: '10%', k: 'doc' },
+    ],
+  },
+  {
+    id: 'behavior',
+    section: 'behavior',
+    title: 'Behavior Review',
+    weightLabel: '20%',
+    items: [
+      { label: 'Responsiveness', weight: '20% (of 20%)', mobileWeight: '4%', k: 'resp' },
+      { label: 'Positivity', weight: '20% (of 20%)', mobileWeight: '4%', k: 'pos' },
+      { label: 'Excellence', weight: '20% (of 20%)', mobileWeight: '4%', k: 'exc' },
+      { label: 'Compassion', weight: '20% (of 20%)', mobileWeight: '4%', k: 'compas' },
+      { label: 'Teamwork', weight: '20% (of 20%)', mobileWeight: '4%', k: 'team' },
+    ],
+  },
+];
+
+const PERIOD_TAB_META: { id: KPIPeriodRange; label: string; title: string }[] = [
+  { id: 'ALL', label: 'Full Year', title: 'Setahun penuh (Jan–Des), skor kumulatif YTD' },
+  { id: 'Q1', label: 'Q1', title: 'Kuartal 1 (Jan–Mar), skor kumulatif YTD' },
+  { id: 'Q2', label: 'Q2', title: 'Kuartal 2 (Apr–Jun), skor kumulatif YTD' },
+  { id: 'Q3', label: 'Q3', title: 'Kuartal 3 (Jul–Sep), skor kumulatif YTD' },
+  { id: 'Q4', label: 'Q4', title: 'Kuartal 4 (Okt–Des), skor kumulatif YTD' },
+  { id: 'H1', label: 'H1', title: 'Semester 1 (Jan–Jun), skor kumulatif YTD' },
+  { id: 'H2', label: 'H2', title: 'Semester 2 (Jul–Des), skor kumulatif YTD' },
+];
+
+const QUARTER_LABELS: Record<KPIQuarterId, string> = {
+  Q1: 'Jan–Mar',
+  Q2: 'Apr–Jun',
+  Q3: 'Jul–Sep',
+  Q4: 'Okt–Des',
 };
 
 function getAchColorClass(rawAch: string): string {
   const num = parseFloat(String(rawAch).replace(/[^0-9.-]/g, ''));
   if (Number.isNaN(num) || num <= 0) return 'text-slate-400 font-normal';
-  if (num >= 80) return 'text-emerald-700 font-medium';
-  if (num >= 50) return 'text-amber-700 font-medium';
-  return 'text-rose-600 font-medium';
+  if (num >= 80) return 'text-emerald-700 font-semibold';
+  if (num >= 50) return 'text-amber-700 font-semibold';
+  return 'text-rose-600 font-semibold';
+}
+
+function getScoreTone(score: number): {
+  text: string;
+  bar: string;
+  label: string;
+} {
+  if (score >= 80) {
+    return { text: 'text-emerald-700', bar: 'bg-emerald-500', label: 'Memenuhi Target' };
+  }
+  if (score >= 60) {
+    return { text: 'text-amber-700', bar: 'bg-[#FDB913]', label: 'Cukup' };
+  }
+  if (score > 0) {
+    return { text: 'text-[#B91C26]', bar: 'bg-[#D9232E]', label: 'Perlu Perbaikan' };
+  }
+  return { text: 'text-slate-400', bar: 'bg-slate-200', label: 'Belum Ada Data' };
 }
 
 export function PerformanceKPI({
@@ -44,51 +152,121 @@ export function PerformanceKPI({
   allowedEmployees,
   teamUsers,
   onOpenIPPExport,
+  onExport,
+  isExporting = false,
 }: PerformanceKPIProps) {
-  const [periodRange, setPeriodRange] = React.useState<PeriodRange>('ALL');
+  const currentMonthIdx = new Date().getMonth();
+  const currentMonthName = MONTHS[currentMonthIdx] || 'Jan';
+
+  // Desktop period filter
+  const [periodRange, setPeriodRange] = useState<KPIPeriodRange>('ALL');
+  // Mobile card view state (1 month or 1 quarter)
+  const [mobileMode, setMobileMode] = useState<'month' | 'quarter'>('month');
+  const [mobileMonth, setMobileMonth] = useState<string>(currentMonthName);
+  const [mobileQuarter, setMobileQuarter] = useState<KPIQuarterId>(() =>
+    getQuarterForMonthIndex(currentMonthIdx)
+  );
+
+  // Sticky column horizontal scroll shadow state (Desktop table)
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const [isScrolledX, setIsScrolledX] = useState(false);
+
   const employees = useMemo(
-    () => (allowedEmployees && allowedEmployees.length > 0 ? allowedEmployees : getMasterPICs(projects)),
+    () =>
+      allowedEmployees && allowedEmployees.length > 0
+        ? allowedEmployees
+        : getMasterPICs(projects),
     [allowedEmployees, projects]
   );
-  const visibleMonths = PERIOD_MONTHS[periodRange];
-  const currentMonthName = MONTHS[new Date().getMonth()];
+
+  const smartDefaultEmployee = useMemo(
+    () =>
+      selectDefaultEmployeeWithData({
+        employees,
+        projects,
+        manualKPIs,
+        selectedYear,
+      }),
+    [employees, projects, manualKPIs, selectedYear]
+  );
+
+  const visibleMonths = KPI_PERIOD_MONTHS[periodRange];
 
   useEffect(() => {
     if (employees.length > 0 && (!selectedEmployee || !employees.includes(selectedEmployee))) {
-      onSelectEmployee(employees[0]);
+      onSelectEmployee(smartDefaultEmployee || employees[0]);
     }
-  }, [employees, selectedEmployee, onSelectEmployee]);
+  }, [employees, selectedEmployee, smartDefaultEmployee, onSelectEmployee]);
 
   const activeEmployee =
     selectedEmployee && employees.includes(selectedEmployee)
       ? selectedEmployee
-      : employees[0] || '';
+      : smartDefaultEmployee || employees[0] || '';
 
   const dataByMonth = useMemo(() => {
     return buildCumulativeMonthlyKPI(projects, activeEmployee, manualKPIs, selectedYear);
   }, [projects, activeEmployee, manualKPIs, selectedYear]);
 
+  const updateScrollShadow = useCallback(() => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    setIsScrolledX(el.scrollLeft > 2);
+  }, []);
+
+  useEffect(() => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    updateScrollShadow();
+    window.addEventListener('resize', updateScrollShadow);
+    return () => window.removeEventListener('resize', updateScrollShadow);
+  }, [periodRange, activeEmployee, updateScrollShadow]);
+
+  const stickyShadowClass = isScrolledX
+    ? 'shadow-[6px_0_12px_-4px_rgba(15,23,42,0.14)]'
+    : '';
+
+  const mobileMonthIndex = Math.max(0, MONTHS.indexOf(mobileMonth));
+  const activeMobileMonthData = dataByMonth[mobileMonth] || dataByMonth[MONTHS[0]];
+  const mobileQuarterMonths = KPI_QUARTER_MONTHS[mobileQuarter];
+  const mobileMonthTone = getScoreTone(activeMobileMonthData.totalScoreNum);
+
+  const mobileMonthButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    if (mobileMode !== 'month') return;
+    const activeBtn = mobileMonthButtonRefs.current[mobileMonth];
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
+    }
+  }, [mobileMonth, mobileMode]);
+
+  const handleStepMobileMonth = (delta: number) => {
+    const nextIdx = (mobileMonthIndex + delta + MONTHS.length) % MONTHS.length;
+    setMobileMonth(MONTHS[nextIdx]);
+  };
+
   return (
     <div className="flex-1 overflow-hidden flex flex-col min-h-0 w-full bg-[#F8F9FB]">
-      {/* ClickUp Flush Header & Period Underline Tabs */}
-      <div className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0">
-        <div className="min-h-[48px] flex flex-col lg:flex-row lg:items-center justify-between gap-2">
-          <div className="flex items-center gap-5 overflow-x-auto -mb-px">
+      {/* Top Toolbar: Desktop Quarter/Period Tabs + Employee Selector + Export IPP */}
+      <div className="bg-white border-b border-slate-200/80 px-3.5 sm:px-6 shrink-0">
+        <div className="min-h-[48px] flex flex-col md:flex-row md:items-center justify-between gap-2">
+          {/* Desktop Period Tabs (md+) */}
+          <div className="hidden md:flex items-center gap-5 overflow-x-auto -mb-px">
             <div
               role="tablist"
-              aria-label="Rentang periode KPI"
-              className="flex items-center gap-4 sm:gap-5"
+              aria-label="Filter kuartal dan periode KPI"
+              className="flex items-center gap-4 lg:gap-5"
             >
-              {(['ALL', 'Q1', 'Q2', 'Q3', 'Q4', 'H1', 'H2'] as PeriodRange[]).map((range) => {
-                const isSelected = periodRange === range;
+              {PERIOD_TAB_META.map((tab) => {
+                const isSelected = periodRange === tab.id;
                 return (
                   <button
-                    key={range}
+                    key={tab.id}
                     type="button"
                     role="tab"
                     aria-selected={isSelected}
-                    title="Menampilkan skor KPI kumulatif YTD sampai bulan terkait"
-                    onClick={() => setPeriodRange(range)}
+                    title={tab.title}
+                    onClick={() => setPeriodRange(tab.id)}
                     className={cn(
                       'relative h-12 inline-flex items-center text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer',
                       isSelected
@@ -96,9 +274,9 @@ export function PerformanceKPI({
                         : 'font-medium text-slate-500 hover:text-slate-800'
                     )}
                   >
-                    {range === 'ALL' ? 'Jan–Dec' : range}
+                    {tab.label}
                     {isSelected && (
-                      <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#5B52F0] rounded-full" />
+                      <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D9232E] rounded-full" />
                     )}
                   </button>
                 );
@@ -106,7 +284,8 @@ export function PerformanceKPI({
             </div>
           </div>
 
-          <div className="flex items-center justify-between sm:justify-end gap-3 py-2 lg:py-0 border-t border-slate-100 lg:border-t-0">
+          {/* Right Controls (Employee Selector + Export IPP — visible on both Mobile & Desktop) */}
+          <div className="flex items-center justify-between md:justify-end gap-2.5 py-2 md:py-0">
             <span
               className="text-xs text-slate-500 hidden xl:inline tabular-nums"
               title="Setiap kolom bulan menunjukkan skor rata-rata kumulatif sejak Januari hingga bulan tersebut (YTD)"
@@ -114,17 +293,17 @@ export function PerformanceKPI({
               Kumulatif YTD s.d. bulan terkait ·{' '}
               {selectedYear === 'All' ? 'Semua Tahun' : `Tahun ${selectedYear}`}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-1 md:flex-initial">
               <label
                 htmlFor="kpi-employee-select"
-                className="text-xs font-medium text-slate-500"
+                className="text-xs font-medium text-slate-500 shrink-0"
               >
                 PIC
               </label>
               {employees.length <= 1 ? (
                 <div
                   id="kpi-employee-select"
-                  className="px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50/70"
+                  className="px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50/70 truncate"
                 >
                   {activeEmployee ? formatEmployeeLabel(activeEmployee, teamUsers) : '—'}
                 </div>
@@ -133,7 +312,7 @@ export function PerformanceKPI({
                   id="kpi-employee-select"
                   value={activeEmployee}
                   onChange={(e) => onSelectEmployee(e.target.value)}
-                  className="px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-700 bg-white hover:border-slate-300 focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer"
+                  className="min-w-0 flex-1 md:flex-initial max-w-full px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-700 bg-white hover:border-slate-300 focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer"
                 >
                   {employees.map((emp) => (
                     <option key={emp} value={emp}>
@@ -142,43 +321,371 @@ export function PerformanceKPI({
                   ))}
                 </select>
               )}
-              {onOpenIPPExport && (
-                <button
-                  type="button"
-                  onClick={onOpenIPPExport}
-                  data-testid="kpi-toolbar-export-ipp"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span className="hidden sm:inline">Export IPP</span>
-                </button>
+              {(onOpenIPPExport || onExport) && (
+                <ExportDropdown
+                  label="Export KPI"
+                  mobileLabel="Export"
+                  testId="kpi-toolbar-export"
+                  isExporting={isExporting}
+                  items={[
+                    ...(onOpenIPPExport || onExport
+                      ? [
+                          {
+                            id: 'kpi-excel',
+                            label: 'Export IPP KPI (Excel)',
+                            description: 'Template IPP bulanan & tahunan',
+                            icon: 'excel',
+                            onClick: () =>
+                              onOpenIPPExport ? onOpenIPPExport() : onExport?.('excel'),
+                          } as ExportDropdownItem,
+                        ]
+                      : []),
+                    ...(onExport
+                      ? [
+                          {
+                            id: 'kpi-pdf',
+                            label: 'Export KPI (PDF)',
+                            description: 'Ringkasan skor karyawan aktif',
+                            icon: 'pdf',
+                            onClick: () => onExport('pdf'),
+                          } as ExportDropdownItem,
+                        ]
+                      : []),
+                  ]}
+                />
               )}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Full-Viewport Clean Matrix Canvas */}
-      <div className="flex-1 p-3 sm:p-5 overflow-hidden flex flex-col min-h-0">
+      {/* MOBILE CARD EXPERIENCE (< md): Zero 39-column horizontal scroll */}
+      <div
+        data-testid="kpi-mobile-cards"
+        className="block md:hidden flex-1 min-h-0 overflow-y-auto px-3.5 py-3.5"
+      >
+        <div className="space-y-3.5 pb-4">
+        {/* Mode Switcher: 1 Bulan vs 1 Kuartal */}
+        <div className="bg-white border border-slate-200/80 rounded-xl p-3 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div
+              role="tablist"
+              aria-label="Mode tampilan KPI mobile"
+              className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileMode === 'month'}
+                onClick={() => setMobileMode('month')}
+                className={cn(
+                  'px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                  mobileMode === 'month'
+                    ? 'bg-white text-[#B91C26] shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                )}
+              >
+                Per Bulan
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileMode === 'quarter'}
+                onClick={() => setMobileMode('quarter')}
+                className={cn(
+                  'px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                  mobileMode === 'quarter'
+                    ? 'bg-white text-[#B91C26] shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                )}
+              >
+                Per Kuartal
+              </button>
+            </div>
+
+            <span className="text-[11px] font-medium text-slate-500 tabular-nums whitespace-nowrap">
+              YTD · {selectedYear === 'All' ? 'Semua' : selectedYear}
+            </span>
+          </div>
+
+          {mobileMode === 'month' ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleStepMobileMonth(-1)}
+                aria-label="Bulan sebelumnya"
+                className="w-9 h-9 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="relative flex-1 min-w-0">
+                <div className="overflow-x-auto flex items-center gap-1 py-0.5 px-2">
+                  {MONTHS.map((month) => {
+                    const isSelected = mobileMonth === month;
+                    const isCurrent = month === currentMonthName;
+                    return (
+                      <button
+                        key={month}
+                        ref={(el) => {
+                          mobileMonthButtonRefs.current[month] = el;
+                        }}
+                        type="button"
+                        onClick={() => setMobileMonth(month)}
+                        aria-pressed={isSelected}
+                        className={cn(
+                          'px-2.5 h-8 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                          isSelected
+                            ? 'bg-[#D9232E] text-white'
+                            : isCurrent
+                            ? 'bg-[#FEF2F2] text-[#B91C26] border border-[#FECACA]'
+                            : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+                        )}
+                      >
+                        {month}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-0 top-0 bottom-0 w-3 bg-gradient-to-r from-white to-transparent"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-0 top-0 bottom-0 w-3 bg-gradient-to-l from-white to-transparent"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => handleStepMobileMonth(1)}
+                aria-label="Bulan berikutnya"
+                className="w-9 h-9 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-4 gap-1.5">
+              {(['Q1', 'Q2', 'Q3', 'Q4'] as KPIQuarterId[]).map((q) => {
+                const isSelected = mobileQuarter === q;
+                return (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => setMobileQuarter(q)}
+                    aria-pressed={isSelected}
+                    className={cn(
+                      'py-2 px-2 rounded-lg text-center transition-colors cursor-pointer border',
+                      isSelected
+                        ? 'bg-[#D9232E] border-[#D9232E] text-white'
+                        : 'bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100'
+                    )}
+                  >
+                    <div className="text-xs font-bold leading-tight">{q}</div>
+                    <div
+                      className={cn(
+                        'text-[10px] leading-tight mt-0.5',
+                        isSelected ? 'text-white/85' : 'text-slate-500'
+                      )}
+                    >
+                      {QUARTER_LABELS[q]}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Mobile Total Score Summary Card */}
+        {mobileMode === 'month' ? (
+          <section className="bg-white border border-slate-200/80 rounded-xl p-4 space-y-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-medium text-slate-500">
+                  Total Final Score · YTD s.d. {mobileMonth}
+                </p>
+                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                  <span className={cn('text-2xl font-bold tracking-tight', mobileMonthTone.text)}>
+                    {activeMobileMonthData.totalScore}
+                  </span>
+                  <span className="text-xs font-medium text-slate-500">
+                    · {mobileMonthTone.label}
+                  </span>
+                </div>
+              </div>
+              <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                Bobot 100%
+              </span>
+            </div>
+            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className={cn('h-full rounded-full transition-all duration-300', mobileMonthTone.bar)}
+                style={{
+                  width: `${Math.min(100, Math.max(0, activeMobileMonthData.totalScoreNum))}%`,
+                }}
+              />
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Goals (80%): Business Result, Productivity, Business Process · Behavior Review (20%)
+            </p>
+          </section>
+        ) : (
+          <section className="bg-white border border-slate-200/80 rounded-xl p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-800">
+                Total Final Score · {mobileQuarter} ({QUARTER_LABELS[mobileQuarter]})
+              </p>
+              <span className="text-[11px] text-slate-500">Kumulatif YTD</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {mobileQuarterMonths.map((month) => {
+                const mData = dataByMonth[month];
+                const tone = getScoreTone(mData.totalScoreNum);
+                return (
+                  <div
+                    key={month}
+                    className={cn(
+                      'rounded-lg border p-2.5 text-center tabular-nums',
+                      month === currentMonthName
+                        ? 'border-[#FECACA] bg-[#FEF2F2]/60'
+                        : 'border-slate-200/75 bg-slate-50/70'
+                    )}
+                  >
+                    <div className="text-[11px] font-semibold text-slate-600">{month}</div>
+                    <div className={cn('text-base font-bold mt-0.5', tone.text)}>
+                      {mData.totalScore}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Mobile Grouped Indicator Cards */}
+        {INDICATOR_GROUPS.map((group) => (
+          <section
+            key={group.id}
+            className="bg-white border border-slate-200/80 rounded-xl overflow-hidden"
+          >
+            <div
+              className={cn(
+                'px-4 py-2.5 border-b border-slate-200/75 flex items-center justify-between gap-2',
+                group.section === 'behavior'
+                  ? 'bg-[#FFFBEB] text-[#92400E]'
+                  : 'bg-[#FAFAFC] text-slate-800'
+              )}
+            >
+              <h3 className="text-xs font-bold">
+                {group.title} ({group.weightLabel})
+              </h3>
+              <span className="text-[11px] font-medium opacity-75">
+                {group.section === 'behavior' ? 'Behavior 20%' : 'Goals 80%'}
+              </span>
+            </div>
+
+            <div className="divide-y divide-slate-100">
+              {group.items.map((item) => {
+                if (mobileMode === 'month') {
+                  const metric = activeMobileMonthData[item.k];
+                  return (
+                    <div
+                      key={item.k}
+                      className="px-4 py-3 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 leading-snug">
+                          {item.label}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                          Bobot {item.mobileWeight || item.weight} · Actual: {metric.act}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 tabular-nums">
+                        <div className="text-sm font-bold text-slate-900 leading-tight">
+                          {metric.val}
+                        </div>
+                        <div className={cn('text-[11px] mt-0.5', getAchColorClass(metric.ach))}>
+                          {metric.ach}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div key={item.k} className="px-4 py-3 space-y-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800">{item.label}</span>
+                      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                        Bobot {item.mobileWeight || item.weight}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 tabular-nums">
+                      {mobileQuarterMonths.map((month) => {
+                        const metric = dataByMonth[month][item.k];
+                        return (
+                          <div
+                            key={month}
+                            className="rounded-lg bg-slate-50/90 border border-slate-100 px-2 py-1.5 text-center"
+                          >
+                            <div className="text-[10px] font-medium text-slate-400">{month}</div>
+                            <div className="text-xs font-bold text-slate-800 mt-0.5">
+                              {metric.val}
+                            </div>
+                            <div className={cn('text-[10px]', getAchColorClass(metric.ach))}>
+                              {metric.ach}
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                              {metric.act}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+        </div>
+      </div>
+
+      {/* DESKTOP MATRIX TABLE (md+): Quarter Filter + Dynamic Sticky-Column Scroll Shadow */}
+      <div className="hidden md:flex flex-1 p-4 lg:p-5 overflow-hidden flex-col min-h-0">
         {periodRange !== 'ALL' && (
           <div className="mb-2 px-1 text-[11px] text-slate-500">
-            Menampilkan bulan <strong className="font-semibold text-slate-700">{periodRange}</strong> — setiap angka merupakan nilai kumulatif (YTD) dari Jan s.d. bulan terkait.
+            Menampilkan periode <strong className="font-semibold text-slate-700">{periodRange}</strong>{' '}
+            ({visibleMonths[0]}–{visibleMonths[visibleMonths.length - 1]}) — setiap angka merupakan
+            nilai kumulatif (YTD) dari Jan s.d. bulan terkait.
           </div>
         )}
         <div className="bg-white border border-slate-200/80 rounded-xl flex flex-col flex-1 min-h-0 overflow-hidden">
-          <div className="flex-1 overflow-x-auto overflow-y-auto">
+          <div
+            ref={tableScrollRef}
+            onScroll={updateScrollShadow}
+            data-testid="kpi-desktop-table-scroll"
+            className="flex-1 overflow-x-auto overflow-y-auto"
+          >
             <table className="w-full text-xs text-left whitespace-nowrap min-w-max border-collapse tabular-nums">
               <thead className="bg-[#FAFAFC] text-slate-600 font-medium sticky top-0 z-10 shadow-[0_1px_0_0_#e2e8f0]">
                 <tr>
                   <th
                     rowSpan={2}
-                    className="px-2.5 sm:px-4 py-2.5 border-r border-b border-slate-200/80 sticky left-0 z-20 bg-[#FAFAFC] min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none whitespace-normal sm:whitespace-nowrap text-[11px] font-semibold text-slate-500"
+                    data-testid="kpi-sticky-col-header"
+                    data-scrolled={isScrolledX ? 'true' : 'false'}
+                    className={cn(
+                      'px-4 py-2.5 border-r border-b border-slate-200/80 sticky left-0 z-20 bg-[#FAFAFC] min-w-[235px] text-[11px] font-semibold text-slate-500 transition-shadow duration-150',
+                      stickyShadowClass
+                    )}
                   >
                     Category &amp; Indicators
                   </th>
                   <th
                     rowSpan={2}
-                    className="hidden sm:table-cell px-3 py-2.5 border-r border-b border-slate-200/80 text-center text-[11px] font-semibold text-slate-500"
+                    className="px-3 py-2.5 border-r border-b border-slate-200/80 text-center text-[11px] font-semibold text-slate-500"
                   >
                     Weight
                   </th>
@@ -187,9 +694,9 @@ export function PerformanceKPI({
                       key={month}
                       colSpan={3}
                       className={cn(
-                        'px-3 sm:px-4 py-2 border-r border-b border-slate-200/80 text-center text-xs font-semibold',
+                        'px-4 py-2 border-r border-b border-slate-200/80 text-center text-xs font-semibold',
                         month === currentMonthName
-                          ? 'bg-[#EEF0FF]/80 text-[#4338CA]'
+                          ? 'bg-[#FEF2F2] text-[#B91C26]'
                           : 'text-slate-700'
                       )}
                     >
@@ -200,13 +707,13 @@ export function PerformanceKPI({
                 <tr>
                   {visibleMonths.map((month) => (
                     <React.Fragment key={month}>
-                      <th className="px-2.5 sm:px-3 py-1.5 border-r border-b border-slate-200/80 text-center bg-slate-50/70 text-[10px] font-medium text-slate-500">
+                      <th className="px-3 py-1.5 border-r border-b border-slate-200/80 text-center bg-slate-50/70 text-[10px] font-medium text-slate-500">
                         Actual
                       </th>
-                      <th className="px-2.5 sm:px-3 py-1.5 border-r border-b border-slate-200/80 text-center bg-slate-50/70 text-[10px] font-medium text-slate-500">
+                      <th className="px-3 py-1.5 border-r border-b border-slate-200/80 text-center bg-slate-50/70 text-[10px] font-medium text-slate-500">
                         % Ach
                       </th>
-                      <th className="px-2.5 sm:px-3 py-1.5 border-r border-b border-slate-200/80 text-center bg-slate-50/70 text-[10px] font-medium text-slate-500">
+                      <th className="px-3 py-1.5 border-r border-b border-slate-200/80 text-center bg-slate-50/70 text-[10px] font-medium text-slate-500">
                         Value
                       </th>
                     </React.Fragment>
@@ -215,190 +722,109 @@ export function PerformanceKPI({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {/* Category 1: Goals */}
-                <tr className="bg-[#EEF0FF]/55">
-                  <td className="px-2.5 sm:px-4 py-2 font-semibold text-[#3730A3] border-r border-slate-100 sticky left-0 z-10 bg-[#F2F3FF] min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none whitespace-normal sm:whitespace-nowrap">
+                <tr className="bg-[#FEF2F2]/70">
+                  <td
+                    className={cn(
+                      'px-4 py-2 font-semibold text-[#991B1B] border-r border-slate-200/70 sticky left-0 z-10 bg-[#FFF5F5] min-w-[235px] transition-shadow duration-150',
+                      stickyShadowClass
+                    )}
+                  >
                     Goals (80%)
                   </td>
-                  <td className="hidden sm:table-cell bg-[#EEF0FF]/35" />
-                  <td colSpan={visibleMonths.length * 3} className="bg-[#EEF0FF]/35" />
+                  <td className="bg-[#FEF2F2]/40" />
+                  <td colSpan={visibleMonths.length * 3} className="bg-[#FEF2F2]/40" />
                 </tr>
-                <tr className="bg-slate-50/80">
-                  <td className="px-2.5 sm:px-4 py-1.5 font-semibold text-slate-700 pl-3.5 sm:pl-6 border-r border-slate-100 sticky left-0 z-10 bg-slate-50 min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none whitespace-normal sm:whitespace-nowrap">
-                    Business Result (50%)
-                  </td>
-                  <td className="hidden sm:table-cell bg-slate-50/80" />
-                  <td colSpan={visibleMonths.length * 3} className="bg-slate-50/80" />
-                </tr>
-                {(
-                  [
-                    { label: 'Timeline Accuracy', weight: '15%', k: 'timeline' },
-                    { label: 'Benefit', weight: '15%', k: 'benefit' },
-                    { label: 'Sensoric Test level', weight: '10%', k: 'sensoric' },
-                    { label: 'Speed', weight: '10%', k: 'speed' },
-                  ] as const
-                ).map((item) => (
-                  <tr key={item.label} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="px-2.5 sm:px-4 py-2 sm:py-2.5 pl-4 sm:pl-10 border-r border-slate-100 sticky left-0 z-10 bg-white text-slate-700 min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none whitespace-normal sm:whitespace-nowrap">
-                      <div>{item.label}</div>
-                      <span className="block sm:hidden text-[10px] text-slate-400 font-medium mt-0.5">
-                        Bobot {item.weight}
-                      </span>
-                    </td>
-                    <td className="hidden sm:table-cell px-3 py-2.5 text-center border-r border-slate-100 text-slate-500 font-medium">
-                      {item.weight}
-                    </td>
-                    {visibleMonths.map((month) => (
-                      <React.Fragment key={month}>
-                        <td className="px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100 text-slate-600">
-                          {dataByMonth[month][item.k].act}
-                        </td>
-                        <td
-                          className={cn(
-                            'px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100',
-                            getAchColorClass(dataByMonth[month][item.k].ach)
-                          )}
-                        >
-                          {dataByMonth[month][item.k].ach}
-                        </td>
-                        <td className="px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100 font-semibold text-slate-800">
-                          {dataByMonth[month][item.k].val}
-                        </td>
-                      </React.Fragment>
-                    ))}
-                  </tr>
-                ))}
 
-                <tr className="bg-slate-50/80">
-                  <td className="px-2.5 sm:px-4 py-1.5 font-semibold text-slate-700 pl-3.5 sm:pl-6 border-r border-slate-100 sticky left-0 z-10 bg-slate-50 min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none whitespace-normal sm:whitespace-nowrap">
-                    Productivity (20%)
-                  </td>
-                  <td className="hidden sm:table-cell bg-slate-50/80" />
-                  <td colSpan={visibleMonths.length * 3} className="bg-slate-50/80" />
-                </tr>
-                {(
-                  [
-                    { label: 'Productivity level', weight: '10%', k: 'prod' },
-                    { label: 'Improvement level', weight: '5%', k: 'imp' },
-                    { label: 'SLA', weight: '5%', k: 'sla' },
-                  ] as const
-                ).map((item) => (
-                  <tr key={item.label} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="px-2.5 sm:px-4 py-2 sm:py-2.5 pl-4 sm:pl-10 border-r border-slate-100 sticky left-0 z-10 bg-white text-slate-700 min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none whitespace-normal sm:whitespace-nowrap">
-                      <div>{item.label}</div>
-                      <span className="block sm:hidden text-[10px] text-slate-400 font-medium mt-0.5">
-                        Bobot {item.weight}
-                      </span>
-                    </td>
-                    <td className="hidden sm:table-cell px-3 py-2.5 text-center border-r border-slate-100 text-slate-500 font-medium">
-                      {item.weight}
-                    </td>
-                    {visibleMonths.map((month) => (
-                      <React.Fragment key={month}>
-                        <td className="px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100 text-slate-600">
-                          {dataByMonth[month][item.k].act}
-                        </td>
+                {INDICATOR_GROUPS.filter((g) => g.section === 'goals').map((group) => (
+                  <React.Fragment key={group.id}>
+                    <tr className="bg-slate-50/80">
+                      <td
+                        className={cn(
+                          'px-4 py-1.5 font-semibold text-slate-700 pl-6 border-r border-slate-200/70 sticky left-0 z-10 bg-slate-50 min-w-[235px] transition-shadow duration-150',
+                          stickyShadowClass
+                        )}
+                      >
+                        {group.title} ({group.weightLabel})
+                      </td>
+                      <td className="bg-slate-50/80" />
+                      <td colSpan={visibleMonths.length * 3} className="bg-slate-50/80" />
+                    </tr>
+                    {group.items.map((item) => (
+                      <tr key={item.k} className="hover:bg-slate-50/60 transition-colors">
                         <td
                           className={cn(
-                            'px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100',
-                            getAchColorClass(dataByMonth[month][item.k].ach)
+                            'px-4 py-2.5 pl-10 border-r border-slate-200/70 sticky left-0 z-10 bg-white text-slate-700 min-w-[235px] transition-shadow duration-150',
+                            stickyShadowClass
                           )}
                         >
-                          {dataByMonth[month][item.k].ach}
+                          {item.label}
                         </td>
-                        <td className="px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100 font-semibold text-slate-800">
-                          {dataByMonth[month][item.k].val}
+                        <td className="px-3 py-2.5 text-center border-r border-slate-100 text-slate-500 font-medium">
+                          {item.weight}
                         </td>
-                      </React.Fragment>
+                        {visibleMonths.map((month) => (
+                          <React.Fragment key={month}>
+                            <td className="px-3 py-2.5 text-center border-r border-slate-100 text-slate-600">
+                              {dataByMonth[month][item.k].act}
+                            </td>
+                            <td
+                              className={cn(
+                                'px-3 py-2.5 text-center border-r border-slate-100',
+                                getAchColorClass(dataByMonth[month][item.k].ach)
+                              )}
+                            >
+                              {dataByMonth[month][item.k].ach}
+                            </td>
+                            <td className="px-3 py-2.5 text-center border-r border-slate-100 font-semibold text-slate-800">
+                              {dataByMonth[month][item.k].val}
+                            </td>
+                          </React.Fragment>
+                        ))}
+                      </tr>
                     ))}
-                  </tr>
-                ))}
-
-                <tr className="bg-slate-50/80">
-                  <td className="px-2.5 sm:px-4 py-1.5 font-semibold text-slate-700 pl-3.5 sm:pl-6 border-r border-slate-100 sticky left-0 z-10 bg-slate-50 min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none whitespace-normal sm:whitespace-nowrap">
-                    Business Process (30%)
-                  </td>
-                  <td className="hidden sm:table-cell bg-slate-50/80" />
-                  <td colSpan={visibleMonths.length * 3} className="bg-slate-50/80" />
-                </tr>
-                {(
-                  [
-                    { label: 'Sistem Compliance', weight: '10%', k: 'comp' },
-                    { label: 'Basic Principle', weight: '10%', k: 'basic' },
-                    { label: 'Documentation', weight: '10%', k: 'doc' },
-                  ] as const
-                ).map((item) => (
-                  <tr key={item.label} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="px-2.5 sm:px-4 py-2 sm:py-2.5 pl-4 sm:pl-10 border-r border-slate-100 sticky left-0 z-10 bg-white text-slate-700 min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none whitespace-normal sm:whitespace-nowrap">
-                      <div>{item.label}</div>
-                      <span className="block sm:hidden text-[10px] text-slate-400 font-medium mt-0.5">
-                        Bobot {item.weight}
-                      </span>
-                    </td>
-                    <td className="hidden sm:table-cell px-3 py-2.5 text-center border-r border-slate-100 text-slate-500 font-medium">
-                      {item.weight}
-                    </td>
-                    {visibleMonths.map((month) => (
-                      <React.Fragment key={month}>
-                        <td className="px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100 text-slate-600">
-                          {dataByMonth[month][item.k].act}
-                        </td>
-                        <td
-                          className={cn(
-                            'px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100',
-                            getAchColorClass(dataByMonth[month][item.k].ach)
-                          )}
-                        >
-                          {dataByMonth[month][item.k].ach}
-                        </td>
-                        <td className="px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100 font-semibold text-slate-800">
-                          {dataByMonth[month][item.k].val}
-                        </td>
-                      </React.Fragment>
-                    ))}
-                  </tr>
+                  </React.Fragment>
                 ))}
 
                 {/* Category 2: Behavior */}
-                <tr className="bg-amber-50/55">
-                  <td className="px-2.5 sm:px-4 py-2 font-semibold text-amber-900 border-r border-slate-100 sticky left-0 z-10 bg-amber-50/90 min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none whitespace-normal sm:whitespace-nowrap">
+                <tr className="bg-[#FFFBEB]">
+                  <td
+                    className={cn(
+                      'px-4 py-2 font-semibold text-[#92400E] border-r border-slate-200/70 sticky left-0 z-10 bg-[#FFFBEB] min-w-[235px] transition-shadow duration-150',
+                      stickyShadowClass
+                    )}
+                  >
                     Behavior Review (20%)
                   </td>
-                  <td className="hidden sm:table-cell bg-amber-50/35" />
-                  <td colSpan={visibleMonths.length * 3} className="bg-amber-50/35" />
+                  <td className="bg-[#FFFBEB]/60" />
+                  <td colSpan={visibleMonths.length * 3} className="bg-[#FFFBEB]/60" />
                 </tr>
-                {(
-                  [
-                    { label: 'Responsiveness', weight: '20%', k: 'resp' },
-                    { label: 'Positivity', weight: '20%', k: 'pos' },
-                    { label: 'Excellence', weight: '20%', k: 'exc' },
-                    { label: 'Compassion', weight: '20%', k: 'compas' },
-                    { label: 'Teamwork', weight: '20%', k: 'team' },
-                  ] as const
-                ).map((item) => (
-                  <tr key={item.label} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="px-2.5 sm:px-4 py-2 sm:py-2.5 pl-3.5 sm:pl-6 border-r border-slate-100 sticky left-0 z-10 bg-white text-slate-700 min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none whitespace-normal sm:whitespace-nowrap">
-                      <div>{item.label}</div>
-                      <span className="block sm:hidden text-[10px] text-slate-400 font-medium mt-0.5">
-                        {item.weight} (of 20%)
-                      </span>
+                {INDICATOR_GROUPS.find((g) => g.section === 'behavior')!.items.map((item) => (
+                  <tr key={item.k} className="hover:bg-slate-50/60 transition-colors">
+                    <td
+                      className={cn(
+                        'px-4 py-2.5 pl-6 border-r border-slate-200/70 sticky left-0 z-10 bg-white text-slate-700 min-w-[235px] transition-shadow duration-150',
+                        stickyShadowClass
+                      )}
+                    >
+                      {item.label}
                     </td>
-                    <td className="hidden sm:table-cell px-3 py-2.5 text-center border-r border-slate-100 font-medium text-slate-500">
-                      {item.weight} (of 20%)
+                    <td className="px-3 py-2.5 text-center border-r border-slate-100 font-medium text-slate-500">
+                      {item.weight}
                     </td>
                     {visibleMonths.map((month) => (
                       <React.Fragment key={month}>
-                        <td className="px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100 text-slate-600">
+                        <td className="px-3 py-2.5 text-center border-r border-slate-100 text-slate-600">
                           {dataByMonth[month][item.k].act}
                         </td>
                         <td
                           className={cn(
-                            'px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100',
+                            'px-3 py-2.5 text-center border-r border-slate-100',
                             getAchColorClass(dataByMonth[month][item.k].ach)
                           )}
                         >
                           {dataByMonth[month][item.k].ach}
                         </td>
-                        <td className="px-2.5 sm:px-3 py-2.5 text-center border-r border-slate-100 font-semibold text-slate-800">
+                        <td className="px-3 py-2.5 text-center border-r border-slate-100 font-semibold text-slate-800">
                           {dataByMonth[month][item.k].val}
                         </td>
                       </React.Fragment>
@@ -406,12 +832,17 @@ export function PerformanceKPI({
                   </tr>
                 ))}
               </tbody>
-              <tfoot className="bg-[#F4F5FA] text-slate-900 font-semibold sticky bottom-0 z-20 shadow-[0_-1px_0_0_#cbd5e1]">
+              <tfoot className="bg-[#F8F6F4] text-slate-900 font-semibold sticky bottom-0 z-20 shadow-[0_-1px_0_0_#cbd5e1]">
                 <tr>
-                  <td className="px-2.5 sm:px-4 py-3 border-r border-slate-200/90 sticky left-0 bg-[#F4F5FA] text-right text-[11px] font-semibold uppercase tracking-wider text-slate-600 min-w-[138px] max-w-[148px] sm:min-w-[230px] sm:max-w-none">
+                  <td
+                    className={cn(
+                      'px-4 py-3 border-r border-slate-200/90 sticky left-0 bg-[#F8F6F4] text-right text-[11px] font-semibold uppercase tracking-wider text-slate-600 min-w-[235px] transition-shadow duration-150',
+                      stickyShadowClass
+                    )}
+                  >
                     Total Final Score
                   </td>
-                  <td className="hidden sm:table-cell px-3 py-3 text-center border-r border-slate-200/90 text-slate-700">
+                  <td className="px-3 py-3 text-center border-r border-slate-200/90 text-slate-700">
                     100%
                   </td>
                   {visibleMonths.map((month) => {
@@ -420,21 +851,21 @@ export function PerformanceKPI({
                       score >= 80
                         ? 'text-emerald-700'
                         : score >= 60
-                        ? 'text-[#4338CA]'
+                        ? 'text-amber-700'
                         : score > 0
-                        ? 'text-rose-700'
+                        ? 'text-[#B91C26]'
                         : 'text-slate-400';
                     return (
                       <React.Fragment key={month}>
                         <td
                           colSpan={2}
-                          className="px-2.5 sm:px-3 py-3 text-right border-r border-slate-200/80 text-[11px] text-slate-400 font-medium"
+                          className="px-3 py-3 text-right border-r border-slate-200/80 text-[11px] text-slate-400 font-medium"
                         >
                           Total
                         </td>
                         <td
                           className={cn(
-                            'px-2.5 sm:px-3 py-3 text-center border-r border-slate-200/90 text-[13px] font-bold',
+                            'px-3 py-3 text-center border-r border-slate-200/90 text-[13px] font-bold',
                             scoreColor
                           )}
                         >

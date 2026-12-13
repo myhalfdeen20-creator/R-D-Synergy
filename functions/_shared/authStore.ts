@@ -357,33 +357,24 @@ export async function loginWithPassword(
     };
   }
 
-  await db
-    .prepare(`DELETE FROM login_attempts WHERE attempt_key = ?`)
-    .bind(attemptKey)
-    .run();
-
-  await db
-    .prepare(`DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?`)
-    .bind(userRow.id, nowMs)
-    .run();
-
   const token = generateSessionToken();
   const tokenHash = await hashSessionToken(token);
   const expiresAt = nowMs + SESSION_TTL_MS;
   const nowIso = new Date(nowMs).toISOString();
 
-  await db
-    .prepare(
-      `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
-       VALUES (?, ?, ?, ?)`
-    )
-    .bind(tokenHash, userRow.id, expiresAt, nowIso)
-    .run();
-
-  await db
-    .prepare(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`)
-    .bind(nowIso, nowIso, userRow.id)
-    .run();
+  await runBatch(db, [
+    db.prepare(`DELETE FROM login_attempts WHERE attempt_key = ?`).bind(attemptKey),
+    db.prepare(`DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?`).bind(userRow.id, nowMs),
+    db
+      .prepare(
+        `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .bind(tokenHash, userRow.id, expiresAt, nowIso),
+    db
+      .prepare(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`)
+      .bind(nowIso, nowIso, userRow.id),
+  ]);
 
   return {
     ok: true,
@@ -624,7 +615,7 @@ export async function syncUsersDirectory(
     users: unknown;
     envDefaultPassword?: string;
   }
-): Promise<AuthActionResult<{ users: UserAccount[] }>> {
+): Promise<AuthActionResult<{ users: UserAccount[]; revision?: string }>> {
   const session = await getAuthenticatedUser(
     db,
     params.bearerToken,
@@ -747,71 +738,124 @@ export async function syncUsersDirectory(
   const initialPassword = resolveInitialPassword(params.envDefaultPassword);
   const nowIso = new Date().toISOString();
 
+  // Compute diff so unchanged accounts incur 0 D1 write operations, then run all writes in 1 batch
+  const statements: D1PreparedStatement[] = [];
+  const newUsersToHash: UserAccount[] = [];
+
   for (const user of sanitizedIncoming) {
     const existing = existingById.get(user.id);
     if (existing) {
-      await db
-        .prepare(
-          `UPDATE users
-           SET username = ?, full_name = ?, pic_key = ?, role = ?, section = ?,
-               title = ?, initials = ?, nik = ?, email = ?, status = ?,
-               resigned_at = ?, joined_at = ?, updated_at = ?
-           WHERE id = ?`
-        )
-        .bind(
-          user.username!,
-          user.fullName,
-          user.picKey,
-          user.role,
-          user.section,
-          user.title,
-          user.initials,
-          user.nik ?? null,
-          user.email ?? null,
-          user.status || 'active',
-          user.resignedAt ?? null,
-          user.joinedAt ?? null,
-          nowIso,
-          user.id
-        )
-        .run();
+      const nextStatus = user.status || 'active';
+      const hasChanges =
+        existing.username !== user.username! ||
+        existing.full_name !== user.fullName ||
+        existing.pic_key !== user.picKey ||
+        existing.role !== user.role ||
+        existing.section !== user.section ||
+        existing.title !== user.title ||
+        existing.initials !== user.initials ||
+        (existing.nik ?? null) !== (user.nik ?? null) ||
+        (existing.email ?? null) !== (user.email ?? null) ||
+        existing.status !== nextStatus ||
+        (existing.resigned_at ?? null) !== (user.resignedAt ?? null) ||
+        (existing.joined_at ?? null) !== (user.joinedAt ?? null);
 
-      if (user.status === 'inactive') {
-        await db.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(user.id).run();
+      if (hasChanges) {
+        statements.push(
+          db
+            .prepare(
+              `UPDATE users
+               SET username = ?, full_name = ?, pic_key = ?, role = ?, section = ?,
+                   title = ?, initials = ?, nik = ?, email = ?, status = ?,
+                   resigned_at = ?, joined_at = ?, updated_at = ?
+               WHERE id = ?`
+            )
+            .bind(
+              user.username!,
+              user.fullName,
+              user.picKey,
+              user.role,
+              user.section,
+              user.title,
+              user.initials,
+              user.nik ?? null,
+              user.email ?? null,
+              nextStatus,
+              user.resignedAt ?? null,
+              user.joinedAt ?? null,
+              nowIso,
+              user.id
+            )
+        );
+      }
+
+      if (nextStatus === 'inactive' && (existing.status !== 'inactive' || hasChanges)) {
+        statements.push(db.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(user.id));
       }
     } else {
-      const { hash, salt } = await hashPassword(initialPassword);
+      newUsersToHash.push(user);
+    }
+  }
+
+  if (newUsersToHash.length > 0) {
+    const hashedNew = await Promise.all(
+      newUsersToHash.map(async (user) => {
+        const { hash, salt } = await hashPassword(initialPassword);
+        return { user, hash, salt };
+      })
+    );
+    for (const { user, hash, salt } of hashedNew) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO users (
+              id, username, full_name, pic_key, role, section, title, initials,
+              nik, email, status, resigned_at, joined_at,
+              password_hash, password_salt, must_change_password,
+              last_login_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            user.id,
+            user.username!,
+            user.fullName,
+            user.picKey,
+            user.role,
+            user.section,
+            user.title,
+            user.initials,
+            user.nik ?? null,
+            user.email ?? null,
+            user.status || 'active',
+            user.resignedAt ?? null,
+            user.joinedAt ?? null,
+            hash,
+            salt,
+            1,
+            null,
+            nowIso,
+            nowIso
+          )
+      );
+    }
+  }
+
+  let revision: string | undefined;
+  if (statements.length > 0) {
+    await runBatch(db, statements);
+    // Bump workspace_rev in app_meta (when workspace tables exist) so other sessions sync team updates automatically
+    try {
+      const nextRev = `${nowIso}_${Math.random().toString(36).slice(2, 8)}`;
       await db
         .prepare(
-          `INSERT INTO users (
-            id, username, full_name, pic_key, role, section, title, initials,
-            nik, email, status, resigned_at, joined_at,
-            password_hash, password_salt, must_change_password,
-            last_login_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO app_meta (key, value, updated_at) VALUES ('workspace_rev', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
         )
-        .bind(
-          user.id,
-          user.username!,
-          user.fullName,
-          user.picKey,
-          user.role,
-          user.section,
-          user.title,
-          user.initials,
-          user.nik ?? null,
-          user.email ?? null,
-          user.status || 'active',
-          user.resignedAt ?? null,
-          user.joinedAt ?? null,
-          hash,
-          salt,
-          1,
-          null,
-          nowIso,
-          nowIso
-        )
+        .bind(nextRev, nowIso)
         .run();
+      revision = nextRev;
+    } catch {
+      // app_meta may not exist in standalone auth-only tests
     }
   }
 
@@ -824,6 +868,7 @@ export async function syncUsersDirectory(
     status: 200,
     data: {
       users: refreshed.results.map(sanitizeUserRow),
+      ...(revision ? { revision } : {}),
     },
   };
 }

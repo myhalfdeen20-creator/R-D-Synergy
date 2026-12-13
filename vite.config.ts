@@ -4,9 +4,7 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
-  const base =
-    process.env.VITE_BASE_PATH ||
-    (process.env.VERCEL || process.env.WORKERS_CI || process.env.CF_PAGES ? '/' : './');
+  const base = process.env.VITE_BASE_PATH || '/';
 
   return {
     base,
@@ -20,10 +18,17 @@ export default defineConfig(() => {
       chunkSizeWarningLimit: 1000,
       rollupOptions: {
         output: {
-          manualChunks: {
-            'vendor-react': ['react', 'react-dom'],
-            'vendor-recharts': ['recharts'],
-            'vendor-icons': ['lucide-react'],
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return;
+            if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) {
+              return 'vendor-react';
+            }
+            if (/\/node_modules\/(recharts|d3-[^/]+|victory-vendor|decimal\.js-light|internmap|robust-predicates)\//.test(id)) {
+              return 'vendor-recharts';
+            }
+            if (/\/node_modules\/lucide-react\//.test(id)) {
+              return 'vendor-icons';
+            }
           },
         },
       },

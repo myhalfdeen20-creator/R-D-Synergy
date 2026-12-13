@@ -20,6 +20,7 @@ import {
   listWorkspaceActivityLogs,
   listWorkspaceKPIs,
   listWorkspaceProjects,
+  recordWorkspaceBackupHistory,
   restoreWorkspaceYearlyBackup,
   saveWorkspaceEmployeeMonthKPI,
   updateWorkspaceProject,
@@ -319,6 +320,7 @@ async function handleWorkspaceRoute(
     if (method === 'GET') {
       const result = await getWorkspaceYearsMetadata(env.DB, {
         bearerToken,
+        light: url.searchParams.get('light') === '1',
         envDefaultPassword,
       });
       return result.ok && result.data
@@ -375,6 +377,27 @@ async function handleWorkspaceRoute(
       bearerToken,
       payload: body.payload,
       mode: body.mode,
+      envDefaultPassword,
+    });
+    return result.ok && result.data
+      ? jsonResponse(request, env, result.data, 200)
+      : jsonResponse(request, env, { error: result.error }, result.status);
+  }
+
+  // /api/backup/record (sync per-year backup timestamps across devices via D1 app_meta)
+  if (pathname === '/api/backup/record') {
+    if (!env.DB) return dbMissingResponse(request, env);
+    if (method !== 'POST') {
+      return jsonResponse(request, env, { error: 'Metode HTTP tidak didukung.' }, 405);
+    }
+    const body = await readJsonBody<{ year?: unknown; availableYears?: unknown }>(request);
+    if (!body) {
+      return jsonResponse(request, env, { error: 'Format pencatatan backup tidak valid.' }, 400);
+    }
+    const result = await recordWorkspaceBackupHistory(env.DB, {
+      bearerToken,
+      year: body.year,
+      availableYears: body.availableYears,
       envDefaultPassword,
     });
     return result.ok && result.data

@@ -7,6 +7,7 @@ import {
   isUserActive,
 } from '../auth/users';
 import { cn, extractYearFromDate } from '../utils';
+import { generateUniqueProjectId } from '../utils/draftSyncGuard';
 import { X, AlertCircle, Lock } from 'lucide-react';
 
 interface NewProjectModalProps {
@@ -159,9 +160,8 @@ export function NewProjectModal({
         return;
       }
 
-      const idExists = allProjects.some((p) => p.id.toUpperCase() === kodeUpper);
       const newProject: Project = {
-        id: idExists ? `${kodeUpper}-${Date.now()}` : kodeUpper,
+        id: generateUniqueProjectId(),
         kodeProject: kodeUpper,
         namaProject: namaProject.trim(),
         section: effectiveSection,
@@ -263,7 +263,7 @@ export function NewProjectModal({
                 value={kodeProject}
                 onChange={(e) => handleKodeChange(e.target.value)}
                 placeholder={`Contoh: ${effectiveSection}26-01`}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors"
               />
             </div>
 
@@ -283,7 +283,7 @@ export function NewProjectModal({
                   setSectionManuallySet(true);
                   setErrorMsg('');
                 }}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors bg-white disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors bg-white disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed"
               >
                 {WORK_SECTIONS.map((s) => (
                   <option key={s} value={s}>
@@ -311,7 +311,7 @@ export function NewProjectModal({
                 setErrorMsg('');
               }}
               placeholder="Contoh: Pengembangan Formulasi Produk Baru"
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors"
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors"
             />
           </div>
 
@@ -327,7 +327,7 @@ export function NewProjectModal({
                 id="new-kategori"
                 value={kategori}
                 onChange={(e) => setKategori(e.target.value as Complexity)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors bg-white"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors bg-white"
               >
                 <option value="Heavy">Heavy (Tingkat Tinggi)</option>
                 <option value="Medium">Medium (Tingkat Menengah)</option>
@@ -348,7 +348,7 @@ export function NewProjectModal({
                 value={requestBy}
                 onChange={(e) => setRequestBy(e.target.value)}
                 placeholder="Contoh: Management / Marketing"
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors"
               />
             </div>
           </div>
@@ -363,7 +363,7 @@ export function NewProjectModal({
                 <button
                   type="button"
                   onClick={() => setShowOtherSectionsPics((prev) => !prev)}
-                  className="text-[11px] font-semibold text-[#5B52F0] hover:text-[#4338CA] cursor-pointer"
+                  className="text-[11px] font-semibold text-[#D9232E] hover:text-[#B91C26] cursor-pointer"
                 >
                   {showOtherSectionsPics ? 'Sembunyikan Section Lain' : '+ PIC Section Lain'}
                 </button>
@@ -382,9 +382,9 @@ export function NewProjectModal({
                     className={cn(
                       'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs transition-colors',
                       isOwnLocked
-                        ? 'bg-[#EEF0FF] border-[#5B52F0]/40 text-[#4338CA] cursor-default'
+                        ? 'bg-[#FEF2F2] border-[#D9232E]/40 text-[#B91C26] cursor-default'
                         : isChecked
-                        ? 'bg-[#EEF0FF]/70 border-[#5B52F0]/40 text-slate-900 cursor-pointer'
+                        ? 'bg-[#FEF2F2]/70 border-[#D9232E]/40 text-slate-900 cursor-pointer'
                         : 'bg-[#FBFBFD] border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer'
                     )}
                   >
@@ -394,7 +394,7 @@ export function NewProjectModal({
                         checked={isChecked}
                         disabled={isOwnLocked}
                         onChange={() => handleTogglePic(pk)}
-                        className="rounded border-slate-300 text-[#5B52F0] focus:ring-[#5B52F0]"
+                        className="rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E]"
                       />
                       <span className="min-w-0">
                         <span className="font-semibold block truncate">{pk}</span>
@@ -403,7 +403,7 @@ export function NewProjectModal({
                         </span>
                       </span>
                     </span>
-                    {isOwnLocked && <Lock className="w-3 h-3 text-[#5B52F0] shrink-0" />}
+                    {isOwnLocked && <Lock className="w-3 h-3 text-[#D9232E] shrink-0" />}
                   </label>
                 );
               })}
@@ -425,7 +425,7 @@ export function NewProjectModal({
                         className={cn(
                           'flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors',
                           isChecked
-                            ? 'bg-[#EEF0FF]/70 border-[#5B52F0]/40 text-slate-900'
+                            ? 'bg-[#FEF2F2]/70 border-[#D9232E]/40 text-slate-900'
                             : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                         )}
                       >
@@ -433,7 +433,7 @@ export function NewProjectModal({
                           type="checkbox"
                           checked={isChecked}
                           onChange={() => handleTogglePic(pk)}
-                          className="rounded border-slate-300 text-[#5B52F0] focus:ring-[#5B52F0]"
+                          className="rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E]"
                         />
                         <span className="min-w-0">
                           <span className="font-semibold block truncate">{pk}</span>
@@ -471,7 +471,7 @@ export function NewProjectModal({
                 setTargetPenyelesaian(e.target.value);
                 setErrorMsg('');
               }}
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors tabular-nums"
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors tabular-nums"
             />
           </div>
 
@@ -488,7 +488,7 @@ export function NewProjectModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Catatan singkat atau konteks project..."
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-colors"
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors"
             />
           </div>
 
@@ -503,7 +503,7 @@ export function NewProjectModal({
             <button
               type="submit"
               disabled={isSaving}
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] disabled:opacity-60 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#D9232E] hover:bg-[#B91C26] disabled:opacity-60 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors cursor-pointer"
             >
               {isSaving ? 'Menyimpan...' : 'Simpan Proyek'}
             </button>

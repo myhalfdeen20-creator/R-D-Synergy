@@ -35,7 +35,7 @@ export function PortfolioMixPanel({
               <button
                 type="button"
                 onClick={() => onFilterSheetGroup('MAIN')}
-                className="inline-flex items-center gap-1 font-semibold text-slate-800 hover:text-[#5B52F0] cursor-pointer"
+                className="inline-flex items-center gap-1 font-semibold text-slate-800 hover:text-[#D9232E] cursor-pointer"
               >
                 <span>Main: {mix.mainCount} ({mix.mainPct}%)</span>
                 <ArrowUpRight className="w-3 h-3 text-slate-400" />
@@ -43,7 +43,7 @@ export function PortfolioMixPanel({
               <button
                 type="button"
                 onClick={() => onFilterSheetGroup('ADDITIONAL')}
-                className="inline-flex items-center gap-1 font-semibold text-slate-800 hover:text-[#5B52F0] cursor-pointer"
+                className="inline-flex items-center gap-1 font-semibold text-slate-800 hover:text-[#D9232E] cursor-pointer"
               >
                 <span>Additional: {mix.additionalCount} ({mix.additionalPct}%)</span>
                 <ArrowUpRight className="w-3 h-3 text-slate-400" />
@@ -53,7 +53,7 @@ export function PortfolioMixPanel({
               {total > 0 && (
                 <>
                   <div
-                    className="h-full bg-[#5B52F0] transition-all duration-300"
+                    className="h-full bg-[#D9232E] transition-all duration-300"
                     style={{ width: `${mix.mainPct}%` }}
                   />
                   <div
@@ -82,7 +82,7 @@ export function PortfolioMixPanel({
                     <div className="flex items-center gap-2">
                       <span
                         className={`w-2 h-2 rounded-xs inline-block ${
-                          grp.sheet === 'MAIN' ? 'bg-[#5B52F0]' : 'bg-amber-500'
+                          grp.sheet === 'MAIN' ? 'bg-[#D9232E]' : 'bg-amber-500'
                         }`}
                       />
                       <span className="font-mono font-semibold text-slate-800">{grp.group}</span>

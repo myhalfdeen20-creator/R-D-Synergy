@@ -1,5 +1,7 @@
-export const AUTO_SYNC_INTERVAL_MS = 45_000;
-export const FOCUS_SYNC_COOLDOWN_MS = 4_000;
+export const AUTO_SYNC_INTERVAL_MS = 90_000;
+export const IDLE_SYNC_INTERVAL_MS = 300_000;
+export const IDLE_THRESHOLD_MS = 180_000;
+export const FOCUS_SYNC_COOLDOWN_MS = 10_000;
 export const SYNC_BROADCAST_CHANNEL = 'rd_synergy_sync';
 
 export interface SyncCheckGateInput {
@@ -10,6 +12,11 @@ export interface SyncCheckGateInput {
   nowMs: number;
   lastCheckedAtMs: number;
   minCooldownMs?: number;
+}
+
+export interface AdaptiveSyncIntervalInput {
+  nowMs: number;
+  lastActivityAtMs: number;
 }
 
 /**
@@ -27,6 +34,17 @@ export function shouldRunSyncCheck(input: SyncCheckGateInput): boolean {
     return false;
   }
   return true;
+}
+
+/**
+ * Computes the next background sync poll delay based on user activity:
+ * - Active session (interaction within last 3 min): 90s
+ * - Idle session (no interaction for >= 3 min): 5 min
+ * Cuts Cloudflare Workers & D1 idle polling requests by ~65-85%.
+ */
+export function computeNextSyncIntervalMs(input: AdaptiveSyncIntervalInput): number {
+  const idleMs = Math.max(0, input.nowMs - input.lastActivityAtMs);
+  return idleMs >= IDLE_THRESHOLD_MS ? IDLE_SYNC_INTERVAL_MS : AUTO_SYNC_INTERVAL_MS;
 }
 
 /**

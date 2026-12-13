@@ -1,10 +1,9 @@
 import React from 'react';
 import { cn } from '../utils';
-import { AppView, Section } from '../types';
+import { AppView } from '../types';
 import {
   LayoutDashboard,
   ListTodo,
-  Layers,
   UserCheck,
   Database,
   Users,
@@ -12,12 +11,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
+import { HokBenEmblem } from './HokBenEmblem';
 
 interface SidebarProps {
-  currentSection: Section;
-  accessibleSections: Section[];
-  scopeLabel?: string;
-  onSectionChange: (section: Section) => void;
   activeView: AppView;
   onViewChange: (view: AppView) => void;
   canManageTeam?: boolean;
@@ -28,25 +24,7 @@ interface SidebarProps {
   slaCompliance: number;
 }
 
-const SECTIONS: {
-  id: Section;
-  label: string;
-  shortCode: string;
-}[] = [
-  { id: 'All', label: 'Semua Proyek', shortCode: 'AL' },
-  { id: 'NPL', label: 'Section NPL', shortCode: 'NP' },
-  { id: 'RTL', label: 'Section RTL', shortCode: 'RT' },
-  { id: 'IMP', label: 'Section IMP', shortCode: 'IM' },
-  { id: 'MTPP', label: 'Section MTPP', shortCode: 'MT' },
-  { id: 'LAB', label: 'Section LAB', shortCode: 'LA' },
-  { id: 'ADM', label: 'Section ADM', shortCode: 'AD' },
-];
-
 export function Sidebar({
-  currentSection,
-  accessibleSections,
-  scopeLabel,
-  onSectionChange,
   activeView,
   onViewChange,
   canManageTeam = false,
@@ -56,8 +34,6 @@ export function Sidebar({
   onToggleCollapse,
   slaCompliance,
 }: SidebarProps) {
-  const visibleSections = SECTIONS.filter((s) => accessibleSections.includes(s.id));
-
   const navItems: {
     id: AppView;
     label: string;
@@ -74,15 +50,15 @@ export function Sidebar({
     slaCompliance >= 85
       ? 'bg-emerald-500'
       : slaCompliance >= 70
-      ? 'bg-amber-500'
-      : 'bg-rose-500';
+      ? 'bg-[#FDB913]'
+      : 'bg-[#D9232E]';
 
   const slaTextColor =
     slaCompliance >= 85
       ? 'text-emerald-700'
       : slaCompliance >= 70
       ? 'text-amber-700'
-      : 'text-rose-700';
+      : 'text-[#B91C26]';
 
   return (
     <aside
@@ -92,21 +68,30 @@ export function Sidebar({
         isCollapsed ? 'w-[60px]' : 'w-56'
       )}
     >
+      {/* Signature HokBen Dual-Tone Top Accent Hairline */}
+      <div className="w-full h-[3px] flex shrink-0" aria-hidden="true">
+        <div className="w-[68%] bg-[#FDB913]" />
+        <div className="w-[32%] bg-[#D9232E]" />
+      </div>
+
       {/* Brand Workspace Header + Desktop Collapse Toggle */}
       <div
         className={cn(
-          'h-14 border-b border-slate-200/75 flex items-center shrink-0',
+          'h-[53px] border-b border-slate-200/75 flex items-center shrink-0',
           isCollapsed ? 'justify-center px-2' : 'justify-between gap-2 px-3.5'
         )}
       >
         {!isCollapsed && (
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-[#5B52F0] text-white flex items-center justify-center shadow-2xs shrink-0">
-              <Layers className="w-4 h-4" />
+            <HokBenEmblem size="xs" />
+            <div className="min-w-0 leading-tight">
+              <span className="block font-bold text-[13.5px] tracking-tight text-slate-900 truncate">
+                R&amp;D Synergy
+              </span>
+              <span className="block text-[10px] font-medium text-slate-500 truncate">
+                HokBen Corporate
+              </span>
             </div>
-            <span className="font-semibold text-[14px] tracking-tight text-slate-900 truncate">
-              R&amp;D Synergy
-            </span>
           </div>
         )}
         <button
@@ -124,20 +109,20 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Navigation Links */}
+      {/* Primary Workspace Navigation Links (Zero duplicated Section filters) */}
       <nav
         className={cn(
-          'flex-1 py-4 space-y-6 overflow-y-auto',
+          'flex-1 py-4 space-y-5 overflow-y-auto',
           isCollapsed ? 'px-2' : 'px-2.5'
         )}
       >
         <div>
           {!isCollapsed && (
-            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-slate-400">
-              Workspace
+            <div className="px-2.5 mb-2 text-[11px] font-semibold text-slate-400">
+              Menu Utama
             </div>
           )}
-          <div className="space-y-0.5">
+          <div className="space-y-1">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeView === item.id;
@@ -153,64 +138,17 @@ export function Sidebar({
                     'w-full flex items-center rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap cursor-pointer',
                     isCollapsed ? 'justify-center p-2' : 'gap-2.5 px-2.5 py-2',
                     isActive
-                      ? 'bg-[#EEF0FF] text-[#4338CA] font-semibold'
+                      ? 'bg-[#FEF2F2] text-[#B91C26] font-semibold'
                       : 'text-slate-600 hover:bg-slate-200/50 hover:text-slate-900'
                   )}
                 >
                   <Icon
                     className={cn(
                       'w-4 h-4 shrink-0',
-                      isActive ? 'text-[#5B52F0]' : 'text-slate-400'
+                      isActive ? 'text-[#D9232E]' : 'text-slate-400'
                     )}
                   />
                   {!isCollapsed && <span className="truncate">{item.label}</span>}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* ClickUp-style Quiet Neutral Spaces / Sections */}
-        <div>
-          {!isCollapsed ? (
-            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-slate-400">
-              {scopeLabel || 'R&D Sections'}
-            </div>
-          ) : (
-            <div className="mx-2 mb-2 border-t border-slate-200/80" />
-          )}
-          <div className="space-y-0.5">
-            {visibleSections.map((section) => {
-              const isActive = currentSection === section.id && activeView === 'tracker';
-              return (
-                <button
-                  key={section.id}
-                  type="button"
-                  title={isCollapsed ? section.label : undefined}
-                  aria-label={section.label}
-                  onClick={() => {
-                    onSectionChange(section.id);
-                    if (activeView !== 'tracker') onViewChange('tracker');
-                  }}
-                  className={cn(
-                    'group w-full flex items-center rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap cursor-pointer',
-                    isCollapsed ? 'justify-center p-1.5' : 'gap-2.5 px-2.5 py-1.5',
-                    isActive
-                      ? 'bg-[#EEF0FF] text-[#4338CA] font-semibold'
-                      : 'text-slate-600 hover:bg-slate-200/50 hover:text-slate-900'
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'w-5 h-5 rounded-md text-[9px] font-semibold flex items-center justify-center shrink-0 tracking-tight transition-colors',
-                      isActive
-                        ? 'bg-[#5B52F0] text-white'
-                        : 'bg-slate-200/70 text-slate-600 group-hover:bg-slate-200 group-hover:text-slate-800'
-                    )}
-                  >
-                    {section.shortCode}
-                  </span>
-                  {!isCollapsed && <span className="truncate">{section.label}</span>}
                 </button>
               );
             })}
@@ -232,8 +170,8 @@ export function Sidebar({
             title="Arsip & Kelola Tahun"
             aria-label="Kelola Tahun & Backup JSON"
             className={cn(
-              'w-full flex items-center rounded-lg text-[12.5px] font-medium text-slate-600 hover:bg-slate-200/50 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap',
-              isCollapsed ? 'justify-center p-2' : 'gap-2.5 px-2.5 py-1.5'
+              'w-full flex items-center rounded-lg text-[12.5px] font-medium text-slate-600 hover:bg-[#FEF2F2]/70 hover:text-[#B91C26] transition-colors cursor-pointer whitespace-nowrap',
+              isCollapsed ? 'justify-center p-2' : 'gap-2.5 px-2.5 py-2'
             )}
           >
             <Archive className="w-4 h-4 text-slate-400 shrink-0" />

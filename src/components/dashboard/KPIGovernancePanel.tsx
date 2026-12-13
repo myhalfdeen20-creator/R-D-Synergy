@@ -110,7 +110,7 @@ export function KPIGovernancePanel({
                     className="w-full py-2 text-left hover:bg-slate-50 -mx-2 px-2 rounded-lg transition-colors flex items-start justify-between gap-2 group cursor-pointer"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-800 group-hover:text-[#5B52F0] truncate">
+                      <div className="text-xs font-semibold text-slate-800 group-hover:text-[#D9232E] truncate">
                         {entry.project.kodeProject} · {entry.project.namaProject}
                       </div>
                       <div className="text-[11px] text-slate-500 mt-0.5">
@@ -118,7 +118,7 @@ export function KPIGovernancePanel({
                         <span className="text-amber-700 font-medium">{missingLabel}</span>
                       </div>
                     </div>
-                    <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#5B52F0] shrink-0 mt-0.5" />
+                    <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#D9232E] shrink-0 mt-0.5" />
                   </button>
                 );
               })}
@@ -129,7 +129,7 @@ export function KPIGovernancePanel({
             <button
               type="button"
               onClick={onFilterMissingReview}
-              className="text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] text-left cursor-pointer"
+              className="text-xs font-semibold text-[#D9232E] hover:text-[#B91C26] text-left cursor-pointer"
             >
               Lihat semua ({audit.missingQualitativeProjects.length}) di Projects Hub →
             </button>
@@ -173,14 +173,14 @@ export function KPIGovernancePanel({
                       className="w-full py-2 text-left hover:bg-slate-50 -mx-2 px-2 rounded-lg transition-colors flex items-center justify-between gap-2 group cursor-pointer"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-800 group-hover:text-[#5B52F0] truncate">
+                        <div className="text-xs font-semibold text-slate-800 group-hover:text-[#D9232E] truncate">
                           {emp.fullName}
                         </div>
                         <div className="text-[11px] text-slate-500 truncate">
                           Belum isi: {gaps.join(' · ')}
                         </div>
                       </div>
-                      <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#5B52F0] shrink-0" />
+                      <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#D9232E] shrink-0" />
                     </button>
                   );
                 })}
@@ -190,7 +190,7 @@ export function KPIGovernancePanel({
                 <button
                   type="button"
                   onClick={() => setShowAllSupport((prev) => !prev)}
-                  className="text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] text-left cursor-pointer"
+                  className="text-xs font-semibold text-[#D9232E] hover:text-[#B91C26] text-left cursor-pointer"
                 >
                   {showAllSupport
                     ? 'Tampilkan lebih ringkas'

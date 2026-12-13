@@ -569,7 +569,7 @@ export function TeamManagement({
               <button
                 type="button"
                 onClick={openAddModal}
-                className="sm:hidden inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="sm:hidden inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 Tambah
@@ -585,7 +585,7 @@ export function TeamManagement({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Cari nama, PIC, NIK, atau email..."
-                  className="w-full pl-8 pr-3 py-1.5 bg-[#F7F8FA] border border-slate-200/80 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                  className="w-full pl-8 pr-3 py-1.5 bg-[#F7F8FA] border border-slate-200/80 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
                 />
               </div>
 
@@ -621,7 +621,7 @@ export function TeamManagement({
               <button
                 type="button"
                 onClick={openAddModal}
-                className="hidden sm:inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="hidden sm:inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 Tambah Anggota
@@ -653,14 +653,14 @@ export function TeamManagement({
                 >
                   <span>{tab.label}</span>
                   <span
-                    className={cn('ml-1', isSelected ? 'text-[#5B52F0]' : 'text-slate-400')}
+                    className={cn('ml-1', isSelected ? 'text-[#D9232E]' : 'text-slate-400')}
                   >
                     ({tab.count})
                   </span>
                   {isSelected && (
                     <span
                       aria-hidden="true"
-                      className="absolute inset-x-0 bottom-0 h-[2px] bg-[#5B52F0] rounded-full"
+                      className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D9232E] rounded-full"
                     />
                   )}
                 </button>
@@ -782,7 +782,7 @@ export function TeamManagement({
                                       !active
                                         ? 'bg-slate-200 text-slate-500'
                                         : member.role === 'Manager R&D'
-                                        ? 'bg-[#5B52F0] text-white'
+                                        ? 'bg-[#D9232E] text-white'
                                         : 'bg-slate-100 text-slate-700'
                                     )}
                                   >
@@ -799,7 +799,7 @@ export function TeamManagement({
                                         {member.fullName}
                                       </span>
                                       {isSelf && (
-                                        <span className="text-[10px] font-semibold text-[#4338CA] bg-[#EEF0FF] px-1.5 py-0.5 rounded">
+                                        <span className="text-[10px] font-semibold text-[#B91C26] bg-[#FEF2F2] px-1.5 py-0.5 rounded">
                                           Anda
                                         </span>
                                       )}
@@ -829,7 +829,7 @@ export function TeamManagement({
                               <td className="px-3 py-2.5">
                                 <div className="font-semibold text-slate-700 flex items-center gap-1">
                                   {member.role === 'Manager R&D' && (
-                                    <ShieldCheck className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
+                                    <ShieldCheck className="w-3.5 h-3.5 text-[#D9232E] shrink-0" />
                                   )}
                                   <span>{member.role}</span>
                                 </div>
@@ -984,7 +984,7 @@ export function TeamManagement({
                                   !active
                                     ? 'bg-slate-200 text-slate-500'
                                     : member.role === 'Manager R&D'
-                                    ? 'bg-[#5B52F0] text-white'
+                                    ? 'bg-[#D9232E] text-white'
                                     : 'bg-slate-100 text-slate-700'
                                 )}
                               >
@@ -1001,7 +1001,7 @@ export function TeamManagement({
                                     {member.fullName}
                                   </span>
                                   {isSelf && (
-                                    <span className="text-[10px] font-semibold text-[#4338CA] bg-[#EEF0FF] px-1.5 py-0.5 rounded">
+                                    <span className="text-[10px] font-semibold text-[#B91C26] bg-[#FEF2F2] px-1.5 py-0.5 rounded">
                                       Anda
                                     </span>
                                   )}
@@ -1196,7 +1196,7 @@ export function TeamManagement({
                     value={formFullName}
                     onChange={(e) => handleFullNameChange(e.target.value)}
                     placeholder="Contoh: Budi Santoso"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
                   />
                 </div>
 
@@ -1221,7 +1221,7 @@ export function TeamManagement({
                       setFormError('');
                     }}
                     placeholder="Contoh: BUDI.S"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                   />
                 </div>
 
@@ -1242,7 +1242,7 @@ export function TeamManagement({
                       setFormInitials(normalizeInitials(e.target.value));
                     }}
                     placeholder="YD"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono font-bold uppercase text-center text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono font-bold uppercase text-center text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
                   />
                 </div>
 
@@ -1284,7 +1284,7 @@ export function TeamManagement({
                       }
                       setFormError('');
                     }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
                   >
                     {ROLES.map((r) => (
                       <option key={r} value={r}>
@@ -1309,7 +1309,7 @@ export function TeamManagement({
                       setFormSection(e.target.value as WorkSection);
                       setFormError('');
                     }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] disabled:bg-slate-100 disabled:text-slate-500"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] disabled:bg-slate-100 disabled:text-slate-500"
                   >
                     {formRole === 'Manager R&D' ? (
                       <option value="All">Semua Section (NPL, RTL, IMP, MTPP, LAB, ADM)</option>
@@ -1338,7 +1338,7 @@ export function TeamManagement({
                     value={formNik}
                     onChange={(e) => setFormNik(e.target.value)}
                     placeholder="Contoh: 2140670"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
                   />
                 </div>
 
@@ -1363,7 +1363,7 @@ export function TeamManagement({
                         ? `${formSection} Section Head`
                         : `Machine, Tools, Plant, Packaging Sr Staff`
                     }
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
                   />
                 </div>
 
@@ -1387,7 +1387,7 @@ export function TeamManagement({
                   value={formEmail}
                   onChange={(e) => setFormEmail(e.target.value)}
                   placeholder="nama@perusahaan.co.id"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
                 />
               </div>
 
@@ -1402,7 +1402,7 @@ export function TeamManagement({
                 <button
                   type="submit"
                   disabled={isSavingMember || isLoadingFocusedCounts}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] disabled:opacity-50 shadow-xs transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#D9232E] hover:bg-[#B91C26] disabled:opacity-50 shadow-xs transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   {isSavingMember
@@ -1504,7 +1504,7 @@ export function TeamManagement({
                       id="handover-target-pic"
                       value={replacementPicKey}
                       onChange={(e) => setReplacementPicKey(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
                     >
                       {handoverCandidates.sameSection.length > 0 && (
                         <optgroup label={`Rekan 1 Section (${handoverUser.section})`}>
@@ -1543,7 +1543,7 @@ export function TeamManagement({
                         value={handoverReason}
                         onChange={(e) => setHandoverReason(e.target.value)}
                         placeholder="Contoh: Resign / mutasi / pembagian beban kerja"
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0]"
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
                       />
                     </div>
                   )}

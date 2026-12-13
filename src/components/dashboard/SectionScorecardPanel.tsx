@@ -49,7 +49,7 @@ export function SectionScorecardPanel({
           <button
             type="button"
             onClick={() => onSelectSection('All')}
-            className="text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+            className="text-xs font-semibold text-[#D9232E] hover:text-[#B91C26] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
           >
             Tampilkan semua section
           </button>
@@ -77,7 +77,7 @@ export function SectionScorecardPanel({
               onClick={() => onSelectSection(isSelected ? 'All' : row.section)}
               className={cn(
                 'w-full px-5 sm:px-6 py-3.5 text-left transition-colors flex flex-col gap-2 cursor-pointer',
-                isSelected ? 'bg-[#EEF0FF]/55' : 'hover:bg-slate-50/80 active:bg-slate-100/70'
+                isSelected ? 'bg-[#FEF2F2]/55' : 'hover:bg-slate-50/80 active:bg-slate-100/70'
               )}
             >
               <div className="flex items-start justify-between gap-2">
@@ -87,7 +87,7 @@ export function SectionScorecardPanel({
                       {row.section}
                     </span>
                     {isSelected && (
-                      <span className="text-[11px] font-semibold text-[#4338CA]">
+                      <span className="text-[11px] font-semibold text-[#B91C26]">
                         · Dipilih
                       </span>
                     )}
@@ -176,7 +176,7 @@ export function SectionScorecardPanel({
                   key={row.section}
                   className={cn(
                     'transition-colors group',
-                    isSelected ? 'bg-[#EEF0FF]/55' : 'hover:bg-slate-50/70'
+                    isSelected ? 'bg-[#FEF2F2]/55' : 'hover:bg-slate-50/70'
                   )}
                 >
                   <td className="py-3 pr-3">
@@ -187,7 +187,7 @@ export function SectionScorecardPanel({
                       }
                       className="text-left focus:outline-none cursor-pointer flex items-center gap-2"
                     >
-                      <span className="font-mono text-xs font-semibold text-slate-900 group-hover:text-[#5B52F0]">
+                      <span className="font-mono text-xs font-semibold text-slate-900 group-hover:text-[#D9232E]">
                         {row.section}
                       </span>
                       <span className="text-xs text-slate-500 truncate max-w-[180px]">
@@ -241,7 +241,7 @@ export function SectionScorecardPanel({
             type="button"
             onClick={() => setShowEmptySections((prev) => !prev)}
             aria-expanded={showEmptySections}
-            className="inline-flex items-center gap-1 font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1 font-semibold text-[#D9232E] hover:text-[#B91C26] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span>{showEmptySections ? 'Sembunyikan' : 'Tampilkan'}</span>
             <ChevronDown

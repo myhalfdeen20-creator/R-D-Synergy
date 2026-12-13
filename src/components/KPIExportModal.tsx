@@ -264,7 +264,7 @@ export function KPIExportModal({
                   id="ipp-export-employee"
                   value={selectedPic}
                   onChange={(e) => handleEmployeeChange(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer"
                 >
                   {allowedEmployees.map((emp) => (
                     <option key={emp} value={emp}>
@@ -289,7 +289,7 @@ export function KPIExportModal({
                   setUpToMonth(Number(e.target.value));
                   setExportedFile('');
                 }}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 bg-white focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer"
               >
                 {IPP_MONTHS_ID.map((label, idx) => (
                   <option key={label} value={idx + 1}>
@@ -309,7 +309,7 @@ export function KPIExportModal({
               <span className="font-semibold text-slate-800">
                 {activeEmployee?.fullName || selectedPic || '—'}
               </span>
-              <span className="font-mono text-[11px] font-semibold text-[#4338CA] bg-[#EEF0FF] px-2 py-0.5 rounded">
+              <span className="font-mono text-[11px] font-semibold text-[#B91C26] bg-[#FEF2F2] px-2 py-0.5 rounded">
                 Tab 1: {summarySheetName}
               </span>
             </div>
@@ -364,7 +364,7 @@ export function KPIExportModal({
           {/* 5-Sheet Structure Overview */}
           <div className="space-y-1.5">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
-              <Layers className="w-3.5 h-3.5 text-[#5B52F0]" />
+              <Layers className="w-3.5 h-3.5 text-[#D9232E]" />
               <span>5 Worksheet dalam Workbook (.xlsx):</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -394,7 +394,7 @@ export function KPIExportModal({
             disabled={!selectedPic || isExporting}
             onClick={handleDownload}
             data-testid="ipp-export-download-btn"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#D9232E] hover:bg-[#B91C26] disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
             {isExporting ? (
               <>

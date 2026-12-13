@@ -87,20 +87,20 @@ export function MobileBottomNav({
               className={cn(
                 'relative flex flex-col items-center justify-center gap-1 min-h-[48px] px-1 transition-colors cursor-pointer select-none focus:outline-none focus-visible:bg-slate-50',
                 isActive
-                  ? 'text-[#4338CA] font-semibold'
+                  ? 'text-[#B91C26] font-semibold'
                   : 'text-slate-500 hover:text-slate-800 font-medium'
               )}
             >
               {isActive && (
                 <span
                   aria-hidden="true"
-                  className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-[#5B52F0]"
+                  className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-[#D9232E]"
                 />
               )}
               <Icon
                 className={cn(
                   'w-[19px] h-[19px] shrink-0 transition-transform duration-150',
-                  isActive ? 'text-[#5B52F0]' : 'text-slate-400'
+                  isActive ? 'text-[#D9232E]' : 'text-slate-400'
                 )}
               />
               <span className="text-[11px] leading-none truncate max-w-full">

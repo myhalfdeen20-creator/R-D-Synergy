@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -23,13 +23,61 @@ import {
   recalculateProjectMetrics,
 } from '../utils';
 import { isProjectExtended } from '../utils/dashboardAnalytics';
+import { InlineEditCell, isInlineCellEditing } from '../utils/layoutHelpers';
 import { getInitialsForPicKey, getUserByPicKey, hasAllSectionAccess } from '../auth/users';
 import { useIsDesktop } from '../hooks/useIsDesktop';
 import { ProjectModal } from './ProjectModal';
 import { NewProjectModal } from './NewProjectModal';
 import { ExcelImportModal } from './ExcelImportModal';
 import { GanttChart } from './GanttChart';
+import { ExportDropdown } from './ExportDropdown';
 import { ExcelImportMode } from '../excelImport';
+
+interface InlineDateEditorProps {
+  value: string;
+  ariaLabel: string;
+  onCommit: (nextValue: string) => void;
+  onClose: () => void;
+}
+
+function InlineDateEditor({ value, ariaLabel, onCommit, onClose }: InlineDateEditorProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    try {
+      el.showPicker?.();
+    } catch {
+      // Some browsers restrict showPicker outside direct user gesture; focus alone still works
+    }
+  }, []);
+
+  return (
+    <input
+      ref={inputRef}
+      type="date"
+      aria-label={ariaLabel}
+      defaultValue={value}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => {
+        if (e.target.value) {
+          onCommit(e.target.value);
+        }
+        onClose();
+      }}
+      onBlur={onClose}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+      className="w-[116px] px-1.5 py-0.5 rounded-md border border-[#D9232E] bg-white text-[11px] font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20"
+    />
+  );
+}
 
 interface ProjectTrackerProps {
   projects: Project[];
@@ -49,6 +97,8 @@ interface ProjectTrackerProps {
     excludeId?: string
   ) => Promise<boolean>;
   onFilteredProjectsChange?: (visibleProjects: Project[]) => void;
+  onExport?: (format: 'excel' | 'pdf') => void;
+  isExporting?: boolean;
   currentUser: UserAccount;
   permissions: UserPermissions;
   currentSection: Section;
@@ -123,6 +173,8 @@ export function ProjectTracker({
   onImportExcelProjects,
   onValidateDuplicateCode,
   onFilteredProjectsChange,
+  onExport,
+  isExporting = false,
   currentUser,
   permissions,
   currentSection,
@@ -147,10 +199,15 @@ export function ProjectTracker({
   } | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'gantt'>('list');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [editingCell, setEditingCell] = useState<InlineEditCell | null>(null);
 
   const [statusFilter, setStatusFilter] = useState('');
   const [picFilter, setPicFilter] = useState(initialPicFilter);
   const [kategoriFilter, setKategoriFilter] = useState('');
+
+  useEffect(() => {
+    setEditingCell(null);
+  }, [viewMode, selectedProject]);
 
   useEffect(() => {
     setPicFilter(initialPicFilter);
@@ -277,7 +334,7 @@ export function ProjectTracker({
                 className={cn(
                   'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all whitespace-nowrap cursor-pointer',
                   viewMode === 'list'
-                    ? 'bg-white text-[#4338CA] shadow-2xs'
+                    ? 'bg-white text-[#B91C26] shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 )}
               >
@@ -292,7 +349,7 @@ export function ProjectTracker({
                 className={cn(
                   'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all whitespace-nowrap cursor-pointer',
                   viewMode === 'gantt'
-                    ? 'bg-white text-[#4338CA] shadow-2xs'
+                    ? 'bg-white text-[#B91C26] shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 )}
               >
@@ -315,7 +372,7 @@ export function ProjectTracker({
                     ? 'bg-rose-50 text-rose-700 border-rose-200'
                     : dashboardFilter === 'Hold/Cancel'
                     ? 'bg-slate-100 text-slate-700 border-slate-200'
-                    : 'bg-[#EEF0FF] text-[#4338CA] border-indigo-200/60'
+                    : 'bg-[#FEF2F2] text-[#B91C26] border-amber-200/60'
                 )}
               >
                 <span className="truncate">
@@ -353,7 +410,7 @@ export function ProjectTracker({
                         ? 'hover:bg-rose-200/60'
                         : dashboardFilter === 'Hold/Cancel'
                         ? 'hover:bg-slate-200/80'
-                        : 'hover:bg-indigo-200/60'
+                        : 'hover:bg-amber-200/60'
                     )}
                   >
                     <X className="w-3 h-3" />
@@ -380,7 +437,31 @@ export function ProjectTracker({
               </span>
             </div>
 
-            {permissions.canCreateProject && onImportExcelProjects && (
+            {onExport && (
+              <ExportDropdown
+                label="Export"
+                testId="tracker-export-btn"
+                isExporting={isExporting}
+                items={[
+                  {
+                    id: 'tracker-excel',
+                    label: 'Export Projects (Excel)',
+                    description: 'Sesuai filter aktif di tabel',
+                    icon: 'excel',
+                    onClick: () => onExport('excel'),
+                  },
+                  {
+                    id: 'tracker-pdf',
+                    label: 'Export Projects (PDF)',
+                    description: 'Ringkasan daftar proyek',
+                    icon: 'pdf',
+                    onClick: () => onExport('pdf'),
+                  },
+                ]}
+              />
+            )}
+
+            {permissions.canImportExcel && onImportExcelProjects && (
               <button
                 type="button"
                 onClick={() => setIsExcelImportModalOpen(true)}
@@ -396,7 +477,7 @@ export function ProjectTracker({
               <button
                 type="button"
                 onClick={() => setIsNewProjectModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 bg-[#5B52F0] text-white text-xs font-semibold rounded-lg hover:bg-[#4C43DB] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 bg-[#D9232E] text-white text-xs font-semibold rounded-lg hover:bg-[#B91C26] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Tambah Proyek</span>
@@ -455,12 +536,17 @@ export function ProjectTracker({
           </div>
         )}
 
-        {/* Quiet Inline Filter Toolbar (includes Mobile-Only Section Switcher) */}
+        {/* Quiet Inline Filter Toolbar (Unified Section Filter for Desktop & Mobile) */}
         <div className="px-3.5 sm:px-4 py-2 border-b border-slate-100 bg-[#FAFAFC] flex flex-wrap gap-2 items-center shrink-0">
           {onSectionChange && accessibleSections.length > 1 && (
             <select
               aria-label="Filter by Section"
-              className="md:hidden px-2.5 py-1.5 border border-[#5B52F0]/30 rounded-lg text-xs font-semibold text-[#4338CA] bg-[#EEF0FF]/60 focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] cursor-pointer"
+              className={cn(
+                'px-2.5 py-1.5 border rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] cursor-pointer transition-colors',
+                currentSection !== 'All'
+                  ? 'border-[#FECACA] text-[#B91C26] bg-[#FEF2F2] font-semibold'
+                  : 'border-slate-200/80 text-slate-600 hover:text-slate-900 bg-white'
+              )}
               value={currentSection}
               onChange={(e) => onSectionChange(e.target.value as Section)}
             >
@@ -473,7 +559,7 @@ export function ProjectTracker({
           )}
           <select
             aria-label="Filter Status"
-            className="px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] cursor-pointer"
+            className="px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] cursor-pointer"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
           >
@@ -486,7 +572,7 @@ export function ProjectTracker({
           {currentUser.role !== 'PIC / Staff' && (
             <select
               aria-label="Filter PIC"
-              className="px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] cursor-pointer"
+              className="px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] cursor-pointer"
               value={picFilter}
               onChange={(e) => setPicFilter(e.target.value)}
             >
@@ -500,7 +586,7 @@ export function ProjectTracker({
           )}
           <select
             aria-label="Filter Kategori"
-            className="px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] cursor-pointer"
+            className="px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] cursor-pointer"
             value={kategoriFilter}
             onChange={(e) => setKategoriFilter(e.target.value)}
           >
@@ -517,7 +603,7 @@ export function ProjectTracker({
                 setPicFilter('');
                 setKategoriFilter('');
               }}
-              className="text-xs font-medium text-[#5B52F0] hover:text-[#4338CA] px-2 py-1 cursor-pointer"
+              className="text-xs font-medium text-[#D9232E] hover:text-[#B91C26] px-2 py-1 cursor-pointer"
             >
               Reset
             </button>
@@ -686,23 +772,23 @@ export function ProjectTracker({
                         </div>
                       )}
 
-                      {/* Desktop Table (>= md) — Exact 9 Column Order */}
+                      {/* Desktop Table (>= md) — Compact 9-Column Layout with Lazy Click-to-Edit */}
                       {isExpanded && isDesktop && (
                         <div className="w-full overflow-x-auto">
-                          <table className="w-full min-w-[800px] text-xs text-left whitespace-nowrap border-collapse">
+                          <table className="w-full min-w-[780px] text-xs text-left whitespace-nowrap border-collapse">
                             <thead className="bg-[#FAFAFC] text-slate-500 border-b border-slate-200/75 text-[11px] font-medium">
                               <tr>
-                                <th className="pl-2.5 pr-1 py-2 text-center w-8 font-medium">No</th>
-                                <th className="px-1.5 py-2 w-[88px] font-medium">Kode</th>
-                                <th className="px-1.5 py-2 min-w-[155px] font-medium">Nama Project</th>
-                                <th className="px-1.5 py-2 w-[78px] font-medium">Request By</th>
-                                <th className="px-1.5 py-2 w-[84px] font-medium">PIC</th>
+                                <th className="pl-2.5 pr-1 py-2 text-center w-[30px] font-medium">No</th>
+                                <th className="px-1.5 py-2 w-[82px] font-medium">Kode</th>
+                                <th className="px-1.5 py-2 min-w-[164px] font-medium">Nama Project</th>
+                                <th className="px-1.5 py-2 w-[72px] font-medium">Request By</th>
+                                <th className="px-1.5 py-2 w-[78px] font-medium">PIC</th>
                                 <th className="px-1.5 py-2 w-[88px] font-medium">Target Selesai</th>
-                                <th className="px-1 py-1.5 text-center w-[60px] font-medium whitespace-normal leading-tight">
+                                <th className="px-1 py-1.5 text-center w-[54px] font-medium whitespace-normal leading-tight">
                                   Progress Selesai
                                 </th>
-                                <th className="px-1.5 py-2 w-[76px] font-medium">Progress</th>
-                                <th className="pl-1.5 pr-2 py-2 w-[138px] font-medium">Status</th>
+                                <th className="px-1.5 py-2 w-[74px] font-medium">Progress</th>
+                                <th className="pl-1.5 pr-2 py-2 w-[130px] font-medium">Status</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
@@ -712,6 +798,16 @@ export function ProjectTracker({
                                   getActiveStepCounts(project);
                                 const isExtended = isProjectExtended(project);
                                 const effectiveStatus = getEffectiveProjectStatus(project);
+                                const isEditingTarget = isInlineCellEditing(
+                                  editingCell,
+                                  project.id,
+                                  'target'
+                                );
+                                const isEditingStatus = isInlineCellEditing(
+                                  editingCell,
+                                  project.id,
+                                  'status'
+                                );
 
                                 return (
                                   <tr
@@ -720,7 +816,7 @@ export function ProjectTracker({
                                     onClick={() => setSelectedProject(project)}
                                   >
                                     {/* 1. No + Preserved Left Complexity Color Indicator */}
-                                    <td className="pl-2.5 pr-1 py-2 text-center text-slate-400 font-medium tabular-nums w-8 relative">
+                                    <td className="pl-2.5 pr-1 py-2 text-center text-slate-400 font-medium tabular-nums w-[30px] relative">
                                       <div
                                         title={`Kategori: ${project.kategori}`}
                                         data-complexity={project.kategori}
@@ -738,9 +834,9 @@ export function ProjectTracker({
                                     </td>
 
                                     {/* 3. Nama Project */}
-                                    <td className="px-1.5 py-2 min-w-[155px] max-w-[320px]">
+                                    <td className="px-1.5 py-2 min-w-[170px] max-w-[340px]">
                                       <div className="flex flex-col gap-0.5 whitespace-normal">
-                                        <span className="font-semibold text-[12px] text-slate-800 group-hover:text-[#5B52F0] transition-colors leading-snug line-clamp-2">
+                                        <span className="font-semibold text-[12px] text-slate-800 group-hover:text-[#D9232E] transition-colors leading-snug line-clamp-2">
                                           {project.namaProject}
                                         </span>
                                         {isExtended && (
@@ -754,7 +850,7 @@ export function ProjectTracker({
                                     {/* 4. Request By */}
                                     <td
                                       title={project.requestBy || 'INTERNAL'}
-                                      className="px-1.5 py-2 text-[11px] text-slate-500 max-w-[78px] truncate"
+                                      className="px-1.5 py-2 text-[11px] text-slate-500 max-w-[74px] truncate"
                                     >
                                       {project.requestBy || 'INTERNAL'}
                                     </td>
@@ -775,48 +871,61 @@ export function ProjectTracker({
                                               <span
                                                 key={picName}
                                                 title={tooltip}
-                                                className="w-5 h-5 rounded-full bg-slate-100 border border-white text-slate-700 group-hover:bg-[#EEF0FF] group-hover:text-[#4338CA] text-[9px] font-semibold flex items-center justify-center transition-colors"
+                                                className="w-5 h-5 rounded-full bg-slate-100 border border-white text-slate-700 group-hover:bg-[#FEF2F2] group-hover:text-[#B91C26] text-[9px] font-semibold flex items-center justify-center transition-colors"
                                               >
                                                 {getInitialsForPicKey(picName, teamUsers)}
                                               </span>
                                             );
                                           })}
                                         </div>
-                                        <span className="text-[11px] font-medium text-slate-700 truncate max-w-[52px]">
+                                        <span className="text-[11px] font-medium text-slate-700 truncate max-w-[48px]">
                                           {project.pic}
                                         </span>
                                       </div>
                                     </td>
 
-                                    {/* 6. Target Selesai */}
-                                    <td className="px-1.5 py-2 text-[11px] text-slate-600 tabular-nums">
-                                      <div
-                                        onClick={(e) => e.stopPropagation()}
-                                        className="relative inline-flex items-center gap-1 cursor-pointer hover:bg-slate-100 px-1 py-0.5 -mx-1 rounded-md transition-colors"
-                                      >
-                                        <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
-                                        <span className="font-medium truncate max-w-[72px]">
-                                          {project.targetPenyelesaian
-                                            ? formatTargetDate(project.targetPenyelesaian)
-                                            : project.targetNote || '—'}
-                                        </span>
-                                        <input
-                                          type="date"
-                                          aria-label={`Target selesai ${project.kodeProject}`}
+                                    {/* 6. Target Selesai — Lazy Click-to-Edit */}
+                                    <td
+                                      className="px-1.5 py-2 text-[11px] text-slate-600 tabular-nums"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      {isEditingTarget ? (
+                                        <InlineDateEditor
+                                          ariaLabel={`Target selesai ${project.kodeProject}`}
                                           value={(project.targetPenyelesaian || '').split('T')[0]}
-                                          onChange={(e) => {
-                                            if (!e.target.value) return;
+                                          onCommit={(nextDate) => {
                                             const recalculated = applyTargetDateChange(
                                               project,
-                                              e.target.value
+                                              nextDate
                                             );
                                             void Promise.resolve(onUpdateProject(recalculated)).catch(
                                               () => {}
                                             );
                                           }}
-                                          className="absolute inset-0 opacity-0 cursor-pointer w-full"
+                                          onClose={() => setEditingCell(null)}
                                         />
-                                      </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          data-testid={`target-trigger-${project.id}`}
+                                          title="Klik untuk ubah target selesai"
+                                          aria-label={`Ubah target selesai ${project.kodeProject}`}
+                                          onClick={() =>
+                                            setEditingCell({
+                                              projectId: project.id,
+                                              field: 'target',
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-1 cursor-pointer hover:bg-slate-100 hover:text-slate-900 px-1.5 py-0.5 -mx-1 rounded-md transition-colors text-left"
+                                        >
+                                          <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
+                                          <span className="font-medium truncate max-w-[70px]">
+                                            {project.targetPenyelesaian
+                                              ? formatTargetDate(project.targetPenyelesaian)
+                                              : project.targetNote || '—'}
+                                          </span>
+                                        </button>
+                                      )}
                                     </td>
 
                                     {/* 7. Progress Selesai */}
@@ -871,56 +980,96 @@ export function ProjectTracker({
                                       </div>
                                     </td>
 
-                                    {/* 9. Status */}
+                                    {/* 9. Status — Lazy Click-to-Edit */}
                                     <td
                                       className="pl-1.5 pr-2 py-2"
                                       onClick={(e) => e.stopPropagation()}
                                     >
                                       <div className="flex items-center gap-1">
-                                        <select
-                                          aria-label={`Status ${project.kodeProject}`}
-                                          value={effectiveStatus}
-                                          onChange={(e) => {
-                                            const nextStatus = e.target.value as Status;
-                                            const updated = recalculateProjectMetrics(
-                                              project,
-                                              nextStatus
-                                            );
-                                            const resultingEffectiveStatus =
-                                              getEffectiveProjectStatus(updated);
-                                            if (
-                                              nextStatus === 'On-Going' &&
-                                              resultingEffectiveStatus === 'Overdue'
-                                            ) {
-                                              setStatusFeedback({
+                                        {isEditingStatus ? (
+                                          <select
+                                            autoFocus
+                                            aria-label={`Status ${project.kodeProject}`}
+                                            value={effectiveStatus}
+                                            onBlur={() => setEditingCell(null)}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Escape') {
+                                                e.preventDefault();
+                                                setEditingCell(null);
+                                              }
+                                            }}
+                                            onChange={(e) => {
+                                              const nextStatus = e.target.value as Status;
+                                              setEditingCell(null);
+                                              const updated = recalculateProjectMetrics(
                                                 project,
-                                                message: `${project.kodeProject} tetap berstatus Overdue karena melewati target tanggal atau memiliki delay SLA. Perbarui Target Selesai atau tahap SLA di Detail Project.`,
-                                              });
-                                              return;
+                                                nextStatus
+                                              );
+                                              const resultingEffectiveStatus =
+                                                getEffectiveProjectStatus(updated);
+                                              if (
+                                                nextStatus === 'On-Going' &&
+                                                resultingEffectiveStatus === 'Overdue'
+                                              ) {
+                                                setStatusFeedback({
+                                                  project,
+                                                  message: `${project.kodeProject} tetap berstatus Overdue karena melewati target tanggal atau memiliki delay SLA. Perbarui Target Selesai atau tahap SLA di Detail Project.`,
+                                                });
+                                                return;
+                                              }
+                                              setStatusFeedback(null);
+                                              void Promise.resolve(onUpdateProject(updated)).catch(
+                                                () => {}
+                                              );
+                                            }}
+                                            className={cn(
+                                              'px-1.5 py-1 rounded-md text-[10.5px] font-semibold w-[98px] cursor-pointer border transition-colors focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20',
+                                              getStatusDropdownStyle(effectiveStatus)
+                                            )}
+                                          >
+                                            <option value="On-Going">On-Going</option>
+                                            <option value="Completed">Closed</option>
+                                            <option value="Overdue">Overdue</option>
+                                            <option value="Hold/Cancel">Hold/Cancel</option>
+                                          </select>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            data-testid={`status-trigger-${project.id}`}
+                                            title="Klik untuk ubah status proyek"
+                                            aria-label={`Ubah status ${project.kodeProject}`}
+                                            onClick={() =>
+                                              setEditingCell({
+                                                projectId: project.id,
+                                                field: 'status',
+                                              })
                                             }
-                                            setStatusFeedback(null);
-                                            void Promise.resolve(onUpdateProject(updated)).catch(() => {});
-                                          }}
-                                          className={cn(
-                                            'px-1.5 py-1 rounded-md text-[10.5px] font-semibold w-[104px] cursor-pointer border transition-colors focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/20',
-                                            getStatusDropdownStyle(effectiveStatus)
-                                          )}
-                                        >
-                                          <option value="On-Going">On-Going</option>
-                                          <option value="Completed">Closed</option>
-                                          <option value="Overdue">Overdue</option>
-                                          <option value="Hold/Cancel">Hold/Cancel</option>
-                                        </select>
+                                            className={cn(
+                                              'inline-flex items-center justify-between gap-1 px-2 py-1 rounded-md text-[10.5px] font-semibold w-[98px] cursor-pointer border transition-colors',
+                                              getStatusDropdownStyle(effectiveStatus)
+                                            )}
+                                          >
+                                            <span className="truncate">
+                                              {effectiveStatus === 'Completed'
+                                                ? 'Closed'
+                                                : effectiveStatus}
+                                            </span>
+                                            <ChevronDown className="w-2.5 h-2.5 opacity-60 shrink-0" />
+                                          </button>
+                                        )}
                                         <button
                                           type="button"
                                           onClick={() => {
+                                            setEditingCell(null);
                                             const updated = recalculateProjectMetrics(
                                               project,
                                               project.status === 'Hold/Cancel'
                                                 ? 'Recalculate'
                                                 : 'Hold/Cancel'
                                             );
-                                            void Promise.resolve(onUpdateProject(updated)).catch(() => {});
+                                            void Promise.resolve(onUpdateProject(updated)).catch(
+                                              () => {}
+                                            );
                                           }}
                                           aria-label={
                                             project.status === 'Hold/Cancel'
@@ -975,7 +1124,7 @@ export function ProjectTracker({
                     <button
                       type="button"
                       onClick={() => setIsNewProjectModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#5B52F0] hover:bg-[#4C43DB] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       Tambah Project Baru
@@ -1018,7 +1167,7 @@ export function ProjectTracker({
         }}
       />
 
-      {onImportExcelProjects && (
+      {permissions.canImportExcel && onImportExcelProjects && (
         <ExcelImportModal
           isOpen={isExcelImportModalOpen}
           onClose={() => setIsExcelImportModalOpen(false)}

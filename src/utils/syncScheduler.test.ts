@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AUTO_SYNC_INTERVAL_MS,
   FOCUS_SYNC_COOLDOWN_MS,
+  IDLE_SYNC_INTERVAL_MS,
+  IDLE_THRESHOLD_MS,
+  computeNextSyncIntervalMs,
   shouldReloadForRevision,
   shouldRunSyncCheck,
 } from './syncScheduler';
@@ -12,7 +16,7 @@ test('shouldRunSyncCheck protects D1 quota by blocking hidden, offline, concurre
     isVisible: true,
     isOnline: true,
     isInFlight: false,
-    nowMs: 10_000,
+    nowMs: 20_000,
     lastCheckedAtMs: 0,
   };
 
@@ -24,18 +28,38 @@ test('shouldRunSyncCheck protects D1 quota by blocking hidden, offline, concurre
 
   // Within cooldown window -> skip
   assert.equal(
-    shouldRunSyncCheck({ ...base, lastCheckedAtMs: 10_000 - (FOCUS_SYNC_COOLDOWN_MS - 100) }),
+    shouldRunSyncCheck({ ...base, lastCheckedAtMs: 20_000 - (FOCUS_SYNC_COOLDOWN_MS - 100) }),
     false
   );
   // Past cooldown window -> allow
   assert.equal(
-    shouldRunSyncCheck({ ...base, lastCheckedAtMs: 10_000 - FOCUS_SYNC_COOLDOWN_MS }),
+    shouldRunSyncCheck({ ...base, lastCheckedAtMs: 20_000 - FOCUS_SYNC_COOLDOWN_MS }),
     true
   );
   // Explicit bypass (e.g. BroadcastChannel same-browser tab notification)
   assert.equal(
-    shouldRunSyncCheck({ ...base, lastCheckedAtMs: 9_999, minCooldownMs: 0 }),
+    shouldRunSyncCheck({ ...base, lastCheckedAtMs: 19_999, minCooldownMs: 0 }),
     true
+  );
+});
+
+test('computeNextSyncIntervalMs uses 90s while active and backs off to 5m when idle', () => {
+  const t0 = 1_000_000;
+  assert.equal(
+    computeNextSyncIntervalMs({ nowMs: t0 + 30_000, lastActivityAtMs: t0 }),
+    AUTO_SYNC_INTERVAL_MS
+  );
+  assert.equal(
+    computeNextSyncIntervalMs({ nowMs: t0 + IDLE_THRESHOLD_MS - 1, lastActivityAtMs: t0 }),
+    AUTO_SYNC_INTERVAL_MS
+  );
+  assert.equal(
+    computeNextSyncIntervalMs({ nowMs: t0 + IDLE_THRESHOLD_MS, lastActivityAtMs: t0 }),
+    IDLE_SYNC_INTERVAL_MS
+  );
+  assert.equal(
+    computeNextSyncIntervalMs({ nowMs: t0 + IDLE_THRESHOLD_MS + 600_000, lastActivityAtMs: t0 }),
+    IDLE_SYNC_INTERVAL_MS
   );
 });
 

@@ -26,17 +26,15 @@ import {
 } from '../../src/types';
 import {
   CLOUDFLARE_D1_FREE_LIMIT_BYTES,
+  CLOUDFLARE_D1_OVERHEAD_MULTIPLIER,
   ExcelImportMode,
   applyExcelImport,
   applyYearlyBackup,
   countEmployeeYearKPIDocuments,
   countKPIEntriesForYear,
-  deleteYearData,
-  estimateYearStorageBytes,
   extractPICs,
   extractYearFromDate,
   filterProjectsByYear,
-  getAvailableYears,
   getEffectiveProjectStatus,
   getSupportMonthKey,
   normalizeProject,
@@ -62,6 +60,8 @@ const VALID_MONTHS = new Set([
 ]);
 const BATCH_CHUNK_SIZE = 40;
 const SEED_FLAG_KEY = 'projects_seeded_v1';
+const BACKUP_HISTORY_META_KEY = 'backup_history_v1';
+const ACTIVITY_LOG_MAX_ROWS = 500;
 
 const initializedWorkspaceDbs = new WeakSet<D1Database>();
 
@@ -272,6 +272,136 @@ function buildProjectUpsertStatement(
     );
 }
 
+function prepareProjectRowFields(
+  project: Project,
+  nowIso: string,
+  alreadyNormalized = false
+): { storedProject: Project; year: string; picKeys: string[] } {
+  const normalized = alreadyNormalized
+    ? project
+    : normalizeProject({
+        ...project,
+        updatedAt: project.updatedAt || nowIso,
+      });
+  const year =
+    normalized.year ||
+    extractYearFromDate(normalized.targetPenyelesaian) ||
+    String(new Date().getFullYear());
+  const picKeys =
+    normalized.picKeys && normalized.picKeys.length > 0
+      ? normalized.picKeys
+      : extractPICs(normalized.pic);
+  const storedProject: Project = {
+    ...normalized,
+    year,
+    picKeys,
+    updatedAt: nowIso,
+  };
+  return { storedProject, year, picKeys };
+}
+
+function buildProjectInsertStatement(
+  db: D1Database,
+  project: Project,
+  updatedBy: string | null,
+  nowIso: string
+): D1PreparedStatement {
+  const { storedProject, year, picKeys } = prepareProjectRowFields(project, nowIso);
+  return db
+    .prepare(
+      `INSERT INTO projects (
+        id, kode_project, year, section, pic, pic_keys_json,
+        status, target_penyelesaian, data_json, updated_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      storedProject.id,
+      storedProject.kodeProject.trim(),
+      year,
+      storedProject.section,
+      storedProject.pic,
+      JSON.stringify(picKeys),
+      storedProject.status,
+      storedProject.targetPenyelesaian,
+      JSON.stringify(storedProject),
+      updatedBy,
+      nowIso,
+      nowIso
+    );
+}
+
+function buildProjectUpdateStatement(
+  db: D1Database,
+  project: Project,
+  updatedBy: string | null,
+  nowIso: string
+): D1PreparedStatement {
+  const { storedProject, year, picKeys } = prepareProjectRowFields(project, nowIso);
+  return db
+    .prepare(
+      `UPDATE projects SET
+        kode_project = ?,
+        year = ?,
+        section = ?,
+        pic = ?,
+        pic_keys_json = ?,
+        status = ?,
+        target_penyelesaian = ?,
+        data_json = ?,
+        updated_by = ?,
+        updated_at = ?
+      WHERE id = ?`
+    )
+    .bind(
+      storedProject.kodeProject.trim(),
+      year,
+      storedProject.section,
+      storedProject.pic,
+      JSON.stringify(picKeys),
+      storedProject.status,
+      storedProject.targetPenyelesaian,
+      JSON.stringify(storedProject),
+      updatedBy,
+      nowIso,
+      storedProject.id
+    );
+}
+
+async function hasDuplicateProjectCode(
+  db: D1Database,
+  kodeProject: string,
+  section: Section,
+  year: string,
+  excludeId?: string
+): Promise<boolean> {
+  const cleanCode = kodeProject.trim().toUpperCase();
+  if (!cleanCode) return false;
+  const cleanYear = year.trim();
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+
+  if (cleanYear && cleanYear !== 'All') {
+    clauses.push('year = ?');
+    binds.push(cleanYear);
+  }
+  if (section !== 'All') {
+    clauses.push('section = ?');
+    binds.push(section);
+  }
+  clauses.push('UPPER(TRIM(kode_project)) = ?');
+  binds.push(cleanCode);
+  if (excludeId) {
+    clauses.push('id != ?');
+    binds.push(excludeId);
+  }
+
+  const row = await db
+    .prepare(`SELECT id FROM projects WHERE ${clauses.join(' AND ')} LIMIT 1`)
+    .bind(...binds)
+    .first<{ id: string }>();
+  return Boolean(row);
+}
+
 export async function ensureWorkspaceSeeded(
   db: D1Database,
   options: { seedProjects?: Project[] } = {}
@@ -438,21 +568,65 @@ async function recordActivityLog(
 ): Promise<void> {
   const id = `act_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   const nowIso = new Date().toISOString();
+  await runChunkedBatch(db, [
+    db
+      .prepare(
+        `INSERT INTO activity_logs (id, action_type, actor_user_id, actor_name, year, section, summary_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        id,
+        entry.actionType,
+        entry.actor.id,
+        entry.actor.fullName,
+        entry.year ?? null,
+        entry.section ?? null,
+        JSON.stringify(entry.summary),
+        nowIso
+      ),
+    db
+      .prepare(
+        `DELETE FROM activity_logs
+         WHERE id NOT IN (
+           SELECT id FROM activity_logs ORDER BY created_at DESC LIMIT ?
+         )`
+      )
+      .bind(ACTIVITY_LOG_MAX_ROWS),
+  ]);
+}
+
+async function loadBackupHistoryFromMeta(db: D1Database): Promise<Record<string, string>> {
+  try {
+    const row = await db
+      .prepare(`SELECT value FROM app_meta WHERE key = ? LIMIT 1`)
+      .bind(BACKUP_HISTORY_META_KEY)
+      .first<{ value?: string }>();
+    if (!row?.value) return {};
+    const parsed = JSON.parse(row.value) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if ((k === 'All' || /^\d{4}$/.test(k)) && typeof v === 'string' && v.trim()) {
+        clean[k] = v.trim();
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+async function saveBackupHistoryToMeta(
+  db: D1Database,
+  history: Record<string, string>,
+  nowIso = new Date().toISOString()
+): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO activity_logs (id, action_type, actor_user_id, actor_name, year, section, summary_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
     )
-    .bind(
-      id,
-      entry.actionType,
-      entry.actor.id,
-      entry.actor.fullName,
-      entry.year ?? null,
-      entry.section ?? null,
-      JSON.stringify(entry.summary),
-      nowIso
-    )
+    .bind(BACKUP_HISTORY_META_KEY, JSON.stringify(history), nowIso)
     .run();
 }
 
@@ -550,14 +724,29 @@ function validateProjectPayload(raw: unknown): Project | null {
   return res.ok ? res.project : null;
 }
 
-async function fetchAllProjectsFromDb(db: D1Database, year?: string): Promise<Project[]> {
+async function fetchAllProjectsFromDb(
+  db: D1Database,
+  year?: string,
+  section?: Section
+): Promise<Project[]> {
   const cleanYear = year && year !== 'All' ? year.trim() : '';
-  const result = cleanYear
-    ? await db
-        .prepare(`SELECT * FROM projects WHERE year = ? ORDER BY updated_at DESC`)
-        .bind(cleanYear)
-        .all<ProjectDbRow>()
-    : await db.prepare(`SELECT * FROM projects ORDER BY updated_at DESC`).all<ProjectDbRow>();
+  const cleanSection = section && section !== 'All' ? section : '';
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+
+  if (cleanYear) {
+    clauses.push('year = ?');
+    binds.push(cleanYear);
+  }
+  if (cleanSection) {
+    clauses.push('section = ?');
+    binds.push(cleanSection);
+  }
+
+  const whereSql = clauses.length > 0 ? ` WHERE ${clauses.join(' AND ')}` : '';
+  const stmt = db.prepare(`SELECT * FROM projects${whereSql} ORDER BY updated_at DESC`);
+  const result =
+    binds.length > 0 ? await stmt.bind(...binds).all<ProjectDbRow>() : await stmt.all<ProjectDbRow>();
 
   const projects: Project[] = [];
   for (const row of result.results || []) {
@@ -567,14 +756,74 @@ async function fetchAllProjectsFromDb(db: D1Database, year?: string): Promise<Pr
   return projects;
 }
 
-async function fetchAllKpiDocsFromDb(db: D1Database, year?: string): Promise<EmployeeYearKPIDoc[]> {
-  const cleanYear = year && year !== 'All' ? year.trim() : '';
-  const result = cleanYear
-    ? await db
-        .prepare(`SELECT * FROM kpi_yearly WHERE year = ?`)
-        .bind(cleanYear)
-        .all<KpiDbRow>()
-    : await db.prepare(`SELECT * FROM kpi_yearly`).all<KpiDbRow>();
+async function fetchScopedProjectsFromDb(
+  db: D1Database,
+  user: UserAccount,
+  year?: string
+): Promise<Project[]> {
+  const sectionPushdown: Section | undefined =
+    !hasAllSectionAccess(user.role) && user.section !== 'All' ? user.section : undefined;
+  const rows = await fetchAllProjectsFromDb(db, year, sectionPushdown);
+  return filterProjectsForUser(rows, user);
+}
+
+async function fetchProjectsMatchingPicFromDb(
+  db: D1Database,
+  picKey: string,
+  section?: Section
+): Promise<Project[]> {
+  const cleanPic = picKey.trim().toUpperCase();
+  if (!cleanPic || cleanPic === 'TBD') return [];
+  const escaped = cleanPic.replace(/[%_\\]/g, '\\$&');
+  const picPattern = `%${escaped}%`;
+  const clauses: string[] = [
+    `(UPPER(pic_keys_json) LIKE ? ESCAPE '\\' OR UPPER(pic) LIKE ? ESCAPE '\\')`,
+  ];
+  const binds: unknown[] = [picPattern, picPattern];
+
+  if (section && section !== 'All') {
+    clauses.push('section = ?');
+    binds.push(section);
+  }
+
+  const stmt = db.prepare(`SELECT * FROM projects WHERE ${clauses.join(' AND ')}`);
+  const result = await stmt.bind(...binds).all<ProjectDbRow>();
+  const projects: Project[] = [];
+  for (const row of result.results || []) {
+    const parsed = parseProjectRow(row);
+    if (parsed) projects.push(parsed);
+  }
+  return projects;
+}
+
+async function fetchAllKpiDocsFromDb(
+  db: D1Database,
+  options: { year?: string; section?: Section; picKey?: string } | string = {}
+): Promise<EmployeeYearKPIDoc[]> {
+  const opts = typeof options === 'string' ? { year: options } : options;
+  const cleanYear = opts.year && opts.year !== 'All' ? opts.year.trim() : '';
+  const cleanSection = opts.section && opts.section !== 'All' ? opts.section : '';
+  const cleanPic = opts.picKey ? opts.picKey.trim().toUpperCase() : '';
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+
+  if (cleanPic) {
+    clauses.push('UPPER(TRIM(pic_key)) = ?');
+    binds.push(cleanPic);
+  }
+  if (cleanYear) {
+    clauses.push('year = ?');
+    binds.push(cleanYear);
+  }
+  if (cleanSection) {
+    clauses.push('section = ?');
+    binds.push(cleanSection);
+  }
+
+  const whereSql = clauses.length > 0 ? ` WHERE ${clauses.join(' AND ')}` : '';
+  const stmt = db.prepare(`SELECT * FROM kpi_yearly${whereSql}`);
+  const result =
+    binds.length > 0 ? await stmt.bind(...binds).all<KpiDbRow>() : await stmt.all<KpiDbRow>();
 
   const docs: EmployeeYearKPIDoc[] = [];
   for (const row of result.results || []) {
@@ -601,9 +850,7 @@ export async function listWorkspaceProjects(
   );
   if (!auth.ok || !auth.data) return { ok: false, status: auth.status, error: auth.error };
 
-  const user = auth.data;
-  const all = await fetchAllProjectsFromDb(db, params.year);
-  const scoped = filterProjectsForUser(all, user);
+  const scoped = await fetchScopedProjectsFromDb(db, auth.data, params.year);
   return { ok: true, status: 200, data: { projects: scoped } };
 }
 
@@ -627,21 +874,13 @@ export async function checkDuplicateWorkspaceProjectCode(
   );
   if (!auth.ok || !auth.data) return { ok: false, status: auth.status, error: auth.error };
 
-  const cleanCode = params.kodeProject.trim().toUpperCase();
-  if (!cleanCode) return { ok: true, status: 200, data: { duplicate: false } };
-
-  const cleanYear = params.year.trim();
-  const rows = await db
-    .prepare(`SELECT id, kode_project, section, year FROM projects WHERE UPPER(TRIM(kode_project)) = ?`)
-    .bind(cleanCode)
-    .all<{ id: string; kode_project: string; section: string; year: string }>();
-
-  const duplicate = (rows.results || []).some((row) => {
-    if (params.excludeId && row.id === params.excludeId) return false;
-    if (params.section !== 'All' && row.section !== params.section) return false;
-    if (cleanYear && cleanYear !== 'All' && row.year && row.year !== cleanYear) return false;
-    return true;
-  });
+  const duplicate = await hasDuplicateProjectCode(
+    db,
+    params.kodeProject,
+    params.section,
+    params.year,
+    params.excludeId
+  );
 
   return { ok: true, status: 200, data: { duplicate } };
 }
@@ -663,15 +902,21 @@ export async function getWorkspacePicProjectCounts(
   );
   if (!auth.ok || !auth.data) return { ok: false, status: auth.status, error: auth.error };
 
-  const allProjects = await fetchAllProjectsFromDb(db);
-  const visibleProjects = filterProjectsForUser(allProjects, auth.data);
+  const user = auth.data;
 
+  // Fast SQL-pushed path when querying counts for a single PIC (avoids full-table scan)
   if (params.picKey) {
     const target = params.picKey.trim().toUpperCase();
     let active = 0;
     let closed = 0;
     if (target && target !== 'TBD') {
-      for (const p of visibleProjects) {
+      const sectionPushdown: Section | undefined =
+        !hasAllSectionAccess(user.role) && user.section !== 'All' ? user.section : undefined;
+      const candidateProjects = filterProjectsForUser(
+        await fetchProjectsMatchingPicFromDb(db, target, sectionPushdown),
+        user
+      );
+      for (const p of candidateProjects) {
         const keys = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
         if (!keys.includes(target)) continue;
         const eff = getEffectiveProjectStatus(p);
@@ -682,6 +927,7 @@ export async function getWorkspacePicProjectCounts(
     return { ok: true, status: 200, data: { counts: { active, closed } } };
   }
 
+  const visibleProjects = await fetchScopedProjectsFromDb(db, user);
   const counts: Record<string, PicProjectCounts> = {};
   for (const p of visibleProjects) {
     const eff = getEffectiveProjectStatus(p);
@@ -706,7 +952,7 @@ export async function createWorkspaceProject(
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<{ project: Project }>> {
+): Promise<AuthActionResult<{ project: Project; revision: string }>> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -730,8 +976,51 @@ export async function createWorkspaceProject(
   }
 
   const nowIso = new Date().toISOString();
-  const saved: Project = { ...project, updatedAt: nowIso };
-  await buildProjectUpsertStatement(db, saved, user.id, nowIso).run();
+  const savedYear =
+    project.year ||
+    extractYearFromDate(project.targetPenyelesaian) ||
+    String(new Date().getFullYear());
+  const saved: Project = { ...project, year: savedYear, updatedAt: nowIso };
+
+  const existingById = await db
+    .prepare(`SELECT id FROM projects WHERE id = ? LIMIT 1`)
+    .bind(saved.id)
+    .first<{ id: string }>();
+  if (existingById) {
+    return {
+      ok: false,
+      status: 409,
+      error: `ID proyek "${saved.id}" sudah terdaftar. Muat ulang halaman atau gunakan proyek baru.`,
+    };
+  }
+
+  const duplicateCode = await hasDuplicateProjectCode(
+    db,
+    saved.kodeProject,
+    saved.section,
+    savedYear
+  );
+  if (duplicateCode) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Kode proyek "${saved.kodeProject}" sudah terdaftar di Section ${saved.section} (${savedYear}). Gunakan kode proyek yang unik.`,
+    };
+  }
+
+  try {
+    await buildProjectInsertStatement(db, saved, user.id, nowIso).run();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if (/UNIQUE constraint failed/i.test(message)) {
+      return {
+        ok: false,
+        status: 409,
+        error: `ID proyek "${saved.id}" sudah terdaftar. Silakan coba lagi.`,
+      };
+    }
+    throw err;
+  }
 
   if (saved.year && /^\d{4}$/.test(saved.year)) {
     await db
@@ -740,8 +1029,8 @@ export async function createWorkspaceProject(
       .run();
   }
 
-  await bumpWorkspaceRevision(db, nowIso);
-  return { ok: true, status: 201, data: { project: saved } };
+  const revision = await bumpWorkspaceRevision(db, nowIso);
+  return { ok: true, status: 201, data: { project: saved, revision } };
 }
 
 export async function updateWorkspaceProject(
@@ -753,7 +1042,7 @@ export async function updateWorkspaceProject(
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<{ project: Project }>> {
+): Promise<AuthActionResult<{ project: Project; revision: string }>> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -774,11 +1063,17 @@ export async function updateWorkspaceProject(
     .bind(cleanId)
     .first<ProjectDbRow>();
 
-  if (existingRow) {
-    const existingProject = parseProjectRow(existingRow);
-    if (existingProject && !canViewProject(user, existingProject)) {
-      return { ok: false, status: 403, error: 'Anda tidak memiliki izin mengubah proyek ini.' };
-    }
+  if (!existingRow) {
+    return {
+      ok: false,
+      status: 404,
+      error: 'Proyek tidak ditemukan atau sudah dihapus oleh pengguna lain.',
+    };
+  }
+
+  const existingProject = parseProjectRow(existingRow);
+  if (existingProject && !canViewProject(user, existingProject)) {
+    return { ok: false, status: 403, error: 'Anda tidak memiliki izin mengubah proyek ini.' };
   }
 
   if (!canViewProject(user, project)) {
@@ -790,8 +1085,28 @@ export async function updateWorkspaceProject(
   }
 
   const nowIso = new Date().toISOString();
-  const saved: Project = { ...project, updatedAt: nowIso };
-  await buildProjectUpsertStatement(db, saved, user.id, nowIso).run();
+  const savedYear =
+    project.year ||
+    extractYearFromDate(project.targetPenyelesaian) ||
+    String(new Date().getFullYear());
+  const saved: Project = { ...project, year: savedYear, updatedAt: nowIso };
+
+  const duplicateCode = await hasDuplicateProjectCode(
+    db,
+    saved.kodeProject,
+    saved.section,
+    savedYear,
+    cleanId
+  );
+  if (duplicateCode) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Kode proyek "${saved.kodeProject}" sudah terdaftar di Section ${saved.section} (${savedYear}). Gunakan kode proyek yang unik.`,
+    };
+  }
+
+  await buildProjectUpdateStatement(db, saved, user.id, nowIso).run();
 
   if (saved.year && /^\d{4}$/.test(saved.year)) {
     await db
@@ -800,8 +1115,8 @@ export async function updateWorkspaceProject(
       .run();
   }
 
-  await bumpWorkspaceRevision(db, nowIso);
-  return { ok: true, status: 200, data: { project: saved } };
+  const revision = await bumpWorkspaceRevision(db, nowIso);
+  return { ok: true, status: 200, data: { project: saved, revision } };
 }
 
 export async function deleteWorkspaceProject(
@@ -812,7 +1127,7 @@ export async function deleteWorkspaceProject(
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<{ ok: true }>> {
+): Promise<AuthActionResult<{ ok: true; revision?: string }>> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -851,8 +1166,8 @@ export async function deleteWorkspaceProject(
   }
 
   await db.prepare(`DELETE FROM projects WHERE id = ?`).bind(cleanId).run();
-  await bumpWorkspaceRevision(db);
-  return { ok: true, status: 200, data: { ok: true } };
+  const revision = await bumpWorkspaceRevision(db);
+  return { ok: true, status: 200, data: { ok: true, revision } };
 }
 
 export async function listWorkspaceKPIs(
@@ -875,15 +1190,45 @@ export async function listWorkspaceKPIs(
   if (!auth.ok || !auth.data) return { ok: false, status: auth.status, error: auth.error };
 
   const user = auth.data;
-  const teamUsers = await loadAllUsersFromDb(db);
-  let docs = await fetchAllKpiDocsFromDb(db, params.year);
 
-  // Enforce server-side visibility scope by role
+  // Fast indexed path for PIC / Staff: read ONLY their own KPI doc (zero projects/users table scans)
+  if (user.role === 'PIC / Staff') {
+    const selfKey = user.picKey.trim().toUpperCase();
+    let docs = await fetchAllKpiDocsFromDb(db, { year: params.year, picKey: selfKey });
+    if (params.employeeKeys && params.employeeKeys.length > 0) {
+      const requested = new Set(
+        params.employeeKeys.map((k) => k.trim().toUpperCase()).filter(Boolean)
+      );
+      docs = docs.filter((doc) => requested.has(doc.picKey.trim().toUpperCase()));
+    }
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        docs,
+        manualKPIs: kpiDocsToRecord(docs),
+      },
+    };
+  }
+
+  const needsUsersTable =
+    !hasAllSectionAccess(user.role) || Boolean(params.section && params.section !== 'All');
+
+  const [teamUsers, rawDocs] = await Promise.all([
+    needsUsersTable ? loadAllUsersFromDb(db) : Promise.resolve([] as UserAccount[]),
+    fetchAllKpiDocsFromDb(db, {
+      year: params.year,
+      picKey:
+        params.employeeKeys && params.employeeKeys.length === 1
+          ? params.employeeKeys[0]
+          : undefined,
+    }),
+  ]);
+  let docs = rawDocs;
+
+  // Enforce server-side visibility scope for Section Head (scoped project query instead of full-table scan)
   if (!hasAllSectionAccess(user.role)) {
-    const scopedProjects = filterProjectsForUser(
-      await fetchAllProjectsFromDb(db, params.year),
-      user
-    );
+    const scopedProjects = await fetchScopedProjectsFromDb(db, user, params.year);
     const allowedEmployees = new Set(
       getVisibleKPIEmployees(user, scopedProjects, teamUsers).map((k) => k.trim().toUpperCase())
     );
@@ -924,7 +1269,7 @@ export async function saveWorkspaceEmployeeMonthKPI(
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<{ doc: EmployeeYearKPIDoc }>> {
+): Promise<AuthActionResult<{ doc: EmployeeYearKPIDoc; revision: string }>> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -947,20 +1292,22 @@ export async function saveWorkspaceEmployeeMonthKPI(
     return { ok: false, status: 400, error: 'Format data KPI bulanan tidak valid.' };
   }
 
-  const teamUsers = await loadAllUsersFromDb(db);
-  const targetUser = getUserByPicKey(cleanEmp, teamUsers);
-
-  if (!hasAllSectionAccess(user.role)) {
-    if (user.role === 'PIC / Staff') {
-      if (cleanEmp !== user.picKey.trim().toUpperCase()) {
-        return {
-          ok: false,
-          status: 403,
-          error: 'Anda hanya dapat mengisi data Support & KPI milik Anda sendiri.',
-        };
-      }
-    } else if (user.role === 'Section Head') {
-      const scopedProjects = filterProjectsForUser(await fetchAllProjectsFromDb(db, cleanYear), user);
+  let targetUser: UserAccount | undefined;
+  if (user.role === 'PIC / Staff') {
+    if (cleanEmp !== user.picKey.trim().toUpperCase()) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Anda hanya dapat mengisi data Support & KPI milik Anda sendiri.',
+      };
+    }
+    targetUser = user;
+  } else {
+    const teamUsers = await loadAllUsersFromDb(db);
+    targetUser = getUserByPicKey(cleanEmp, teamUsers);
+    if (user.role === 'Section Head') {
+      // Push section filter into SQLite instead of scanning all 6 sections
+      const scopedProjects = await fetchScopedProjectsFromDb(db, user, cleanYear);
       const allowed = new Set(
         getVisibleKPIEmployees(user, scopedProjects, teamUsers).map((k) => k.trim().toUpperCase())
       );
@@ -1038,14 +1385,15 @@ export async function saveWorkspaceEmployeeMonthKPI(
     .bind(cleanYear, nowIso)
     .run();
 
-  await bumpWorkspaceRevision(db, nowIso);
-  return { ok: true, status: 200, data: { doc: nextDoc } };
+  const revision = await bumpWorkspaceRevision(db, nowIso);
+  return { ok: true, status: 200, data: { doc: nextDoc, revision } };
 }
 
 export async function getWorkspaceYearsMetadata(
   db: D1Database,
   params: {
     bearerToken: string | null;
+    light?: boolean;
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
@@ -1058,10 +1406,73 @@ export async function getWorkspaceYearsMetadata(
   );
   if (!auth.ok || !auth.data) return { ok: false, status: auth.status, error: auth.error };
 
-  const [allProjects, allKpiDocs, yearRowsRes] = await Promise.all([
-    fetchAllProjectsFromDb(db),
-    fetchAllKpiDocsFromDb(db),
+  // Lightweight index-only mode (also used for section-scoped users whose modal only inspects active year)
+  const useLightMode = Boolean(params.light) || !hasAllSectionAccess(auth.data.role);
+  if (useLightMode) {
+    const [yearRowsRes, projYearsRes, kpiYearsRes, backupHistory] = await Promise.all([
+      db.prepare(`SELECT year, is_custom FROM app_years`).all<{ year: string; is_custom: number }>(),
+      db.prepare(`SELECT DISTINCT year FROM projects`).all<{ year: string }>(),
+      db.prepare(`SELECT DISTINCT year FROM kpi_yearly`).all<{ year: string }>(),
+      loadBackupHistoryFromMeta(db),
+    ]);
+
+    const customYears = (yearRowsRes.results || [])
+      .filter((r) => Number(r.is_custom) === 1 && /^\d{4}$/.test(r.year))
+      .map((r) => r.year)
+      .sort();
+
+    const yearSet = new Set<string>();
+    for (const r of yearRowsRes.results || []) {
+      if (/^\d{4}$/.test(r.year)) yearSet.add(r.year);
+    }
+    for (const r of projYearsRes.results || []) {
+      if (/^\d{4}$/.test(r.year)) yearSet.add(r.year);
+    }
+    for (const r of kpiYearsRes.results || []) {
+      if (/^\d{4}$/.test(r.year)) yearSet.add(r.year);
+    }
+    if (yearSet.size === 0) {
+      yearSet.add(String(new Date().getFullYear()));
+    }
+    const years = Array.from(yearSet).sort();
+
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        metadata: {
+          years,
+          customYears,
+          backupHistory,
+          storageEngine: 'cloudflare-d1',
+          storageLimitBytes: CLOUDFLARE_D1_FREE_LIMIT_BYTES,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+    };
+  }
+
+  // Full stats mode (Manager/Admin in YearDataModal): aggregate projects & KPI bytes/doc counts in SQLite
+  const [projAggRes, kpiAggRes, kpiMonthsRes, yearRowsRes, backupHistory] = await Promise.all([
+    db
+      .prepare(
+        `SELECT year, COUNT(*) AS project_count, COALESCE(SUM(LENGTH(CAST(data_json AS BLOB))), 0) AS raw_bytes
+         FROM projects
+         GROUP BY year`
+      )
+      .all<{ year: string; project_count: number; raw_bytes: number }>(),
+    db
+      .prepare(
+        `SELECT year, COUNT(*) AS doc_count, COALESCE(SUM(LENGTH(CAST(months_json AS BLOB))), 0) AS raw_bytes
+         FROM kpi_yearly
+         GROUP BY year`
+      )
+      .all<{ year: string; doc_count: number; raw_bytes: number }>(),
+    db
+      .prepare(`SELECT year, months_json FROM kpi_yearly`)
+      .all<{ year: string; months_json: string }>(),
     db.prepare(`SELECT year, is_custom, created_at FROM app_years`).all<YearDbRow>(),
+    loadBackupHistoryFromMeta(db),
   ]);
 
   const customYears = (yearRowsRes.results || [])
@@ -1069,28 +1480,62 @@ export async function getWorkspaceYearsMetadata(
     .map((r) => r.year)
     .sort();
 
-  const kpisRecord = kpiDocsToRecord(allKpiDocs);
-  const years = getAvailableYears(allProjects, customYears, kpisRecord);
+  const projAggByYear = new Map<string, { count: number; rawBytes: number }>();
+  for (const row of projAggRes.results || []) {
+    if (!/^\d{4}$/.test(row.year)) continue;
+    projAggByYear.set(row.year, {
+      count: Number(row.project_count) || 0,
+      rawBytes: Number(row.raw_bytes) || 0,
+    });
+  }
+
+  const kpiAggByYear = new Map<string, { docCount: number; rawBytes: number }>();
+  for (const row of kpiAggRes.results || []) {
+    if (!/^\d{4}$/.test(row.year)) continue;
+    kpiAggByYear.set(row.year, {
+      docCount: Number(row.doc_count) || 0,
+      rawBytes: Number(row.raw_bytes) || 0,
+    });
+  }
+
+  const kpiEntriesByYear = new Map<string, number>();
+  for (const row of kpiMonthsRes.results || []) {
+    if (!/^\d{4}$/.test(row.year)) continue;
+    try {
+      const parsed = JSON.parse(row.months_json) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const monthCount = Object.keys(parsed).length;
+        kpiEntriesByYear.set(row.year, (kpiEntriesByYear.get(row.year) || 0) + monthCount);
+      }
+    } catch {
+      // ignore malformed json
+    }
+  }
+
+  const yearSet = new Set<string>(customYears);
+  for (const yr of projAggByYear.keys()) yearSet.add(yr);
+  for (const yr of kpiAggByYear.keys()) yearSet.add(yr);
+  if (yearSet.size === 0) {
+    yearSet.add(String(new Date().getFullYear()));
+  }
+  const years = Array.from(yearSet).sort();
 
   const yearStats: Record<string, YearStatSummary> = {};
   let totalEstimatedD1Bytes = 0;
   for (const yr of years) {
-    const yrProjects = filterProjectsByYear(allProjects, yr);
-    const kpiDocCount = countEmployeeYearKPIDocuments(kpisRecord, yr);
-    const kpiEntryCount = countKPIEntriesForYear(kpisRecord, yr);
-    const { rawBytes, estimatedD1Bytes, estimatedFirestoreBytes } = estimateYearStorageBytes(
-      yr,
-      yrProjects,
-      kpisRecord
-    );
+    const projAgg = projAggByYear.get(yr) || { count: 0, rawBytes: 0 };
+    const kpiAgg = kpiAggByYear.get(yr) || { docCount: 0, rawBytes: 0 };
+    const kpiEntryCount = kpiEntriesByYear.get(yr) || 0;
+    const rawBytes = projAgg.rawBytes + kpiAgg.rawBytes;
+    const estimatedD1Bytes = Math.round(rawBytes * CLOUDFLARE_D1_OVERHEAD_MULTIPLIER);
     totalEstimatedD1Bytes += estimatedD1Bytes;
     yearStats[yr] = {
-      projectCount: yrProjects.length,
-      kpiDocCount,
+      projectCount: projAgg.count,
+      kpiDocCount: kpiAgg.docCount,
       kpiEntryCount,
       rawBytes,
       estimatedD1Bytes,
-      estimatedFirestoreBytes,
+      estimatedFirestoreBytes: estimatedD1Bytes,
     };
   }
 
@@ -1119,6 +1564,7 @@ export async function getWorkspaceYearsMetadata(
         years,
         customYears,
         yearStats,
+        backupHistory,
         storageEngine: 'cloudflare-d1',
         ...(databaseBytes !== undefined ? { databaseBytes } : {}),
         storageLimitBytes: CLOUDFLARE_D1_FREE_LIMIT_BYTES,
@@ -1126,6 +1572,44 @@ export async function getWorkspaceYearsMetadata(
       },
     },
   };
+}
+
+export async function recordWorkspaceBackupHistory(
+  db: D1Database,
+  params: {
+    bearerToken: string | null;
+    year: unknown;
+    availableYears?: unknown;
+    envDefaultPassword?: string;
+    seedProjects?: Project[];
+  }
+): Promise<AuthActionResult<{ backupHistory: Record<string, string>; revision: string }>> {
+  const auth = await requireAuthenticatedUser(
+    db,
+    params.bearerToken,
+    params.envDefaultPassword,
+    { seedProjects: params.seedProjects }
+  );
+  if (!auth.ok || !auth.data) return { ok: false, status: auth.status, error: auth.error };
+
+  const cleanYear = typeof params.year === 'string' ? params.year.trim() : '';
+  if (cleanYear !== 'All' && !/^\d{4}$/.test(cleanYear)) {
+    return { ok: false, status: 400, error: 'Tahun backup tidak valid.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const current = await loadBackupHistoryFromMeta(db);
+  const next: Record<string, string> = { ...current, [cleanYear]: nowIso };
+  if (cleanYear === 'All' && Array.isArray(params.availableYears)) {
+    for (const yr of params.availableYears) {
+      if (typeof yr === 'string' && /^\d{4}$/.test(yr.trim())) {
+        next[yr.trim()] = nowIso;
+      }
+    }
+  }
+  await saveBackupHistoryToMeta(db, next, nowIso);
+  const revision = await bumpWorkspaceRevision(db, nowIso);
+  return { ok: true, status: 200, data: { backupHistory: next, revision } };
 }
 
 export async function addWorkspaceCustomYear(
@@ -1136,7 +1620,7 @@ export async function addWorkspaceCustomYear(
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<{ customYears: string[] }>> {
+): Promise<AuthActionResult<{ customYears: string[]; revision: string }>> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -1171,11 +1655,11 @@ export async function addWorkspaceCustomYear(
     .prepare(`SELECT year FROM app_years WHERE is_custom = 1 ORDER BY year ASC`)
     .all<{ year: string }>();
 
-  await bumpWorkspaceRevision(db, nowIso);
+  const revision = await bumpWorkspaceRevision(db, nowIso);
   return {
     ok: true,
     status: 200,
-    data: { customYears: (rows.results || []).map((r) => r.year) },
+    data: { customYears: (rows.results || []).map((r) => r.year), revision },
   };
 }
 
@@ -1187,7 +1671,7 @@ export async function deleteWorkspaceYear(
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<{ removedProjects: number; removedKPIEntries: number }>> {
+): Promise<AuthActionResult<{ removedProjects: number; removedKPIEntries: number; revision: string }>> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -1209,11 +1693,15 @@ export async function deleteWorkspaceYear(
     return { ok: false, status: 400, error: 'Format tahun tidak valid.' };
   }
 
-  const [allProjects, allKpiDocs] = await Promise.all([
-    fetchAllProjectsFromDb(db),
-    fetchAllKpiDocsFromDb(db),
+  const [projCountRow, yearKpiDocs] = await Promise.all([
+    db
+      .prepare(`SELECT COUNT(*) AS count FROM projects WHERE year = ?`)
+      .bind(cleanYear)
+      .first<{ count: number }>(),
+    fetchAllKpiDocsFromDb(db, { year: cleanYear }),
   ]);
-  const result = deleteYearData(allProjects, kpiDocsToRecord(allKpiDocs), cleanYear);
+  const removedProjects = Number(projCountRow?.count ?? 0);
+  const removedKPIEntries = countKPIEntriesForYear(kpiDocsToRecord(yearKpiDocs), cleanYear);
 
   await runChunkedBatch(db, [
     db.prepare(`DELETE FROM projects WHERE year = ?`).bind(cleanYear),
@@ -1221,23 +1709,30 @@ export async function deleteWorkspaceYear(
     db.prepare(`DELETE FROM app_years WHERE year = ?`).bind(cleanYear),
   ]);
 
+  const currentBackupHistory = await loadBackupHistoryFromMeta(db);
+  if (cleanYear in currentBackupHistory) {
+    delete currentBackupHistory[cleanYear];
+    await saveBackupHistoryToMeta(db, currentBackupHistory);
+  }
+
   await recordActivityLog(db, {
     actionType: 'delete_year',
     actor: auth.data,
     year: cleanYear,
     summary: {
-      removedProjects: result.removedProjects,
-      removedKPIEntries: result.removedKPIEntries,
+      removedProjects,
+      removedKPIEntries,
     },
   });
 
-  await bumpWorkspaceRevision(db);
+  const revision = await bumpWorkspaceRevision(db);
   return {
     ok: true,
     status: 200,
     data: {
-      removedProjects: result.removedProjects,
-      removedKPIEntries: result.removedKPIEntries,
+      removedProjects,
+      removedKPIEntries,
+      revision,
     },
   };
 }
@@ -1253,7 +1748,7 @@ export async function importWorkspaceProjects(
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<{ added: number; updated: number; total: number }>> {
+): Promise<AuthActionResult<{ added: number; updated: number; total: number; revision: string }>> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -1309,7 +1804,8 @@ export async function importWorkspaceProjects(
     importedProjects.push({ ...validated.project, section });
   }
 
-  const existingProjects = await fetchAllProjectsFromDb(db);
+  // Query ONLY the target (year, section) slice instead of scanning all years & all sections
+  const existingProjects = await fetchAllProjectsFromDb(db, year, section);
   const result = applyExcelImport(existingProjects, importedProjects, { mode, section, year });
   const nowIso = new Date().toISOString();
 
@@ -1321,12 +1817,19 @@ export async function importWorkspaceProjects(
   }
 
   const nextNormalized = result.projects.map((p) => normalizeProject(p));
+  const existingSerializedById = new Map<string, string>();
+  if (mode !== 'replace') {
+    for (const prev of existingProjects) {
+      existingSerializedById.set(prev.id, JSON.stringify(prev));
+    }
+  }
+
   const affectedProjects =
     mode === 'replace'
       ? nextNormalized.filter((p) => p.section === section && (p.year || year) === year)
       : nextNormalized.filter((p) => {
-          const prev = existingProjects.find((e) => e.id === p.id);
-          return !prev || JSON.stringify(prev) !== JSON.stringify(p);
+          const prevJson = existingSerializedById.get(p.id);
+          return prevJson === undefined || prevJson !== JSON.stringify(p);
         });
 
   await runChunkedBatch(
@@ -1352,7 +1855,7 @@ export async function importWorkspaceProjects(
     },
   });
 
-  await bumpWorkspaceRevision(db, nowIso);
+  const revision = await bumpWorkspaceRevision(db, nowIso);
   return {
     ok: true,
     status: 200,
@@ -1360,6 +1863,7 @@ export async function importWorkspaceProjects(
       added: result.added,
       updated: result.updated,
       total: importedProjects.length,
+      revision,
     },
   };
 }
@@ -1373,7 +1877,13 @@ export async function restoreWorkspaceYearlyBackup(
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<{ projects: Project[]; manualKPIs: Record<string, EmployeeSupportData> }>> {
+): Promise<
+  AuthActionResult<{
+    projects: Project[];
+    manualKPIs: Record<string, EmployeeSupportData>;
+    revision: string;
+  }>
+> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -1400,10 +1910,15 @@ export async function restoreWorkspaceYearlyBackup(
   }
 
   const mode: RestoreMode = params.mode === 'replace' ? 'replace' : 'merge';
+  const targetYear =
+    payload.year !== 'All' && /^\d{4}$/.test(String(payload.year || '').trim())
+      ? String(payload.year).trim()
+      : undefined;
 
+  // Scope reads strictly to targetYear when restoring a single year (zero reads/writes on untouched years)
   const [currentProjects, currentKpiDocs, teamUsers] = await Promise.all([
-    fetchAllProjectsFromDb(db),
-    fetchAllKpiDocsFromDb(db),
+    fetchAllProjectsFromDb(db, targetYear),
+    fetchAllKpiDocsFromDb(db, targetYear ? { year: targetYear } : {}),
     loadAllUsersFromDb(db),
   ]);
 
@@ -1411,10 +1926,10 @@ export async function restoreWorkspaceYearlyBackup(
   const nowIso = new Date().toISOString();
 
   // Replace affected year rows cleanly if replace mode
-  if (mode === 'replace' && payload.year !== 'All' && /^\d{4}$/.test(payload.year)) {
+  if (mode === 'replace' && targetYear) {
     await runChunkedBatch(db, [
-      db.prepare(`DELETE FROM projects WHERE year = ?`).bind(payload.year),
-      db.prepare(`DELETE FROM kpi_yearly WHERE year = ?`).bind(payload.year),
+      db.prepare(`DELETE FROM projects WHERE year = ?`).bind(targetYear),
+      db.prepare(`DELETE FROM kpi_yearly WHERE year = ?`).bind(targetYear),
     ]);
   } else if (mode === 'replace' && payload.year === 'All') {
     await runChunkedBatch(db, [
@@ -1423,12 +1938,33 @@ export async function restoreWorkspaceYearlyBackup(
     ]);
   }
 
-  const projectStmts = next.projects.map((p) =>
-    buildProjectUpsertStatement(db, normalizeProject(p), auth.data!.id, nowIso)
+  const prevProjectJsonById = new Map<string, string>();
+  if (mode === 'merge') {
+    for (const prev of currentProjects) {
+      prevProjectJsonById.set(prev.id, JSON.stringify(prev));
+    }
+  }
+
+  const projectsToUpsert =
+    mode === 'replace'
+      ? next.projects.map((p) => normalizeProject(p))
+      : next.projects
+          .map((p) => normalizeProject(p))
+          .filter((p) => prevProjectJsonById.get(p.id) !== JSON.stringify(p));
+
+  const projectStmts = projectsToUpsert.map((p) =>
+    buildProjectUpsertStatement(db, p, auth.data!.id, nowIso, true)
   );
   await runChunkedBatch(db, projectStmts);
 
-  // Convert next.manualKPIs into kpi_yearly rows
+  // Convert next.manualKPIs into kpi_yearly rows (diff against existing in merge mode)
+  const prevKpiJsonById = new Map<string, string>();
+  if (mode === 'merge') {
+    for (const doc of currentKpiDocs) {
+      prevKpiJsonById.set(doc.id, JSON.stringify(doc.months));
+    }
+  }
+
   const kpiDocsMap: Record<string, EmployeeYearKPIDoc> = {};
   for (const [rawEmp, empData] of Object.entries(next.manualKPIs || {})) {
     const picKey = rawEmp.trim().toUpperCase();
@@ -1438,6 +1974,7 @@ export async function restoreWorkspaceYearlyBackup(
       const m = monthKey.match(/^(\d{4})-([A-Za-z]+)$/);
       if (!m || !monthData || typeof monthData !== 'object') continue;
       const [, yr, month] = m;
+      if (targetYear && yr !== targetYear) continue;
       const docId = `${picKey}__${yr}`;
       if (!kpiDocsMap[docId]) {
         kpiDocsMap[docId] = {
@@ -1453,27 +1990,29 @@ export async function restoreWorkspaceYearlyBackup(
     }
   }
 
-  const kpiStmts = Object.values(kpiDocsMap).map((doc) =>
-    db
-      .prepare(
-        `INSERT INTO kpi_yearly (id, pic_key, year, section, months_json, updated_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           section = excluded.section,
-           months_json = excluded.months_json,
-           updated_by = excluded.updated_by,
-           updated_at = excluded.updated_at`
-      )
-      .bind(
-        doc.id,
-        doc.picKey,
-        doc.year,
-        doc.section || 'MTPP',
-        JSON.stringify(doc.months),
-        auth.data!.id,
-        nowIso
-      )
-  );
+  const kpiStmts = Object.values(kpiDocsMap)
+    .filter((doc) => mode === 'replace' || prevKpiJsonById.get(doc.id) !== JSON.stringify(doc.months))
+    .map((doc) =>
+      db
+        .prepare(
+          `INSERT INTO kpi_yearly (id, pic_key, year, section, months_json, updated_by, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             section = excluded.section,
+             months_json = excluded.months_json,
+             updated_by = excluded.updated_by,
+             updated_at = excluded.updated_at`
+        )
+        .bind(
+          doc.id,
+          doc.picKey,
+          doc.year,
+          doc.section || 'MTPP',
+          JSON.stringify(doc.months),
+          auth.data!.id,
+          nowIso
+        )
+    );
   await runChunkedBatch(db, kpiStmts);
 
   if (payload.year !== 'All' && /^\d{4}$/.test(payload.year)) {
@@ -1493,13 +2032,14 @@ export async function restoreWorkspaceYearlyBackup(
     },
   });
 
-  await bumpWorkspaceRevision(db, nowIso);
+  const revision = await bumpWorkspaceRevision(db, nowIso);
   return {
     ok: true,
     status: 200,
     data: {
       projects: filterProjectsByYear(next.projects, 'All'),
       manualKPIs: next.manualKPIs,
+      revision,
     },
   };
 }
@@ -1514,7 +2054,7 @@ export async function handoverWorkspaceActiveProjects(
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<HandoverResult>> {
+): Promise<AuthActionResult<HandoverResult & { revision?: string }>> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -1539,12 +2079,14 @@ export async function handoverWorkspaceActiveProjects(
     return { ok: false, status: 400, error: 'PIC asal dan PIC tujuan handover tidak valid.' };
   }
 
-  const allProjects = await fetchAllProjectsFromDb(db);
-  const result = applyProjectHandover(allProjects, fromPic, toPic, reason);
+  // Query ONLY projects associated with fromPic instead of scanning all projects across all years
+  const candidateProjects = await fetchProjectsMatchingPicFromDb(db, fromPic);
+  const result = applyProjectHandover(candidateProjects, fromPic, toPic, reason);
   const nowIso = new Date().toISOString();
+  let revision: string | undefined;
 
   if (result.updatedCount > 0) {
-    const prevById = new Map(allProjects.map((p) => [p.id, p]));
+    const prevById = new Map(candidateProjects.map((p) => [p.id, p]));
     const changed = result.updatedProjects.filter((p) => {
       const prev = prevById.get(p.id);
       return !prev || prev.pic !== p.pic || prev.notes !== p.notes;
@@ -1564,10 +2106,10 @@ export async function handoverWorkspaceActiveProjects(
         skippedClosedCount: result.skippedClosedCount,
       },
     });
-    await bumpWorkspaceRevision(db, nowIso);
+    revision = await bumpWorkspaceRevision(db, nowIso);
   }
 
-  return { ok: true, status: 200, data: result };
+  return { ok: true, status: 200, data: { ...result, ...(revision ? { revision } : {}) } };
 }
 
 export async function listWorkspaceActivityLogs(

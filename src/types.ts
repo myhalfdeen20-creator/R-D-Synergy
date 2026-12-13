@@ -26,6 +26,7 @@ export interface UserAccount {
 export interface UserPermissions {
   canViewAllSections: boolean;
   canCreateProject: boolean;
+  canImportExcel: boolean;
   canDeleteProject: boolean;
   canEditSupportData: boolean;
   canEditBehaviorScore: boolean;
@@ -204,6 +205,8 @@ export interface YearsMetadataDoc {
   years: string[];
   customYears: string[];
   yearStats?: Record<string, YearStatSummary>;
+  /** Synchronized per-year last JSON backup ISO timestamps stored in D1 app_meta */
+  backupHistory?: Record<string, string>;
   storageEngine?: 'cloudflare-d1' | 'local';
   /** Actual SQLite/D1 database size in bytes (via PRAGMA page_count * page_size) when available */
   databaseBytes?: number;

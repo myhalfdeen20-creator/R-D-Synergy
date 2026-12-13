@@ -312,7 +312,7 @@ export function DashboardPptExportModal({
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200/80 bg-[#FBFBFD] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[#EEF0FF] border border-[#C7D2FE] text-[#4338CA] flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#B91C26] flex items-center justify-center shrink-0">
               <Presentation className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -379,7 +379,7 @@ export function DashboardPptExportModal({
             {allowedLevels.length === 1 ? (
               <div
                 data-testid="ppt-locked-hierarchy"
-                className="p-3 rounded-lg border border-[#C7D2FE] bg-[#EEF0FF]/50"
+                className="p-3 rounded-lg border border-[#FECACA] bg-[#FEF2F2]/50"
               >
                 <div className="text-xs font-semibold text-slate-900">
                   {reportPreview.meta.label}
@@ -410,14 +410,14 @@ export function DashboardPptExportModal({
                       className={cn(
                         'p-3 rounded-lg border text-left transition-colors cursor-pointer',
                         active
-                          ? 'border-[#5B52F0] bg-[#EEF0FF]/60 ring-1 ring-[#5B52F0]/20'
+                          ? 'border-[#D9232E] bg-[#FEF2F2]/60 ring-1 ring-[#D9232E]/20'
                           : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
                       )}
                     >
                       <div
                         className={cn(
                           'text-xs font-semibold',
-                          active ? 'text-[#4338CA]' : 'text-slate-900'
+                          active ? 'text-[#B91C26]' : 'text-slate-900'
                         )}
                       >
                         {meta.shortLabel}
@@ -459,7 +459,7 @@ export function DashboardPptExportModal({
                       setTargetSection(e.target.value as Section);
                       setExportedFile('');
                     }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer"
                   >
                     {hierarchyLevel === 'PIC' && (
                       <option value="All">Semua Section</option>
@@ -495,7 +495,7 @@ export function DashboardPptExportModal({
                       setTargetPic(e.target.value);
                       setExportedFile('');
                     }}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer"
                   >
                     {selectablePics.map((pic) => (
                       <option key={pic} value={pic}>
@@ -522,7 +522,7 @@ export function DashboardPptExportModal({
                   setPeriodFilter(e.target.value as DashboardPeriodFilter);
                   setExportedFile('');
                 }}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:border-[#5B52F0] focus:ring-2 focus:ring-[#5B52F0]/15 cursor-pointer"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 bg-white focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer"
               >
                 {PERIOD_OPTIONS.map((opt) => (
                   <option key={opt} value={opt}>
@@ -646,7 +646,7 @@ export function DashboardPptExportModal({
               <div className="text-[10.5px] font-medium text-slate-500">Estimasi Deck</div>
               <div
                 data-testid="ppt-slide-count"
-                className="text-lg font-bold text-[#4338CA] mt-0.5"
+                className="text-lg font-bold text-[#B91C26] mt-0.5"
               >
                 {reportPreview.estimatedSlideCount} slide
               </div>
@@ -679,7 +679,7 @@ export function DashboardPptExportModal({
                       type="checkbox"
                       checked={checked}
                       onChange={() => handleToggleSlide(opt.key)}
-                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-[#5B52F0] focus:ring-[#5B52F0] cursor-pointer"
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E] cursor-pointer"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-semibold text-slate-800 leading-snug">
@@ -718,7 +718,7 @@ export function DashboardPptExportModal({
             disabled={isExporting}
             onClick={handleDownload}
             data-testid="ppt-export-download-btn"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#5B52F0] hover:bg-[#4C43DB] disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#D9232E] hover:bg-[#B91C26] disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             {isExporting ? (
               <>

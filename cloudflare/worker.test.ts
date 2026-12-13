@@ -410,3 +410,372 @@ test('GET /api/sync requires auth, stays stable on reads, and bumps revision on 
   assert.notEqual(sync4.revision, sync3.revision);
 });
 
+test('POST /api/projects rejects duplicate IDs & codes (409), PUT rejects deleted/missing IDs (404), and PIC cannot import Excel (403)', async () => {
+  const env = createTestEnv(true);
+
+  const loginManager = await worker.fetch(
+    new Request('https://example.workers.dev/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'dyah', password: ['1234', '5678'].join('') }),
+    }),
+    env
+  );
+  const { token: managerToken } = (await loginManager.json()) as { token: string };
+  const managerHeaders = {
+    Authorization: `Bearer ${managerToken}`,
+    'Content-Type': 'application/json',
+  };
+
+  const loginPic = await worker.fetch(
+    new Request('https://example.workers.dev/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'yudi', password: ['1234', '5678'].join('') }),
+    }),
+    env
+  );
+  const { token: picToken } = (await loginPic.json()) as { token: string };
+  const picHeaders = {
+    Authorization: `Bearer ${picToken}`,
+    'Content-Type': 'application/json',
+  };
+
+  // 1. Manager creates an NPL project
+  const createNpl = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects', {
+      method: 'POST',
+      headers: managerHeaders,
+      body: JSON.stringify({
+        project: {
+          id: 'proj-p0-npl-1',
+          kodeProject: 'SHARED-CODE-01',
+          namaProject: 'Original NPL Project',
+          section: 'NPL',
+          kategori: 'Medium',
+          requestBy: 'R&D',
+          pic: 'JAFAR',
+          targetPenyelesaian: '2026-11-15',
+          year: '2026',
+          progress: 0,
+          status: 'On-Going',
+          delayDays: 0,
+          notes: 'Original NPL note',
+          steps: Array(14).fill(false),
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(createNpl.status, 201);
+
+  // 2. PIC (MTPP) attempts POST with the SAME primary key ID -> MUST return 409, NOT overwrite NPL project!
+  const hijackAttempt = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects', {
+      method: 'POST',
+      headers: picHeaders,
+      body: JSON.stringify({
+        project: {
+          id: 'proj-p0-npl-1',
+          kodeProject: 'SHARED-CODE-01',
+          namaProject: 'Attempted Overwrite from MTPP',
+          section: 'MTPP',
+          kategori: 'Easy',
+          requestBy: 'R&D',
+          pic: 'YUDI',
+          targetPenyelesaian: '2026-11-15',
+          year: '2026',
+          progress: 0,
+          status: 'On-Going',
+          delayDays: 0,
+          notes: '',
+          steps: Array(14).fill(false),
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(hijackAttempt.status, 409);
+
+  // 3. Same kodeProject in a DIFFERENT section (MTPP) with its own unique ID succeeds cleanly (201)
+  const createMtppSameCode = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects', {
+      method: 'POST',
+      headers: picHeaders,
+      body: JSON.stringify({
+        project: {
+          id: 'proj-p0-mtpp-1',
+          kodeProject: 'SHARED-CODE-01',
+          namaProject: 'Legitimate MTPP Project',
+          section: 'MTPP',
+          kategori: 'Easy',
+          requestBy: 'R&D',
+          pic: 'YUDI',
+          targetPenyelesaian: '2026-11-15',
+          year: '2026',
+          progress: 0,
+          status: 'On-Going',
+          delayDays: 0,
+          notes: '',
+          steps: Array(14).fill(false),
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(createMtppSameCode.status, 201);
+
+  // 4. Duplicate (kodeProject, section, year) with a different ID -> MUST return 409
+  const duplicateCodeRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects', {
+      method: 'POST',
+      headers: picHeaders,
+      body: JSON.stringify({
+        project: {
+          id: 'proj-p0-mtpp-2',
+          kodeProject: 'SHARED-CODE-01',
+          namaProject: 'Duplicate MTPP Code',
+          section: 'MTPP',
+          kategori: 'Easy',
+          requestBy: 'R&D',
+          pic: 'YUDI',
+          targetPenyelesaian: '2026-12-01',
+          year: '2026',
+          progress: 0,
+          status: 'On-Going',
+          delayDays: 0,
+          notes: '',
+          steps: Array(14).fill(false),
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(duplicateCodeRes.status, 409);
+
+  // Verify Original NPL Project was untouched
+  const verifyList = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects?year=2026', { headers: managerHeaders }),
+    env
+  );
+  const { projects } = (await verifyList.json()) as {
+    projects: Array<{ id: string; namaProject: string; section: string }>;
+  };
+  const original = projects.find((p) => p.id === 'proj-p0-npl-1');
+  assert.equal(original?.namaProject, 'Original NPL Project');
+  assert.equal(original?.section, 'NPL');
+
+  // 5. PUT /api/projects/:id on a deleted or nonexistent project MUST return 404 (not revive it)
+  const delMtpp = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects/proj-p0-mtpp-1', {
+      method: 'DELETE',
+      headers: managerHeaders,
+    }),
+    env
+  );
+  assert.equal(delMtpp.status, 200);
+
+  const updateDeletedRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects/proj-p0-mtpp-1', {
+      method: 'PUT',
+      headers: picHeaders,
+      body: JSON.stringify({
+        project: {
+          id: 'proj-p0-mtpp-1',
+          kodeProject: 'SHARED-CODE-01',
+          namaProject: 'Should Not Revive',
+          section: 'MTPP',
+          kategori: 'Easy',
+          requestBy: 'R&D',
+          pic: 'YUDI',
+          targetPenyelesaian: '2026-11-15',
+          year: '2026',
+          progress: 50,
+          status: 'On-Going',
+          delayDays: 0,
+          notes: '',
+          steps: Array(14).fill(false),
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(updateDeletedRes.status, 404);
+
+  // 6. PIC / Staff attempting Excel bulk import returns 403 Forbidden
+  const picImportRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects/import', {
+      method: 'POST',
+      headers: picHeaders,
+      body: JSON.stringify({
+        mode: 'merge',
+        section: 'MTPP',
+        year: '2026',
+        projects: [],
+      }),
+    }),
+    env
+  );
+  assert.equal(picImportRes.status, 403);
+});
+
+test('Prioritas 1: /api/years?light=1 skips heavy stats, full /api/years uses SQL aggregation, mutations return revision, and SQL pushdown preserves RBAC', async () => {
+  const env = createTestEnv(true);
+
+  const loginAs = async (username: string) => {
+    const res = await worker.fetch(
+      new Request('https://example.workers.dev/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password: ['1234', '5678'].join('') }),
+      }),
+      env
+    );
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { token: string };
+    return {
+      Authorization: `Bearer ${body.token}`,
+      'Content-Type': 'application/json',
+    };
+  };
+
+  const managerHeaders = await loginAs('dyah');
+  const picHeaders = await loginAs('yudi');
+
+  // 1. Lightweight /api/years?light=1 returns years & customYears WITHOUT yearStats or databaseBytes
+  const lightRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/years?light=1', { headers: managerHeaders }),
+    env
+  );
+  assert.equal(lightRes.status, 200);
+  const lightBody = (await lightRes.json()) as {
+    metadata: {
+      years: string[];
+      customYears: string[];
+      yearStats?: Record<string, unknown>;
+      databaseBytes?: number;
+    };
+  };
+  assert.ok(lightBody.metadata.years.includes('2026'));
+  assert.equal(lightBody.metadata.yearStats, undefined);
+  assert.equal(lightBody.metadata.databaseBytes, undefined);
+
+  // 2. Full /api/years computes accurate projectCount & bytes via SQL aggregation
+  const fullRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/years', { headers: managerHeaders }),
+    env
+  );
+  assert.equal(fullRes.status, 200);
+  const fullBody = (await fullRes.json()) as {
+    metadata: {
+      years: string[];
+      yearStats?: Record<string, { projectCount: number; rawBytes: number; estimatedD1Bytes?: number }>;
+      databaseBytes?: number;
+    };
+  };
+  assert.ok((fullBody.metadata.yearStats?.['2026']?.projectCount || 0) > 0);
+  assert.ok((fullBody.metadata.yearStats?.['2026']?.rawBytes || 0) > 0);
+  assert.ok((fullBody.metadata.yearStats?.['2026']?.estimatedD1Bytes || 0) > 0);
+  assert.ok((fullBody.metadata.databaseBytes || 0) > 0);
+
+  // 3. Mutations return piggybacked revision matching GET /api/sync
+  const createRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects', {
+      method: 'POST',
+      headers: managerHeaders,
+      body: JSON.stringify({
+        project: {
+          id: 'proj-p1-rev-1',
+          kodeProject: 'NPL26-REV-01',
+          namaProject: 'Revision Piggyback Check',
+          section: 'NPL',
+          kategori: 'Easy',
+          requestBy: 'R&D',
+          pic: 'JAFAR',
+          targetPenyelesaian: '2026-10-15',
+          year: '2026',
+          progress: 0,
+          status: 'On-Going',
+          delayDays: 0,
+          notes: '',
+          steps: Array(14).fill(false),
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(createRes.status, 201);
+  const createdBody = (await createRes.json()) as { revision?: string };
+  assert.ok(createdBody.revision && createdBody.revision.length > 5);
+
+  const syncRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/sync', { headers: managerHeaders }),
+    env
+  );
+  const syncBody = (await syncRes.json()) as { revision: string };
+  assert.equal(createdBody.revision, syncBody.revision);
+
+  // Save KPI for both JAFAR (NPL) and YUDI (MTPP), then verify PIC fast path isolates strictly to YUDI
+  const saveJafarKpi = await worker.fetch(
+    new Request('https://example.workers.dev/api/kpis', {
+      method: 'PUT',
+      headers: managerHeaders,
+      body: JSON.stringify({
+        picKey: 'JAFAR',
+        year: '2026',
+        month: 'Mar',
+        section: 'NPL',
+        data: { kaizenEntries: [], slaEntries: [], docScore: 95 },
+      }),
+    }),
+    env
+  );
+  assert.equal(saveJafarKpi.status, 200);
+  const jafarKpiBody = (await saveJafarKpi.json()) as { revision?: string };
+  assert.ok(jafarKpiBody.revision);
+
+  const saveYudiKpi = await worker.fetch(
+    new Request('https://example.workers.dev/api/kpis', {
+      method: 'PUT',
+      headers: picHeaders,
+      body: JSON.stringify({
+        picKey: 'YUDI',
+        year: '2026',
+        month: 'Mar',
+        section: 'MTPP',
+        data: { kaizenEntries: [], slaEntries: [], docScore: 90 },
+      }),
+    }),
+    env
+  );
+  assert.equal(saveYudiKpi.status, 200);
+
+  // 4. PIC / Staff SQL pushdown returns ONLY YUDI's MTPP projects and ONLY YUDI's KPI doc
+  const picProjectsRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/projects?year=2026', { headers: picHeaders }),
+    env
+  );
+  const picProjectsBody = (await picProjectsRes.json()) as {
+    projects: Array<{ section: string; pic: string }>;
+  };
+  assert.ok(picProjectsBody.projects.length > 0);
+  assert.equal(
+    picProjectsBody.projects.every((p) => p.section === 'MTPP' && p.pic.toUpperCase().includes('YUDI')),
+    true
+  );
+
+  const picKpisRes = await worker.fetch(
+    new Request('https://example.workers.dev/api/kpis?year=2026', { headers: picHeaders }),
+    env
+  );
+  const picKpisBody = (await picKpisRes.json()) as {
+    docs: Array<{ picKey: string }>;
+    manualKPIs: Record<string, unknown>;
+  };
+  assert.equal(picKpisBody.docs.length, 1);
+  assert.equal(picKpisBody.docs[0].picKey, 'YUDI');
+  assert.equal(picKpisBody.manualKPIs.JAFAR, undefined);
+});
+
+
+

@@ -4,13 +4,7 @@ import { ActiveBellAlert } from '../utils/dashboardAnalytics';
 import {
   Bell,
   Search,
-  Layers,
-  ChevronDown,
   ChevronRight,
-  Download,
-  FileSpreadsheet,
-  FileText,
-  FileJson,
   Calendar,
   AlertTriangle,
   Clock,
@@ -19,6 +13,7 @@ import {
   LogOut,
   X,
 } from 'lucide-react';
+import { HokBenEmblem } from './HokBenEmblem';
 
 interface HeaderProps {
   currentUser: UserAccount;
@@ -27,7 +22,6 @@ interface HeaderProps {
   onOpenChangePassword?: () => void;
   searchTerm: string;
   onSearchChange: (term: string) => void;
-  onExport: (format: 'excel' | 'pdf') => void;
   selectedYear: string;
   availableYears: string[];
   onYearChange: (year: string) => void;
@@ -36,9 +30,7 @@ interface HeaderProps {
   activeAlerts: ActiveBellAlert[];
   onOpenAlertProject: (project: Project) => void;
   onNavigateToDelays: () => void;
-  isExporting?: boolean;
   onOpenYearManager: () => void;
-  onExportJSON: () => void | Promise<unknown>;
   onSearchSubmit?: () => void;
 }
 
@@ -50,6 +42,14 @@ const VIEW_LABELS: Record<AppView, string> = {
   team: 'Tim & Akun',
 };
 
+const MOBILE_VIEW_LABELS: Record<AppView, string> = {
+  dashboard: 'Dashboard',
+  tracker: 'Projects',
+  kpi: 'KPI Kinerja',
+  support: 'Support KPI',
+  team: 'Tim & Akun',
+};
+
 export function Header({
   currentUser,
   permissions,
@@ -57,7 +57,6 @@ export function Header({
   onOpenChangePassword,
   searchTerm,
   onSearchChange,
-  onExport,
   selectedYear,
   availableYears,
   onYearChange,
@@ -66,25 +65,23 @@ export function Header({
   activeAlerts,
   onOpenAlertProject,
   onNavigateToDelays,
-  isExporting = false,
   onOpenYearManager,
-  onExportJSON,
   onSearchSubmit,
 }: HeaderProps) {
-  const [isExportOpen, setIsExportOpen] = useState(false);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [isMobileAccountOpen, setIsMobileAccountOpen] = useState(false);
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
-  const exportMenuRef = useRef<HTMLDivElement>(null);
   const notifMenuRef = useRef<HTMLDivElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
-        setIsExportOpen(false);
-      }
       if (notifMenuRef.current && !notifMenuRef.current.contains(event.target as Node)) {
         setIsNotifOpen(false);
+      }
+      if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) {
+        setIsMobileAccountOpen(false);
       }
     }
     document.addEventListener('mousedown', handleClickOutside);
@@ -104,15 +101,19 @@ export function Header({
   }, [activeView, isMobileSearchOpen]);
 
   const showProjectSearch = activeView === 'tracker';
-  const isKpiExportView = activeView === 'kpi' || activeView === 'support';
-  const exportLabel = isKpiExportView ? 'Export KPI' : 'Export';
   const roleSubtitle =
     currentUser.section === 'All'
       ? currentUser.role
       : `${currentUser.section} · ${currentUser.role}`;
 
   return (
-    <header className="relative h-14 bg-white border-b border-slate-200/75 px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+    <header className="relative h-14 bg-white border-b border-slate-200/75 px-2.5 sm:px-4 md:px-6 flex items-center justify-between gap-1.5 sm:gap-3 shrink-0">
+      {/* Subtle Mobile HokBen Top Accent Line */}
+      <div className="md:hidden absolute top-0 inset-x-0 h-[2px] flex pointer-events-none" aria-hidden="true">
+        <div className="w-[68%] bg-[#FDB913]" />
+        <div className="w-[32%] bg-[#D9232E]" />
+      </div>
+
       {/* Mobile Expandable Search Overlay (< sm, only on Projects Hub) */}
       {showProjectSearch && isMobileSearchOpen && (
         <div className="sm:hidden absolute inset-0 z-40 bg-white px-3 flex items-center gap-2 border-b border-slate-200">
@@ -135,7 +136,7 @@ export function Header({
                   setIsMobileSearchOpen(false);
                 }
               }}
-              className="w-full h-10 pl-9 pr-8 rounded-lg border border-[#5B52F0] bg-[#F7F8FA] text-sm text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15"
+              className="w-full h-10 pl-9 pr-8 rounded-lg border border-[#D9232E] bg-[#F7F8FA] text-sm text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15"
             />
             {searchTerm && (
               <button
@@ -159,13 +160,19 @@ export function Header({
         </div>
       )}
 
-      {/* Left Zone: Mobile Brand Mark, Contextual Breadcrumb & Year Scope */}
-      <div className="flex items-center gap-2 md:gap-3 min-w-0">
-        <div className="md:hidden w-7 h-7 rounded-lg bg-[#5B52F0] text-white flex items-center justify-center shadow-2xs shrink-0">
-          <Layers className="w-4 h-4" />
-        </div>
+      {/* Left Zone: Mobile Brand Mark + Visible Page Title, Desktop Breadcrumb & Year Scope */}
+      <div className="flex items-center gap-2 md:gap-3 min-w-0 flex-1 sm:flex-initial">
+        <HokBenEmblem size="xs" className="md:hidden" />
 
-        {/* Clean Breadcrumb */}
+        {/* Visible Mobile Page Title (< sm) */}
+        <h1
+          data-testid="mobile-page-title"
+          className="sm:hidden text-[13px] font-bold tracking-tight text-slate-900 truncate min-w-0"
+        >
+          {MOBILE_VIEW_LABELS[activeView]}
+        </h1>
+
+        {/* Clean Desktop/Tablet Breadcrumb (sm+) */}
         <div className="hidden sm:flex items-center gap-1.5 text-[13px] min-w-0">
           <span className="font-semibold text-slate-900 whitespace-nowrap">
             {VIEW_LABELS[activeView]}
@@ -182,8 +189,9 @@ export function Header({
 
         <div className="h-4 w-px bg-slate-200 hidden sm:block shrink-0" />
 
-        <div className="flex items-center gap-1.5 bg-slate-50/80 border border-slate-200/80 hover:border-slate-300 rounded-lg px-2 sm:px-2.5 py-1.5 shrink-0 transition-colors">
-          <Calendar className="w-3.5 h-3.5 text-[#5B52F0] shrink-0" />
+        {/* Year Scope Selector (compact 4-digit on < sm to preserve full mobile page title) */}
+        <div className="flex items-center gap-1 sm:gap-1.5 bg-slate-50/80 border border-slate-200/80 hover:border-slate-300 rounded-lg px-1.5 sm:px-2.5 py-1.5 shrink-0 transition-colors">
+          <Calendar className="w-3.5 h-3.5 text-[#D9232E] shrink-0" />
           <label htmlFor="global-year-filter" className="sr-only">
             Filter Tahun
           </label>
@@ -192,7 +200,7 @@ export function Header({
             aria-label="Filter Tahun"
             value={selectedYear}
             onChange={(e) => onYearChange(e.target.value)}
-            className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none cursor-pointer tabular-nums"
+            className="hidden sm:block bg-transparent text-xs font-medium text-slate-700 focus:outline-none cursor-pointer tabular-nums"
           >
             {availableYears.map((yr) => (
               <option key={yr} value={yr}>
@@ -200,11 +208,23 @@ export function Header({
               </option>
             ))}
           </select>
+          <select
+            aria-label="Filter Tahun Mobile"
+            value={selectedYear}
+            onChange={(e) => onYearChange(e.target.value)}
+            className="sm:hidden bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer tabular-nums"
+          >
+            {availableYears.map((yr) => (
+              <option key={yr} value={yr}>
+                {yr}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
-      {/* Right Zone: Contextual Search (Projects Hub only), Export, Alerts, Account */}
-      <div className="flex items-center gap-1.5 sm:gap-2 md:gap-2.5 shrink-0">
+      {/* Right Zone: Contextual Search (Projects Hub), Mobile Arsip & Tahun, Alerts, Account */}
+      <div className="flex items-center gap-1 sm:gap-2 md:gap-2.5 shrink-0">
         {showProjectSearch && (
           <>
             {/* Mobile Search Trigger (< sm) */}
@@ -212,11 +232,11 @@ export function Header({
               type="button"
               onClick={() => setIsMobileSearchOpen(true)}
               aria-label="Cari project"
-              className="sm:hidden relative w-9 h-9 flex items-center justify-center rounded-lg border border-slate-200/90 bg-[#F7F8FA] text-slate-600 hover:bg-slate-100 shrink-0"
+              className="sm:hidden relative w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200/90 bg-[#F7F8FA] text-slate-600 hover:bg-slate-100 shrink-0 cursor-pointer"
             >
               <Search className="w-4 h-4" />
               {searchTerm && (
-                <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#5B52F0]" />
+                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#D9232E]" />
               )}
             </button>
 
@@ -229,7 +249,7 @@ export function Header({
                 placeholder="Cari kode, nama project, PIC..."
                 value={searchTerm}
                 onChange={(e) => onSearchChange(e.target.value)}
-                className="w-44 lg:w-56 pl-8 pr-7 py-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B52F0]/15 focus:border-[#5B52F0] transition-all"
+                className="w-44 lg:w-56 pl-8 pr-7 py-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-all"
               />
               {searchTerm && (
                 <button
@@ -245,74 +265,20 @@ export function Header({
           </>
         )}
 
-        <div className="relative" ref={exportMenuRef}>
+        {/* Direct Mobile Trigger for Arsip & Tahun (< md) */}
+        {permissions.canExportBackupJSON && (
           <button
             type="button"
-            onClick={() => setIsExportOpen(!isExportOpen)}
-            disabled={isExporting}
-            aria-label={exportLabel}
-            aria-expanded={isExportOpen}
-            className="h-9 sm:h-auto w-9 sm:w-auto flex items-center justify-center sm:justify-start gap-1.5 bg-white border border-slate-200/80 text-slate-600 hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 disabled:opacity-60 disabled:cursor-not-allowed sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+            onClick={onOpenYearManager}
+            data-testid="mobile-year-archive-btn"
+            aria-label="Arsip & Kelola Tahun"
+            title="Arsip & Kelola Tahun"
+            className="md:hidden w-8 h-8 sm:w-auto sm:h-auto sm:px-2.5 sm:py-1.5 flex items-center justify-center gap-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] text-slate-600 hover:text-[#B91C26] text-xs font-medium transition-colors shrink-0 cursor-pointer"
           >
-            <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-500 shrink-0" />
-            <span className="hidden sm:inline">{isExporting ? 'Mengekspor...' : exportLabel}</span>
-            <ChevronDown className="w-3 h-3 text-slate-400 hidden sm:block" />
+            <Archive className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+            <span className="hidden sm:inline whitespace-nowrap">Arsip</span>
           </button>
-
-          {isExportOpen && (
-            <div className="absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 shadow-lg rounded-xl py-1.5 z-50">
-              <button
-                type="button"
-                onClick={() => {
-                  onExport('excel');
-                  setIsExportOpen(false);
-                }}
-                className="w-full flex items-center gap-2.5 px-3.5 py-2.5 sm:py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
-                {isKpiExportView ? 'Export IPP KPI (Excel)' : 'Export Projects (Excel)'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onExport('pdf');
-                  setIsExportOpen(false);
-                }}
-                className="w-full flex items-center gap-2.5 px-3.5 py-2.5 sm:py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left"
-              >
-                <FileText className="w-4 h-4 text-rose-600 shrink-0" />
-                {isKpiExportView ? 'Export KPI (PDF)' : 'Export Projects (PDF)'}
-              </button>
-              {permissions.canExportBackupJSON && (
-                <>
-                  <div className="my-1 border-t border-slate-100" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onExportJSON();
-                      setIsExportOpen(false);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 sm:py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left"
-                  >
-                    <FileJson className="w-4 h-4 text-[#5B52F0] shrink-0" />
-                    Simpan Backup JSON ({selectedYear})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenYearManager();
-                      setIsExportOpen(false);
-                    }}
-                    className="md:hidden w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left"
-                  >
-                    <Archive className="w-4 h-4 text-[#5B52F0] shrink-0" />
-                    Arsip &amp; Kelola Tahun
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
+        )}
 
         <div className="relative" ref={notifMenuRef}>
           <button
@@ -320,11 +286,11 @@ export function Header({
             onClick={() => setIsNotifOpen(!isNotifOpen)}
             aria-label="Perlu perhatian aktif"
             aria-expanded={isNotifOpen}
-            className="relative w-9 h-9 sm:w-auto sm:h-auto sm:p-1.5 flex items-center justify-center text-slate-600 sm:text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            className="relative w-8 h-8 sm:w-auto sm:h-auto sm:p-1.5 flex items-center justify-center text-slate-600 sm:text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
           >
             <Bell className="w-4 h-4" />
             {activeAlerts.length > 0 && (
-              <span className="absolute top-0.5 right-0.5 sm:-top-0.5 sm:-right-0.5 min-w-[15px] h-[15px] px-1 bg-rose-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center tabular-nums">
+              <span className="absolute top-0 right-0 sm:-top-0.5 sm:-right-0.5 min-w-[15px] h-[15px] px-1 bg-[#D9232E] text-white text-[9px] font-bold rounded-full flex items-center justify-center tabular-nums">
                 {activeAlerts.length}
               </span>
             )}
@@ -358,7 +324,7 @@ export function Header({
                           className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
                         >
                           {isCritical ? (
-                            <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                            <AlertTriangle className="w-3.5 h-3.5 text-[#D9232E] shrink-0 mt-0.5" />
                           ) : (
                             <Clock className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
                           )}
@@ -368,7 +334,7 @@ export function Header({
                             </p>
                             <p
                               className={`text-[11px] font-medium tabular-nums truncate ${
-                                isCritical ? 'text-rose-600' : 'text-amber-700'
+                                isCritical ? 'text-[#B91C26]' : 'text-amber-700'
                               }`}
                             >
                               {alert.project.kodeProject} · {alert.reason}
@@ -385,7 +351,7 @@ export function Header({
                         setIsNotifOpen(false);
                         onNavigateToDelays();
                       }}
-                      className="w-full text-center text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] cursor-pointer"
+                      className="w-full text-center text-xs font-semibold text-[#D9232E] hover:text-[#B91C26] cursor-pointer"
                     >
                       Lihat semua ({activeAlerts.length}) di Projects Hub →
                     </button>
@@ -396,10 +362,56 @@ export function Header({
           )}
         </div>
 
-        {/* Logged-in User Profile + Logout */}
-        <div className="border-l border-slate-200/75 pl-1.5 sm:pl-2 md:pl-3 flex items-center gap-2">
-          <div className="hidden sm:flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-full bg-[#5B52F0] text-white flex items-center justify-center text-[11px] font-semibold shrink-0">
+        {/* Mobile Compact Account Popover (< sm) — prevents header overflow at 390px */}
+        <div className="relative sm:hidden" ref={accountMenuRef}>
+          <button
+            type="button"
+            onClick={() => setIsMobileAccountOpen((prev) => !prev)}
+            aria-label="Menu akun"
+            aria-expanded={isMobileAccountOpen}
+            className="w-8 h-8 rounded-full bg-[#D9232E] text-white flex items-center justify-center text-[11px] font-bold shrink-0 cursor-pointer ring-2 ring-[#FDB913]/40"
+          >
+            {currentUser.initials}
+          </button>
+
+          {isMobileAccountOpen && (
+            <div className="absolute right-0 top-full mt-1.5 w-56 bg-white border border-slate-200 shadow-lg rounded-xl py-1.5 z-50">
+              <div className="px-3.5 py-2 border-b border-slate-100">
+                <p className="text-xs font-bold text-slate-900 truncate">{currentUser.fullName}</p>
+                <p className="text-[11px] text-slate-500 truncate">{roleSubtitle}</p>
+              </div>
+              {onOpenChangePassword && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileAccountOpen(false);
+                    onOpenChangePassword();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4 text-slate-500 shrink-0" />
+                  Ganti Kata Sandi
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileAccountOpen(false);
+                  onLogout();
+                }}
+                className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-[#B91C26] hover:bg-[#FEF2F2] transition-colors text-left cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                Keluar / Ganti Akun
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Desktop / Tablet User Profile + Actions (sm+) */}
+        <div className="hidden sm:flex border-l border-slate-200/75 pl-2 md:pl-3 items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-full bg-[#D9232E] text-white flex items-center justify-center text-[11px] font-semibold shrink-0 ring-2 ring-[#FDB913]/35">
               {currentUser.initials}
             </div>
             <div className="hidden lg:flex flex-col leading-tight min-w-0">
@@ -416,9 +428,9 @@ export function Header({
               onClick={onOpenChangePassword}
               aria-label="Ganti kata sandi"
               title="Ganti Kata Sandi"
-              className="h-9 sm:h-auto w-9 sm:w-auto inline-flex items-center justify-center gap-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 text-slate-600 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 text-slate-600 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <KeyRound className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden xl:inline">Sandi</span>
             </button>
           )}
@@ -428,10 +440,10 @@ export function Header({
             onClick={onLogout}
             aria-label="Keluar atau ganti akun"
             title="Keluar / Ganti Akun"
-            className="h-9 sm:h-auto w-9 sm:w-auto inline-flex items-center justify-center sm:justify-start gap-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 text-slate-600 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-start gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 text-slate-600 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <LogOut className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Keluar</span>
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>Keluar</span>
           </button>
         </div>
       </div>

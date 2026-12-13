@@ -182,7 +182,7 @@ export function BottleneckPanel({ rows, onFilterByStage }: BottleneckPanelProps)
                         </span>
                       )}
                       {isClickable && (
-                        <ArrowUpRight className="w-3 h-3 text-slate-400 group-hover:text-[#5B52F0]" />
+                        <ArrowUpRight className="w-3 h-3 text-slate-400 group-hover:text-[#D9232E]" />
                       )}
                     </div>
                   </div>
@@ -190,7 +190,7 @@ export function BottleneckPanel({ rows, onFilterByStage }: BottleneckPanelProps)
                     <div
                       className={cn(
                         'h-full rounded-full transition-all duration-300',
-                        mode === 'waiting' ? 'bg-[#5B52F0]' : 'bg-rose-500'
+                        mode === 'waiting' ? 'bg-[#F59E0B]' : 'bg-[#D9232E]'
                       )}
                       style={{ width: `${barPct}%` }}
                     />
@@ -223,7 +223,7 @@ export function BottleneckPanel({ rows, onFilterByStage }: BottleneckPanelProps)
               <button
                 type="button"
                 onClick={() => setShowAllStages((prev) => !prev)}
-                className="font-semibold text-[#5B52F0] hover:text-[#4338CA] cursor-pointer"
+                className="font-semibold text-[#D9232E] hover:text-[#B91C26] cursor-pointer"
               >
                 {showAllStages
                   ? 'Sembunyikan tahap kosong'

@@ -28,6 +28,7 @@ import {
   listWorkspaceActivityLogs,
   listWorkspaceKPIs,
   listWorkspaceProjects,
+  recordWorkspaceBackupHistory,
   restoreWorkspaceYearlyBackup,
   saveWorkspaceEmployeeMonthKPI,
   updateWorkspaceProject,
@@ -527,6 +528,7 @@ async function startServer() {
     try {
       const result = await getWorkspaceYearsMetadata(db, {
         bearerToken: extractBearerToken(req),
+        light: req.query.light === '1',
         envDefaultPassword,
       });
       if (!result.ok || !result.data) {
@@ -590,6 +592,25 @@ async function startServer() {
       res.status(200).json(result.data);
     } catch {
       res.status(500).json({ error: 'Terjadi kesalahan saat memulihkan backup.' });
+    }
+  });
+
+  app.post('/api/backup/record', async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const result = await recordWorkspaceBackupHistory(db, {
+        bearerToken: extractBearerToken(req),
+        year: body.year,
+        availableYears: body.availableYears,
+        envDefaultPassword,
+      });
+      if (!result.ok || !result.data) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.status(200).json(result.data);
+    } catch {
+      res.status(500).json({ error: 'Terjadi kesalahan saat mencatat riwayat backup.' });
     }
   });
 

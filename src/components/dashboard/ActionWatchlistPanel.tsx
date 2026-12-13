@@ -142,50 +142,56 @@ export function ActionWatchlistPanel({
 
       {/* Compact Segmented Filter Controls (avoids nested underline tabs) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div
-          role="tablist"
-          aria-label="Filter kategori risiko proyek"
-          className="inline-flex items-center gap-0.5 bg-slate-100/90 p-0.5 rounded-lg overflow-x-auto max-w-full"
-        >
-          {tabs.map((tab) => {
-            const isSelected = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                onClick={() => {
-                  setActiveTab(tab.id);
-                  setShowAll(false);
-                }}
-                className={cn(
-                  'px-2.5 py-1.5 rounded-md text-xs transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer',
-                  isSelected
-                    ? 'bg-white font-semibold text-slate-900 shadow-2xs'
-                    : 'font-medium text-slate-500 hover:text-slate-800'
-                )}
-              >
-                <span className="sm:hidden">{tab.mobileLabel}</span>
-                <span className="hidden sm:inline">{tab.label}</span>{' '}
-                <span
+        <div className="relative min-w-0 max-w-full">
+          <div
+            role="tablist"
+            aria-label="Filter kategori risiko proyek"
+            className="inline-flex items-center gap-0.5 bg-slate-100/90 p-0.5 pr-7 sm:pr-0.5 rounded-lg overflow-x-auto max-w-full"
+          >
+            {tabs.map((tab) => {
+              const isSelected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    setShowAll(false);
+                  }}
                   className={cn(
-                    'ml-0.5',
-                    isSelected ? 'text-[#5B52F0]' : 'text-slate-400'
+                    'px-2.5 py-1.5 rounded-md text-xs transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer',
+                    isSelected
+                      ? 'bg-white font-semibold text-slate-900 shadow-2xs'
+                      : 'font-medium text-slate-500 hover:text-slate-800'
                   )}
                 >
-                  ({tab.count})
-                </span>
-              </button>
-            );
-          })}
+                  <span className="sm:hidden">{tab.mobileLabel}</span>
+                  <span className="hidden sm:inline">{tab.label}</span>{' '}
+                  <span
+                    className={cn(
+                      'ml-0.5',
+                      isSelected ? 'text-[#D9232E]' : 'text-slate-400'
+                    )}
+                  >
+                    ({tab.count})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div
+            aria-hidden="true"
+            className="sm:hidden pointer-events-none absolute right-0 top-0 bottom-0 w-7 bg-gradient-to-l from-slate-100 via-slate-100/85 to-transparent rounded-r-lg"
+          />
         </div>
 
         {activeTab === 'overdue' && watchlist.counts.overdue > 0 && (
           <button
             type="button"
             onClick={() => onNavigateFilter('Critical Delays')}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#D9232E] hover:text-[#B91C26] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
           >
             Buka daftar delay
             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -195,7 +201,7 @@ export function ActionWatchlistPanel({
           <button
             type="button"
             onClick={() => onNavigateFilter('Extended')}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-[#5B52F0] hover:text-[#4338CA] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#D9232E] hover:text-[#B91C26] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
           >
             Lihat semua proyek di-extend
             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -277,7 +283,7 @@ export function ActionWatchlistPanel({
                         <span className="text-slate-400"> · Extend {extendCount}x</span>
                       )}
                     </span>
-                    <span className="inline-flex items-center gap-1 font-semibold text-[#5B52F0] shrink-0">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#D9232E] shrink-0">
                       {project.progress}%
                       <ArrowUpRight className="w-3.5 h-3.5" />
                     </span>
@@ -288,15 +294,15 @@ export function ActionWatchlistPanel({
         </div>
       ) : (
         /* Desktop Table (>= md): Scannable 2-line Rows + Slim Progress Bars */
-        <div className="overflow-x-auto -mx-6 px-6">
-            <table className="w-full text-left border-collapse min-w-[740px]">
+        <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[640px]">
               <thead>
                 <tr className="border-b border-slate-100 text-[11px] font-medium text-slate-400">
-                  <th className="py-2 pr-4 font-medium">Project</th>
-                  <th className="py-2 px-3 font-medium">Tahap Aktif</th>
-                  <th className="py-2 px-3 font-medium">Target</th>
-                  <th className="py-2 px-3 font-medium">Status Risiko</th>
-                  <th className="py-2 pl-3 text-right font-medium">Progress</th>
+                  <th className="py-2 pr-3 font-medium">Project</th>
+                  <th className="py-2 px-2.5 font-medium">Tahap Aktif</th>
+                  <th className="py-2 px-2.5 font-medium">Target</th>
+                  <th className="py-2 px-2.5 font-medium">Status Risiko</th>
+                  <th className="py-2 pl-2.5 text-right font-medium whitespace-nowrap">Progress</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100/90">
@@ -311,7 +317,7 @@ export function ActionWatchlistPanel({
                       onClick={() => onOpenProject(project)}
                       className="hover:bg-[#F8F9FC] transition-colors group cursor-pointer"
                     >
-                      <td className="py-3.5 pr-4 max-w-[360px]">
+                      <td className="py-3.5 pr-3 max-w-[240px] xl:max-w-[360px]">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -320,7 +326,7 @@ export function ActionWatchlistPanel({
                           }}
                           className="text-left w-full focus:outline-none focus-visible:underline cursor-pointer"
                         >
-                          <div className="text-[13px] font-medium text-slate-900 group-hover:text-[#5B52F0] transition-colors truncate">
+                          <div className="text-[13px] font-medium text-slate-900 group-hover:text-[#D9232E] transition-colors truncate">
                             {project.namaProject}
                           </div>
                           <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-1.5 truncate">
@@ -339,7 +345,7 @@ export function ActionWatchlistPanel({
                         </button>
                       </td>
 
-                      <td className="py-3.5 px-3 text-xs text-slate-600 max-w-[210px]">
+                      <td className="py-3.5 px-2.5 text-xs text-slate-600 max-w-[155px] xl:max-w-[210px]">
                         {activeStage.stageNumber > 0 ? (
                           <div
                             className="truncate"
@@ -355,7 +361,7 @@ export function ActionWatchlistPanel({
                         )}
                       </td>
 
-                      <td className="py-3.5 px-3 text-xs text-slate-700 whitespace-nowrap tabular-nums">
+                      <td className="py-3.5 px-2.5 text-xs text-slate-700 whitespace-nowrap tabular-nums">
                         <div>{formatShortDate(project.targetPenyelesaian)}</div>
                         {project.initialTargetDate &&
                           project.targetPenyelesaian &&
@@ -366,7 +372,7 @@ export function ActionWatchlistPanel({
                           )}
                       </td>
 
-                      <td className="py-3.5 px-3 whitespace-nowrap">
+                      <td className="py-3.5 px-2.5 whitespace-nowrap">
                         <div className={cn('text-xs font-semibold tabular-nums', riskTone)}>
                           {riskText}
                         </div>
@@ -377,7 +383,7 @@ export function ActionWatchlistPanel({
                         )}
                       </td>
 
-                      <td className="py-3.5 pl-3 text-right whitespace-nowrap tabular-nums">
+                      <td className="py-3.5 pl-2.5 text-right whitespace-nowrap tabular-nums">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -385,19 +391,19 @@ export function ActionWatchlistPanel({
                             onOpenProject(project);
                           }}
                           aria-label={`Buka detail ${project.kodeProject}`}
-                          className="inline-flex items-center justify-end gap-2.5 text-xs font-semibold text-slate-700 group-hover:text-[#5B52F0] cursor-pointer"
+                          className="inline-flex items-center justify-end gap-1.5 xl:gap-2.5 text-xs font-semibold text-slate-700 group-hover:text-[#D9232E] cursor-pointer"
                         >
                           <span className="hidden xl:block w-14 h-1.5 bg-slate-100 rounded-full overflow-hidden">
                             <span
                               className={cn(
                                 'block h-full rounded-full',
-                                isOverdue ? 'bg-rose-400' : 'bg-[#5B52F0]'
+                                isOverdue ? 'bg-[#D9232E]' : 'bg-[#F59E0B]'
                               )}
                               style={{ width: `${Math.min(100, Math.max(4, project.progress))}%` }}
                             />
                           </span>
                           <span className="w-8 text-right">{project.progress}%</span>
-                          <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-[#5B52F0] transition-colors" />
+                          <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-[#D9232E] transition-colors" />
                         </button>
                       </td>
                     </tr>
@@ -416,7 +422,7 @@ export function ActionWatchlistPanel({
           <button
             type="button"
             onClick={() => setShowAll((prev) => !prev)}
-            className="font-semibold text-[#5B52F0] hover:text-[#4338CA] cursor-pointer"
+            className="font-semibold text-[#D9232E] hover:text-[#B91C26] cursor-pointer"
           >
             {showAll ? 'Tampilkan lebih ringkas' : `Lihat semua (${totalInTab})`}
           </button>

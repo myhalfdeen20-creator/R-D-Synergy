@@ -87,6 +87,13 @@ async function workspaceApiRequest<T>(
  */
 export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
   const localPrefs = createLocalDataStore(storage, []);
+  let latestMutationRevision: string | null = null;
+
+  const recordMutationRevision = (payload: { revision?: unknown } | null | undefined) => {
+    if (payload && typeof payload.revision === 'string' && payload.revision.trim()) {
+      latestMutationRevision = payload.revision.trim();
+    }
+  };
 
   return {
     async listProjects(filter: ProjectQueryFilter = {}): Promise<Project[]> {
@@ -133,13 +140,14 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       return data.manualKPIs || {};
     },
 
-    async getYearsMetadata(): Promise<YearsMetadataDoc> {
-      const data = await workspaceApiRequest<{ metadata: YearsMetadataDoc }>('/api/years');
+    async getYearsMetadata(options?: { light?: boolean }): Promise<YearsMetadataDoc> {
+      const path = options?.light ? '/api/years?light=1' : '/api/years';
+      const data = await workspaceApiRequest<{ metadata: YearsMetadataDoc }>(path);
       return data.metadata;
     },
 
     async listAvailableYears(): Promise<string[]> {
-      const meta = await this.getYearsMetadata();
+      const meta = await this.getYearsMetadata({ light: true });
       return [...meta.years];
     },
 
@@ -188,29 +196,41 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       return typeof data.revision === 'string' ? data.revision : '0';
     },
 
+    consumeLatestMutationRevision(): string | null {
+      const rev = latestMutationRevision;
+      latestMutationRevision = null;
+      return rev;
+    },
+
     async createProject(project: Project): Promise<Project> {
-      const data = await workspaceApiRequest<{ project: Project }>('/api/projects', {
+      const data = await workspaceApiRequest<{ project: Project; revision?: string }>('/api/projects', {
         method: 'POST',
         body: { project },
       });
+      recordMutationRevision(data);
       return data.project;
     },
 
     async updateProject(project: Project): Promise<Project> {
-      const data = await workspaceApiRequest<{ project: Project }>(
+      const data = await workspaceApiRequest<{ project: Project; revision?: string }>(
         `/api/projects/${encodeURIComponent(project.id)}`,
         {
           method: 'PUT',
           body: { project },
         }
       );
+      recordMutationRevision(data);
       return data.project;
     },
 
     async deleteProject(projectId: string): Promise<void> {
-      await workspaceApiRequest<{ ok: true }>(`/api/projects/${encodeURIComponent(projectId)}`, {
-        method: 'DELETE',
-      });
+      const data = await workspaceApiRequest<{ ok: true; revision?: string }>(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+        {
+          method: 'DELETE',
+        }
+      );
+      recordMutationRevision(data);
     },
 
     async saveEmployeeMonthKPI(
@@ -220,59 +240,77 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       data: MonthData,
       section?: Section
     ): Promise<EmployeeYearKPIDoc> {
-      const res = await workspaceApiRequest<{ doc: EmployeeYearKPIDoc }>('/api/kpis', {
+      const res = await workspaceApiRequest<{ doc: EmployeeYearKPIDoc; revision?: string }>('/api/kpis', {
         method: 'PUT',
         body: { picKey, year, month, data, section },
       });
+      recordMutationRevision(res);
       return res.doc;
     },
 
     async addCustomYear(year: string): Promise<string[]> {
-      const res = await workspaceApiRequest<{ customYears: string[] }>('/api/years', {
+      const res = await workspaceApiRequest<{ customYears: string[]; revision?: string }>('/api/years', {
         method: 'POST',
         body: { year },
       });
+      recordMutationRevision(res);
       return res.customYears || [];
     },
 
     async deleteYear(
       year: string
     ): Promise<{ removedProjects: number; removedKPIEntries: number }> {
-      return workspaceApiRequest<{ removedProjects: number; removedKPIEntries: number }>(
-        `/api/years/${encodeURIComponent(year.trim())}`,
-        { method: 'DELETE' }
-      );
+      const res = await workspaceApiRequest<{
+        removedProjects: number;
+        removedKPIEntries: number;
+        revision?: string;
+      }>(`/api/years/${encodeURIComponent(year.trim())}`, { method: 'DELETE' });
+      recordMutationRevision(res);
+      return {
+        removedProjects: res.removedProjects,
+        removedKPIEntries: res.removedKPIEntries,
+      };
     },
 
     async restoreYearlyBackup(
       payload: YearlyBackupPayload,
       mode: RestoreMode
     ): Promise<{ projects: Project[]; manualKPIs: Record<string, EmployeeSupportData> }> {
-      return workspaceApiRequest<{
+      const res = await workspaceApiRequest<{
         projects: Project[];
         manualKPIs: Record<string, EmployeeSupportData>;
+        revision?: string;
       }>('/api/backup/restore', {
         method: 'POST',
         body: { payload, mode },
       });
+      recordMutationRevision(res);
+      return {
+        projects: res.projects,
+        manualKPIs: res.manualKPIs,
+      };
     },
 
     async importProjects(
       importedProjects: Project[],
       options: { mode: ExcelImportMode; section: WorkSection; year: string }
     ): Promise<{ added: number; updated: number; total: number }> {
-      return workspaceApiRequest<{ added: number; updated: number; total: number }>(
-        '/api/projects/import',
-        {
-          method: 'POST',
-          body: {
-            projects: importedProjects,
-            mode: options.mode,
-            section: options.section,
-            year: options.year,
-          },
-        }
-      );
+      const res = await workspaceApiRequest<{
+        added: number;
+        updated: number;
+        total: number;
+        revision?: string;
+      }>('/api/projects/import', {
+        method: 'POST',
+        body: {
+          projects: importedProjects,
+          mode: options.mode,
+          section: options.section,
+          year: options.year,
+        },
+      });
+      recordMutationRevision(res);
+      return { added: res.added, updated: res.updated, total: res.total };
     },
 
     async handoverActiveProjects(
@@ -280,10 +318,30 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       toPicKey: string,
       reason?: string
     ): Promise<HandoverResult> {
-      return workspaceApiRequest<HandoverResult>('/api/projects/handover', {
+      const res = await workspaceApiRequest<HandoverResult & { revision?: string }>(
+        '/api/projects/handover',
+        {
+          method: 'POST',
+          body: { fromPicKey, toPicKey, reason },
+        }
+      );
+      recordMutationRevision(res);
+      return res;
+    },
+
+    async recordBackupHistory(
+      year: string,
+      availableYears?: string[]
+    ): Promise<Record<string, string>> {
+      const res = await workspaceApiRequest<{
+        backupHistory: Record<string, string>;
+        revision?: string;
+      }>('/api/backup/record', {
         method: 'POST',
-        body: { fromPicKey, toPicKey, reason },
+        body: { year, availableYears },
       });
+      recordMutationRevision(res);
+      return res.backupHistory || {};
     },
 
     // Local directory cache & lightweight UI preferences (team mutations persist via authClient.syncDatabaseUsers)
