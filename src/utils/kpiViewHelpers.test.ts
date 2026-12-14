@@ -102,3 +102,22 @@ test('getQuarterForMonthIndex maps 0..11 cleanly to Q1..Q4', () => {
   assert.equal(getQuarterForMonthIndex(6), 'Q3');
   assert.equal(getQuarterForMonthIndex(11), 'Q4');
 });
+
+test('selectDefaultEmployeeWithData prefers employee with completed projects over alphabetically earlier employee with 0 completed', () => {
+  const employees = ['MELIA', 'NAUFAL', 'YUDI'];
+  const projects = [
+    makeProject({ id: 'p-m', pic: 'MELIA', picKeys: ['MELIA'], status: 'On-Going', progress: 20 }),
+    makeProject({ id: 'p-y1', pic: 'YUDI', picKeys: ['YUDI'], status: 'Completed', progress: 100 }),
+    makeProject({ id: 'p-y2', pic: 'YUDI', picKeys: ['YUDI'], status: 'Completed', progress: 100 }),
+  ];
+
+  const picked = selectDefaultEmployeeWithData({
+    employees,
+    projects,
+    manualKPIs: {},
+    selectedYear: '2026',
+    currentSection: 'All',
+  });
+  assert.equal(picked, 'YUDI');
+});
+

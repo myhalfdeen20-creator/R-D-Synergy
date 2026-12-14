@@ -10,6 +10,7 @@ import {
   diffCalendarDays,
   extractPICs,
   extractYearFromDate,
+  getDefaultTargetDates,
   getEffectiveProjectStatus,
   getMonthSupportData,
   isValidISODate,
@@ -168,12 +169,16 @@ export function selectIppProjects(
         : timelineIndex;
 
     const actualDatesMap = normalizeActualDates(p.actualDates);
+    const defaultTargetDates = getDefaultTargetDates(p.targetPenyelesaian);
     const plannedDatesMap: Record<number, string> = {};
     for (let i = 0; i < 14; i++) {
       const initD = p.initialTargetDates?.[i];
       const targD = p.targetDates?.[i];
       if (initD && isValidISODate(initD)) plannedDatesMap[i] = initD.slice(0, 10);
       else if (targD && isValidISODate(targD)) plannedDatesMap[i] = targD.slice(0, 10);
+      else if (actualDatesMap[i] && defaultTargetDates[i] && isValidISODate(defaultTargetDates[i])) {
+        plannedDatesMap[i] = defaultTargetDates[i].slice(0, 10);
+      }
     }
 
     results.push({

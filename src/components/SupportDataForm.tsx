@@ -616,11 +616,12 @@ export function SupportDataForm({
           </div>
 
           {/* 12-Month Navigation Strip */}
-          <div
-            role="tablist"
-            aria-label="Pilih Bulan Support Data KPI"
-            className="flex items-center gap-1 overflow-x-auto border-t border-slate-100 -mx-1 px-1"
-          >
+          <div className="relative border-t border-slate-100">
+            <div
+              role="tablist"
+              aria-label="Pilih Bulan Support Data KPI"
+              className="flex items-center gap-1 overflow-x-auto -mx-1 px-1 pr-7 xl:pr-1"
+            >
             {MONTHS.map((month) => {
               const isSelected = selectedMonth === month;
               const isFilled = monthFilledStatus[month];
@@ -655,6 +656,11 @@ export function SupportDataForm({
                 </button>
               );
             })}
+            </div>
+            <div
+              aria-hidden="true"
+              className="xl:hidden pointer-events-none absolute right-0 top-0 bottom-0 w-7 bg-gradient-to-l from-white via-white/85 to-transparent"
+            />
           </div>
         </div>
       </div>

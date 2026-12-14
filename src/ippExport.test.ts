@@ -287,10 +287,10 @@ test('buildIPPWorkbook generates exact 5-sheet IPP workbook with live formulas, 
   assert.equal(resultOf(s0.getCell('I25')), 1);
   assert.equal(resultOf(s0.getCell('R25')), 1);
 
-  // 8. Sheet 2 (2A Productivity): Jan..Nov rows (rows 7..17), target 3, formulas intact
+  // 8. Sheet 2 (2A Productivity): Jan..Nov rows (rows 7..17), target 3, progressive formula synced 1:1 with app
   assert.equal(s2.getCell('F7').value, 3);
   assert.equal(formulaOf(s2.getCell('H7')), 'G7/F7');
-  assert.equal(formulaOf(s2.getCell('I7')), 'IF(G7>=F7,1,0)');
+  assert.equal(formulaOf(s2.getCell('I7')), 'MIN(1,G7/F7)');
   assert.equal(formulaOf(s2.getCell('L17')), 'AVERAGE(J$7:J17)');
   // 2B Kaizen Jan populated with actual=1, Feb waiting -> blank
   assert.ok(s2.rowCount > 25);
@@ -341,3 +341,102 @@ test('buildIPPWorkbook generates exact 5-sheet IPP workbook with live formulas, 
   await reloaded.xlsx.load(buf);
   assert.equal(reloaded.worksheets.length, 5);
 });
+
+test('P0 KPI & IPP parity: Hold/Cancel counts in Productivity only, multi-doc 3B syncs, 3A has no fake actual=plan, and cumulative skips empty months', async () => {
+  const { calculateEmployeeKPI, buildCumulativeMonthlyKPI, getProjectKPI } = await import('./utils');
+  const { SLA_STEPS } = await import('./types');
+
+  const completedProj: Project = {
+    id: 'p-comp-1',
+    kodeProject: 'MTPP26-C01',
+    namaProject: 'Completed Multi-Doc',
+    section: 'MTPP',
+    kategori: 'Easy',
+    requestBy: 'QA',
+    pic: 'YUDI',
+    picKeys: ['YUDI'],
+    year: '2026',
+    status: 'Completed',
+    progress: 100,
+    delayDays: 0,
+    notes: '',
+    targetPenyelesaian: '2026-01-20',
+    benefitResult: 'Sesuai',
+    sensoricResult: 'Pass',
+    documentRevisions: 0,
+    reportDocuments: [
+      { id: 'd1', name: 'Report A', revisions: 0 },
+      { id: 'd2', name: 'Report B', revisions: 2 },
+    ],
+    steps: SLA_STEPS.map((_, i) => i < 2), // Only S1 and S2 completed
+    targetDates: { 0: '2026-01-05', 1: '2026-01-10', 2: '2026-01-15' },
+    actualDates: { 0: '2026-01-05', 1: '2026-01-12' }, // S2 is 2 days late; S3 has no actual
+  };
+
+  const holdProj: Project = {
+    id: 'p-hold-1',
+    kodeProject: 'MTPP26-H01',
+    namaProject: 'Cancelled Project',
+    section: 'MTPP',
+    kategori: 'Easy',
+    requestBy: 'QA',
+    pic: 'YUDI',
+    picKeys: ['YUDI'],
+    year: '2026',
+    status: 'Hold/Cancel',
+    progress: 100,
+    delayDays: 40, // Would drag down Timeline/Quality if erroneously included!
+    notes: 'Cancelled by requester',
+    targetPenyelesaian: '2026-01-25',
+    benefitResult: '',
+    sensoricResult: '',
+    steps: Array(SLA_STEPS.length).fill(false),
+  };
+
+  // Multi-doc 3B Basic Principle in app matches IPP: average of (rev=0 => 100%, rev=2 => 0%) = 50%
+  const pKpi = getProjectKPI(completedProj);
+  assert.equal(pKpi.basic, 50);
+  // 3A Sistem Compliance: only S1 (on-time) and S2 (late) evaluated => 1/2 = 50% (no fake auto-100% for S3..S15!)
+  assert.equal(pKpi.comp, 50);
+
+  // Employee KPI for Jan: Productivity counts BOTH completed + hold/cancel (2/3 => 67%),
+  // while Quality (1A–1D) & System Standard (3A–3B) evaluate ONLY completedProj!
+  const janKpi = calculateEmployeeKPI([completedProj, holdProj], 'YUDI', undefined, 'Jan', '2026');
+  assert.equal(janKpi.prod.act, 2);
+  assert.equal(Math.round(janKpi.prod.ach), 67);
+  assert.equal(janKpi.timeline.ach, 100);
+  assert.equal(janKpi.benefit.ach, 100);
+  assert.equal(janKpi.sensoric.ach, 100);
+  assert.equal(janKpi.basic.ach, 50);
+  assert.equal(janKpi.comp.ach, 50);
+
+  // Cumulative KPI across Jan..Feb (Feb has 0 projects):
+  // Quality/System metrics ignore empty Feb (stay 100% / 50% / 50%), while 2A Productivity averages Jan & Feb!
+  const cum = buildCumulativeMonthlyKPI([completedProj, holdProj], 'YUDI', {}, '2026', ['Jan', 'Feb']);
+  assert.equal(cum.Feb.timeline.ach, '100%');
+  assert.equal(cum.Feb.basic.ach, '50%');
+  assert.equal(cum.Feb.comp.ach, '50%');
+  assert.equal(cum.Feb.prod.ach, '33%'); // avg(66.67%, 0%) = 33%
+
+  // Verify IPP Excel Sheet 1 excludes Hold/Cancel project from 1A Timeline rows while Sheet 2 counts it in 2A Productivity
+  const yudiUser = USER_ACCOUNTS.find((u) => u.picKey === 'YUDI')!;
+  const wb = buildIPPWorkbook({
+    picKey: 'YUDI',
+    employee: yudiUser,
+    year: '2026',
+    upToMonth: 11,
+    projects: [completedProj, holdProj],
+    manualKPIs: {},
+  });
+  const s1 = wb.getWorksheet('1. Quality of MTRI')!;
+  const s2 = wb.getWorksheet('2. Productivity & Imp. Level')!;
+  assert.equal(s2.getCell('G7').value, 2); // Jan productivity counts Completed + Hold/Cancel
+  let foundHoldInQuality = false;
+  s1.eachRow((row) => {
+    if (String(row.getCell(3).value || '').includes('Cancelled Project')) {
+      foundHoldInQuality = true;
+    }
+  });
+  assert.equal(foundHoldInQuality, false, 'Hold/Cancel project must NOT appear in Sheet 1 Quality tables');
+});
+

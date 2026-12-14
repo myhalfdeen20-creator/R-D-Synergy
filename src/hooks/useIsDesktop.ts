@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
  * Lightweight responsive media-query hook so components mount ONLY the desktop table
  * or ONLY the mobile card list, avoiding double-DOM rendering.
  */
-export function useIsDesktop(minWidthPx = 768): boolean {
+export function useIsDesktop(minWidthPx = 1024): boolean {
   const query = `(min-width: ${minWidthPx}px)`;
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {

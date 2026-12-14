@@ -580,8 +580,21 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
         : 0
       : 0;
 
-  // 6. Basic Principle
-  const basicScore = (project.documentRevisions || 0) < 2 ? 100 : 0;
+  // 6. Basic Principle (synced 1:1 with IPP 3B: supports multi-document reportDocuments or documentRevisions fallback)
+  let basicScore: number;
+  if (Array.isArray(project.reportDocuments) && project.reportDocuments.length > 0) {
+    const validDocs = project.reportDocuments.filter(
+      (d) => typeof d.revisions === 'number' && !Number.isNaN(d.revisions)
+    );
+    if (validDocs.length > 0) {
+      const docSum = validDocs.reduce((acc, d) => acc + (d.revisions < 2 ? 100 : 0), 0);
+      basicScore = Math.round(docSum / validDocs.length);
+    } else {
+      basicScore = (project.documentRevisions || 0) < 2 ? 100 : 0;
+    }
+  } else {
+    basicScore = (project.documentRevisions || 0) < 2 ? 100 : 0;
+  }
 
   const result: ProjectKPIBreakdown = {
     timeline: timelineScore,
@@ -597,10 +610,20 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
 
 export function extractPICs(picString: string): string[] {
   if (!picString) return [];
-  return picString
-    .split(/[-;,]+/)
+  const withoutNotes = picString.replace(/\([^)]*\)/g, ' ');
+  const seen = new Set<string>();
+  const result: string[] = [];
+  withoutNotes
+    .split(/[-;,/]+/)
     .map((s) => s.trim().toUpperCase())
-    .filter(Boolean);
+    .filter(Boolean)
+    .forEach((token) => {
+      if (!seen.has(token)) {
+        seen.add(token);
+        result.push(token);
+      }
+    });
+  return result;
 }
 
 export function getMasterPICs(projects: Project[], extraPicKeys: string[] = []): string[] {
@@ -820,9 +843,10 @@ export function calculateEmployeeKPI(
     });
   }
 
-  // Quality indicators evaluate non-Hold/Cancel projects, while Productivity counts Completed + Hold/Cancel
+  // Quality & System Standard indicators evaluate Completed projects only (1:1 with IPP Excel),
+  // while Productivity (2A) counts Completed + Hold/Cancel projects grouped by targetPenyelesaian.
   const evaluableProjects = empProjects.filter(
-    (p) => getEffectiveProjectStatus(p) !== 'Hold/Cancel'
+    (p) => getEffectiveProjectStatus(p) === 'Completed'
   );
 
   const validKaizenEntries = (monthData?.kaizenEntries || []).filter(
@@ -1037,15 +1061,57 @@ export function buildCumulativeMonthlyKPI(
   projects: Project[],
   empName: string,
   manualKPIs: Record<string, EmployeeSupportData>,
-  targetYear: string
+  targetYear: string,
+  monthsWindow: string[] = MONTHS
 ): Record<string, FormattedMonthlyKPI> {
   const cumulativeRecord: Record<string, FormattedMonthlyKPI> = {};
   const runningSums: Record<string, { act: number; ach: number; val: number; isRawAct: boolean }> = {};
+  const activeCounts: Record<string, number> = {};
 
-  MONTHS.forEach((month, idx) => {
+  const normTarget = empName.trim().toUpperCase();
+  const empYearProjects = projects.filter((p) => {
+    const pics = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
+    if (!pics.includes(normTarget)) return false;
+    if (targetYear && targetYear !== 'All') {
+      const kpiDate = resolveProjectKpiDate(p);
+      const yr = extractYearFromDate(kpiDate) || p.year || '';
+      return yr === targetYear;
+    }
+    return true;
+  });
+
+  const completedByMonth = new Array<number>(12).fill(0);
+  empYearProjects.forEach((p) => {
+    if (getEffectiveProjectStatus(p) !== 'Completed') return;
+    const kpiDate = resolveProjectKpiDate(p);
+    if (!kpiDate || !kpiDate.includes('-')) return;
+    const mIdx = Number(kpiDate.split('-')[1]) - 1;
+    if (mIdx >= 0 && mIdx < 12) completedByMonth[mIdx] += 1;
+  });
+
+  const PROJECT_QUALITY_KEYS = new Set<string>([
+    'timeline',
+    'benefit',
+    'sensoric',
+    'speed',
+    'comp',
+    'basic',
+  ]);
+  const BEHAVIOR_KEYS = new Set<keyof BehaviorScores>(['resp', 'pos', 'exc', 'compas', 'team']);
+
+  monthsWindow.forEach((month) => {
+    const idx = MONTHS.indexOf(month);
     const monthSupport = getMonthSupportData(manualKPIs, empName, targetYear, month);
     const current = calculateEmployeeKPI(projects, empName, monthSupport, month, targetYear);
-    const count = idx + 1;
+
+    const hasCompletedProjects = idx >= 0 && completedByMonth[idx] > 0;
+    const hasKaizen = (monthSupport?.kaizenEntries || []).some(
+      (e) => e && typeof e.desc === 'string' && e.desc.trim().length > 0
+    );
+    const hasSla = (monthSupport?.slaEntries || []).some(
+      (e) => e && typeof e.desc === 'string' && e.desc.trim().length > 0
+    );
+    const hasDoc = (monthSupport?.docScore || 0) > 0;
 
     const formatted: Partial<FormattedMonthlyKPI> = {};
     let totalVal = 0;
@@ -1054,15 +1120,38 @@ export function buildCumulativeMonthlyKPI(
       const metric = current[key];
       if (!runningSums[key]) {
         runningSums[key] = { act: 0, ach: 0, val: 0, isRawAct: metric.isRawAct };
+        activeCounts[key] = 0;
       }
-      runningSums[key].act += metric.act;
-      runningSums[key].ach += metric.ach;
-      runningSums[key].val += metric.val;
       if (metric.isRawAct) runningSums[key].isRawAct = true;
 
-      const avgAct = runningSums[key].act / count;
-      const avgAch = runningSums[key].ach / count;
-      const avgVal = runningSums[key].val / count;
+      // Sync with IPP Excel AVERAGE(): ignore empty months for quality, kaizen, sla, doc, and behavior;
+      // Productivity (2A) evaluates every elapsed month against the monthly target of 3 closed projects.
+      let isActiveMonth = false;
+      if (key === 'prod') {
+        isActiveMonth = true;
+      } else if (PROJECT_QUALITY_KEYS.has(key)) {
+        isActiveMonth = hasCompletedProjects;
+      } else if (key === 'imp') {
+        isActiveMonth = hasKaizen;
+      } else if (key === 'sla') {
+        isActiveMonth = hasSla;
+      } else if (key === 'doc') {
+        isActiveMonth = hasDoc;
+      } else if (BEHAVIOR_KEYS.has(key as keyof BehaviorScores)) {
+        isActiveMonth = Number(monthSupport?.behavior?.[key as keyof BehaviorScores] || 0) > 0;
+      }
+
+      if (isActiveMonth) {
+        runningSums[key].act += metric.act;
+        runningSums[key].ach += metric.ach;
+        runningSums[key].val += metric.val;
+        activeCounts[key] += 1;
+      }
+
+      const denom = activeCounts[key];
+      const avgAct = denom > 0 ? runningSums[key].act / denom : 0;
+      const avgAch = denom > 0 ? runningSums[key].ach / denom : 0;
+      const avgVal = denom > 0 ? runningSums[key].val / denom : 0;
       totalVal += avgVal;
 
       formatted[key] = {

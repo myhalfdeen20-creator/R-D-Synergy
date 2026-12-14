@@ -114,9 +114,9 @@ export function Header({
         <div className="w-[32%] bg-[#D9232E]" />
       </div>
 
-      {/* Mobile Expandable Search Overlay (< sm, only on Projects Hub) */}
+      {/* Mobile & Tablet Expandable Search Overlay (< lg, only on Projects Hub) */}
       {showProjectSearch && isMobileSearchOpen && (
-        <div className="sm:hidden absolute inset-0 z-40 bg-white px-3 flex items-center gap-2 border-b border-slate-200">
+        <div className="lg:hidden absolute inset-0 z-40 bg-white px-3 sm:px-4 flex items-center gap-2 border-b border-slate-200">
           <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             <input
@@ -161,8 +161,8 @@ export function Header({
       )}
 
       {/* Left Zone: Mobile Brand Mark + Visible Page Title, Desktop Breadcrumb & Year Scope */}
-      <div className="flex items-center gap-2 md:gap-3 min-w-0 flex-1 sm:flex-initial">
-        <HokBenEmblem size="xs" className="md:hidden" />
+      <div className="flex items-center gap-2 md:gap-2.5 min-w-0 flex-1 overflow-hidden">
+        <HokBenEmblem size="xs" className="md:hidden shrink-0" />
 
         {/* Visible Mobile Page Title (< sm) */}
         <h1
@@ -172,22 +172,22 @@ export function Header({
           {MOBILE_VIEW_LABELS[activeView]}
         </h1>
 
-        {/* Clean Desktop/Tablet Breadcrumb (sm+) */}
-        <div className="hidden sm:flex items-center gap-1.5 text-[13px] min-w-0">
-          <span className="font-semibold text-slate-900 whitespace-nowrap">
+        {/* Clean Desktop/Tablet Breadcrumb (sm+; section sub-crumb shown from lg+ to keep tablet spacious) */}
+        <div className="hidden sm:flex items-center gap-1.5 text-[13px] min-w-0 overflow-hidden">
+          <span className="font-semibold text-slate-900 whitespace-nowrap truncate">
             {VIEW_LABELS[activeView]}
           </span>
           {(activeView === 'tracker' || activeView === 'dashboard') && (
-            <>
+            <span className="hidden lg:inline-flex items-center gap-1.5 min-w-0 shrink-0">
               <ChevronRight className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-              <span className="text-slate-500 font-medium whitespace-nowrap shrink-0">
+              <span className="text-slate-500 font-medium whitespace-nowrap">
                 {currentSection === 'All' ? 'Semua Section' : `Section ${currentSection}`}
               </span>
-            </>
+            </span>
           )}
         </div>
 
-        <div className="h-4 w-px bg-slate-200 hidden sm:block shrink-0" />
+        <div className="h-4 w-px bg-slate-200 hidden sm:block mx-0.5 shrink-0" />
 
         {/* Year Scope Selector (compact 4-digit on < sm to preserve full mobile page title) */}
         <div className="flex items-center gap-1 sm:gap-1.5 bg-slate-50/80 border border-slate-200/80 hover:border-slate-300 rounded-lg px-1.5 sm:px-2.5 py-1.5 shrink-0 transition-colors">
@@ -227,12 +227,13 @@ export function Header({
       <div className="flex items-center gap-1 sm:gap-2 md:gap-2.5 shrink-0">
         {showProjectSearch && (
           <>
-            {/* Mobile Search Trigger (< sm) */}
+            {/* Mobile & Tablet Search Trigger (< lg) — avoids crowding header on 640px-1023px */}
             <button
               type="button"
               onClick={() => setIsMobileSearchOpen(true)}
               aria-label="Cari project"
-              className="sm:hidden relative w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200/90 bg-[#F7F8FA] text-slate-600 hover:bg-slate-100 shrink-0 cursor-pointer"
+              title="Cari project"
+              className="lg:hidden relative w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200/90 bg-[#F7F8FA] text-slate-600 hover:bg-slate-100 shrink-0 cursor-pointer"
             >
               <Search className="w-4 h-4" />
               {searchTerm && (
@@ -240,8 +241,8 @@ export function Header({
               )}
             </button>
 
-            {/* Desktop / Tablet Search Input (>= sm) */}
-            <div className="relative hidden sm:block">
+            {/* Desktop Search Input (>= lg) */}
+            <div className="relative hidden lg:block">
               <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
               <input
                 type="text"
@@ -249,7 +250,7 @@ export function Header({
                 placeholder="Cari kode, nama project, PIC..."
                 value={searchTerm}
                 onChange={(e) => onSearchChange(e.target.value)}
-                className="w-44 lg:w-56 pl-8 pr-7 py-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-all"
+                className="w-48 xl:w-56 pl-8 pr-7 py-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-all"
               />
               {searchTerm && (
                 <button
@@ -280,7 +281,7 @@ export function Header({
           </button>
         )}
 
-        <div className="relative" ref={notifMenuRef}>
+        <div className="relative mr-0.5 sm:mr-0" ref={notifMenuRef}>
           <button
             type="button"
             onClick={() => setIsNotifOpen(!isNotifOpen)}
@@ -290,7 +291,7 @@ export function Header({
           >
             <Bell className="w-4 h-4" />
             {activeAlerts.length > 0 && (
-              <span className="absolute top-0 right-0 sm:-top-0.5 sm:-right-0.5 min-w-[15px] h-[15px] px-1 bg-[#D9232E] text-white text-[9px] font-bold rounded-full flex items-center justify-center tabular-nums">
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 bg-[#D9232E] text-white text-[9px] font-bold rounded-full flex items-center justify-center tabular-nums ring-2 ring-white">
                 {activeAlerts.length}
               </span>
             )}

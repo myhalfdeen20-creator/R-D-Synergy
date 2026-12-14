@@ -1,12 +1,7 @@
 import ExcelJS from 'exceljs';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
-import { Project, Role, Section, EmployeeSupportData, SLA_STEPS } from './types';
+import { Project, Role, Section, SLA_STEPS } from './types';
 import {
-  getProjectKPI,
   getEffectiveProjectStatus,
-  buildCumulativeMonthlyKPI,
-  MONTHS,
   extractYearFromDate,
   isValidISODate,
 } from './utils';
@@ -32,14 +27,6 @@ function downloadBlob(blob: Blob, filename: string) {
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
-
-const formatTargetDate = (dateStr: string) => {
-  if (!dateStr) return '—';
-  const d = new Date(dateStr);
-  return Number.isNaN(d.getTime())
-    ? dateStr
-    : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-};
 
 const SECTION_TITLES: Record<Section, string> = {
   All: 'ALL R&D SECTIONS (NPL, RTL, IMP, MTPP, LAB, ADM)',
@@ -127,14 +114,10 @@ function getStatusRowFill(status: Project['status'], sheetType: 'MAIN' | 'ADDITI
   return null;
 }
 
-function formatExcelNote(comment: string, sectionScope: Section): string {
+function formatExcelNote(comment: string): string {
   const trimmed = comment.trim();
   if (!trimmed) return '';
-  if (/^(?!actual\b)[^\n:]+:\s*\r?\n/i.test(trimmed)) return trimmed;
-  // Section 10.10 reference MTPP workbook expects author prefix on MTPP notes; other sections stay clean.
-  if (sectionScope === 'MTPP') {
-    return `melia.ningtyas:\n${trimmed}`;
-  }
+  // Preserve explicit author prefix if already recorded in the note; never hardcode a fixed author name.
   return trimmed;
 }
 
@@ -294,7 +277,8 @@ function buildSection10Sheet(
       const row = sheet.getRow(baseRowNum);
       row.height = resolveSection10RowHeight(proj.kodeProject, 'Rencana', proj.notes, isMain);
 
-      const statusFill = getStatusRowFill(proj.status, sheetType);
+      const effectiveStatus = getEffectiveProjectStatus(proj);
+      const statusFill = getStatusRowFill(effectiveStatus, sheetType);
       const catStyle = getCategoryStyle(proj.kategori);
       const skipped = proj.skippedSteps || {};
       const activeIndices = SLA_STEPS.map((_, i) => i).filter((i) => !skipped[i]);
@@ -385,7 +369,7 @@ function buildSection10Sheet(
 
       // I..W: 14 Stages (with N=PT1, O=PT2) following Section 10.7 color rule
       const emptyStageFill = solidFill(
-        proj.status === 'Hold/Cancel' && isMain ? 'FFD9D9D9' : 'FF7F7F7F'
+        effectiveStatus === 'Hold/Cancel' && isMain ? 'FFD9D9D9' : 'FF7F7F7F'
       );
       // On Extend projects, the Rencana row displays original pre-extend stage dates while Extend rows display revised dates
       const stageTargetDates =
@@ -395,10 +379,10 @@ function buildSection10Sheet(
       const stageComments = proj.stageComments || {};
 
       const resolveScheduledStageFill = (sIdx: number): ExcelJS.Fill | null => {
-        if (proj.status === 'Completed' || proj.steps[sIdx]) {
+        if (effectiveStatus === 'Completed' || proj.steps[sIdx]) {
           return solidFill('FFFBE5D6');
         }
-        if (proj.status === 'Hold/Cancel') {
+        if (effectiveStatus === 'Hold/Cancel') {
           return holdFill;
         }
         // On-Going / Overdue incomplete stage: no fill (white) per Section 10.7
@@ -418,7 +402,7 @@ function buildSection10Sheet(
           cell.numFmt = DATE_NUM_FMT;
           if (stageFill) cell.fill = stageFill;
           if (comment && !extendCommentTargetIdx.has(sIdx)) {
-            cell.note = formatExcelNote(comment, sectionScope);
+            cell.note = formatExcelNote(comment);
           }
         } else if (comment && !skipped[sIdx]) {
           // Shelf-life / text-valued stage cell (e.g. S7)
@@ -459,18 +443,18 @@ function buildSection10Sheet(
       if (xDate) {
         cellX.value = xDate;
         cellX.numFmt = DATE_NUM_FMT;
-        if (proj.status === 'Completed') cellX.fill = solidFill('FFFBE5D6');
-        else if (proj.status === 'Hold/Cancel') cellX.fill = holdFill;
-      } else if (proj.status === 'Hold/Cancel') {
+        if (effectiveStatus === 'Completed') cellX.fill = solidFill('FFFBE5D6');
+        else if (effectiveStatus === 'Hold/Cancel') cellX.fill = holdFill;
+      } else if (effectiveStatus === 'Hold/Cancel') {
         cellX.fill = holdFill;
       }
 
       if (yDate) {
         cellY.value = yDate;
         cellY.numFmt = DATE_NUM_FMT;
-        if (proj.status === 'Completed') cellY.fill = solidFill('FFFBE5D6');
-        else if (proj.status === 'Hold/Cancel') cellY.fill = holdFill;
-      } else if (proj.status === 'Hold/Cancel') {
+        if (effectiveStatus === 'Completed') cellY.fill = solidFill('FFFBE5D6');
+        else if (effectiveStatus === 'Hold/Cancel') cellY.fill = holdFill;
+      } else if (effectiveStatus === 'Hold/Cancel') {
         cellY.fill = holdFill;
       }
 
@@ -529,7 +513,7 @@ function buildSection10Sheet(
       cellZ.alignment = { vertical: 'middle', horizontal: 'center' };
       cellAA.alignment = { vertical: 'middle', horizontal: 'center' };
       cellAB.alignment = { vertical: 'middle', horizontal: 'center' };
-      if (proj.status === 'Hold/Cancel') {
+      if (effectiveStatus === 'Hold/Cancel') {
         cellZ.fill = holdFill;
         cellAA.fill = holdFill;
         cellAB.fill = holdFill;
@@ -543,7 +527,11 @@ function buildSection10Sheet(
 
       cellAC.value = totalProses > 0 ? totalProses : '';
       cellAD.value = totalProses > 0 ? actualProses : '';
-      if (totalProses > 0) {
+      if (effectiveStatus === 'Hold/Cancel') {
+        // Align with UI: Hold/Cancel projects display 100% progress while preserving completed stages in AD/AC
+        cellAE.value = 1;
+        cellAE.numFmt = '0.0%';
+      } else if (totalProses > 0) {
         cellAE.value = {
           formula: `IF(AC${baseRowNum}>0,AD${baseRowNum}/AC${baseRowNum},0)`,
           result: actualProses / totalProses,
@@ -593,9 +581,9 @@ function buildSection10Sheet(
         const mergeColX = extendsList.every((ext) => !ext.initialTarget);
         const mergeColZ = SECTION10_MERGE_Z_CODES.has(codeSuffix);
         const extScheduledFill =
-          proj.status === 'Completed'
+          effectiveStatus === 'Completed'
             ? solidFill('FFFBE5D6')
-            : proj.status === 'Hold/Cancel'
+            : effectiveStatus === 'Hold/Cancel'
             ? holdFill
             : null;
 
@@ -639,7 +627,7 @@ function buildSection10Sheet(
               if (extScheduledFill) cell.fill = extScheduledFill;
               cell.font = { name: 'Calibri', size: baseFontSize, bold: true, color: { argb: 'FF1F4E79' } };
               if (extendCommentTargetIdx.get(sIdx) === extIdx && stageComments[sIdx]) {
-                cell.note = formatExcelNote(stageComments[sIdx], sectionScope);
+                cell.note = formatExcelNote(stageComments[sIdx]);
               }
             } else {
               cell.value = '';
@@ -916,11 +904,39 @@ function buildSection10Sheet(
   activeHelperCell.alignment = { horizontal: 'center', vertical: 'middle' };
   activeHelperCell.border = THIN_BORDER;
 
-  // Block 2 (Comparison table per Section 10.9 & reference layout)
+  // Block 2 (Comparison table: Planned Target Jan..today vs Actual Achievement per today)
   const b2HeaderRow = totalRowB1 + (isMain ? 2 : 3);
   const b2TotalRow = b2HeaderRow + 10;
   const b2FontSize = isMain ? 11 : 12;
   const b2Headers = ['KATEGORI PROJECT', `TARGET JAN-${todayLabel}`, '%', `PENCAPAIAN PER ${todayLabel}`, '%'];
+
+  const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(
+    today.getDate()
+  ).padStart(2, '0')}`;
+  const isPlannedClosedByToday = (p: Project): boolean => {
+    const eff = getEffectiveProjectStatus(p);
+    if (eff === 'Hold/Cancel') return false;
+    const planDate = (p.initialTargetDate || p.targetPenyelesaian || '').slice(0, 10);
+    if (isValidISODate(planDate)) {
+      return planDate <= todayIso;
+    }
+    return eff === 'Completed';
+  };
+  const isPlannedOngoingAfterToday = (p: Project): boolean => {
+    const eff = getEffectiveProjectStatus(p);
+    if (eff === 'Hold/Cancel') return false;
+    return !isPlannedClosedByToday(p);
+  };
+
+  const targetClosedH = countBy(isPlannedClosedByToday, 'Heavy');
+  const targetClosedM = countBy(isPlannedClosedByToday, 'Medium');
+  const targetClosedE = countBy(isPlannedClosedByToday, 'Easy');
+  const targetClosedTotal = targetClosedH + targetClosedM + targetClosedE;
+
+  const targetOngoingH = countBy(isPlannedOngoingAfterToday, 'Heavy');
+  const targetOngoingM = countBy(isPlannedOngoingAfterToday, 'Medium');
+  const targetOngoingE = countBy(isPlannedOngoingAfterToday, 'Easy');
+  const targetOngoingTotal = targetOngoingH + targetOngoingM + targetOngoingE;
 
   const buildBlock2Border = (r: number, col: number): Partial<ExcelJS.Borders> => ({
     top: { style: r === b2HeaderRow ? 'medium' : 'thin', color: { argb: 'FF000000' } },
@@ -953,27 +969,27 @@ function buildSection10Sheet(
       offset: 1,
       label: 'CLOSED PROJECT',
       labelFill: 'FF1BFF20',
-      fVal: { formula: `SUM(F${b2HeaderRow + 2}:F${b2HeaderRow + 4})`, result: closedTotal },
-      gVal: { formula: `IF($F$${b2TotalRow}>0,F${b2HeaderRow + 1}/$F$${b2TotalRow},0)`, result: grandTotal ? closedTotal / grandTotal : 0 },
+      fVal: { formula: `SUM(F${b2HeaderRow + 2}:F${b2HeaderRow + 4})`, result: targetClosedTotal },
+      gVal: { formula: `IF($F$${b2TotalRow}>0,F${b2HeaderRow + 1}/$F$${b2TotalRow},0)`, result: grandTotal ? targetClosedTotal / grandTotal : 0 },
       hVal: { formula: `SUM(H${b2HeaderRow + 2}:H${b2HeaderRow + 4})`, result: closedTotal },
       iVal: { formula: `IF($H$${b2TotalRow}>0,H${b2HeaderRow + 1}/$H$${b2TotalRow},0)`, result: grandTotal ? closedTotal / grandTotal : 0 },
       bold: true,
     },
-    { offset: 2, label: 'HEAVY PROJECT', labelFill: 'FFFF0000', fVal: closedH, hVal: closedH },
-    { offset: 3, label: 'MEDIUM PROJECT', labelFill: medFillHex, labelFontColor: 'FFFFFFFF', fVal: closedM, hVal: closedM },
-    { offset: 4, label: 'EASY PROJECT', labelFill: easyFillHex, fVal: closedE, hVal: closedE },
+    { offset: 2, label: 'HEAVY PROJECT', labelFill: 'FFFF0000', fVal: targetClosedH, hVal: closedH },
+    { offset: 3, label: 'MEDIUM PROJECT', labelFill: medFillHex, labelFontColor: 'FFFFFFFF', fVal: targetClosedM, hVal: closedM },
+    { offset: 4, label: 'EASY PROJECT', labelFill: easyFillHex, fVal: targetClosedE, hVal: closedE },
     {
       offset: 5,
       label: 'ON GOING PROJECT*',
-      fVal: { formula: `SUM(F${b2HeaderRow + 6}:F${b2HeaderRow + 8})`, result: ongoingTotal },
-      gVal: { formula: `IF($F$${b2TotalRow}>0,F${b2HeaderRow + 5}/$F$${b2TotalRow},0)`, result: grandTotal ? ongoingTotal / grandTotal : 0 },
+      fVal: { formula: `SUM(F${b2HeaderRow + 6}:F${b2HeaderRow + 8})`, result: targetOngoingTotal },
+      gVal: { formula: `IF($F$${b2TotalRow}>0,F${b2HeaderRow + 5}/$F$${b2TotalRow},0)`, result: grandTotal ? targetOngoingTotal / grandTotal : 0 },
       hVal: { formula: `SUM(H${b2HeaderRow + 6}:H${b2HeaderRow + 8})`, result: ongoingTotal },
       iVal: { formula: `IF($H$${b2TotalRow}>0,H${b2HeaderRow + 5}/$H$${b2TotalRow},0)`, result: grandTotal ? ongoingTotal / grandTotal : 0 },
       bold: true,
     },
-    { offset: 6, label: 'HEAVY PROJECT', labelFill: 'FFFF0000', fVal: ongoingH, hVal: ongoingH },
-    { offset: 7, label: 'MEDIUM PROJECT', labelFill: medFillHex, labelFontColor: 'FFFFFFFF', fVal: ongoingM, hVal: ongoingM },
-    { offset: 8, label: 'EASY PROJECT', labelFill: easyFillHex, fVal: ongoingE, hVal: ongoingE },
+    { offset: 6, label: 'HEAVY PROJECT', labelFill: 'FFFF0000', fVal: targetOngoingH, hVal: ongoingH },
+    { offset: 7, label: 'MEDIUM PROJECT', labelFill: medFillHex, labelFontColor: 'FFFFFFFF', fVal: targetOngoingM, hVal: ongoingM },
+    { offset: 8, label: 'EASY PROJECT', labelFill: easyFillHex, fVal: targetOngoingE, hVal: ongoingE },
     {
       offset: 9,
       label: 'CANCEL/HOLD PROJECT',
@@ -1080,284 +1096,4 @@ export async function exportToExcel(
     blob,
     `TIMELINE_SLA_${year}${sectionSuffix}_${role.replace(/[^a-zA-Z0-9]/g, '_')}_${new Date().toISOString().split('T')[0]}.xlsx`
   );
-}
-
-export function exportToPDF(projects: Project[], role: Role, year: string = 'All') {
-  const doc = new jsPDF('landscape');
-
-  doc.setFillColor(248, 250, 252);
-  doc.rect(0, 0, doc.internal.pageSize.width, 40, 'F');
-
-  doc.setFontSize(20);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text(`R&D Performance Report (${year === 'All' ? 'All Years' : year})`, 14, 21);
-
-  doc.setFontSize(10);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(100, 116, 139);
-  doc.text(`Role: ${role} • Total Projects: ${projects.length}`, 14, 30);
-  doc.text(
-    `Exported: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' })}`,
-    doc.internal.pageSize.width - 14,
-    30,
-    { align: 'right' }
-  );
-
-  doc.setDrawColor(226, 232, 240);
-  doc.setLineWidth(0.5);
-  doc.line(14, 36, doc.internal.pageSize.width - 14, 36);
-
-  const tableData = projects.map((p) => {
-    const kpi = getProjectKPI(p);
-    return [
-      p.kodeProject,
-      p.namaProject,
-      p.section,
-      p.kategori,
-      p.pic,
-      getEffectiveProjectStatus(p),
-      `${p.progress}%`,
-      p.targetPenyelesaian ? formatTargetDate(p.targetPenyelesaian) : p.targetNote || '—',
-      p.delayDays,
-      kpi.timeline,
-      kpi.benefit,
-      kpi.sensoric,
-      kpi.comp,
-      kpi.speed,
-      kpi.basic,
-    ];
-  });
-
-  autoTable(doc, {
-    startY: 45,
-    head: [
-      [
-        'Code',
-        'Project Name',
-        'Sec',
-        'Cat',
-        'PIC',
-        'Status',
-        'Prog',
-        'Target',
-        'Dly',
-        'Time',
-        'Ben',
-        'Sens',
-        'Comp',
-        'Spd',
-        'Bsc',
-      ],
-    ],
-    body: tableData,
-    theme: 'grid',
-    styles: {
-      font: 'helvetica',
-      fontSize: 7.5,
-      cellPadding: 2.5,
-      lineColor: [241, 245, 249],
-      lineWidth: 0.1,
-    },
-    headStyles: {
-      fillColor: [30, 41, 59],
-      textColor: [255, 255, 255],
-      fontStyle: 'bold',
-      halign: 'center',
-      valign: 'middle',
-      fontSize: 7,
-    },
-    alternateRowStyles: {
-      fillColor: [250, 250, 250],
-    },
-    columnStyles: {
-      0: { cellWidth: 22, fontStyle: 'bold', textColor: [71, 85, 105] },
-      1: { cellWidth: 52 },
-      2: { cellWidth: 12, halign: 'center' },
-      3: { cellWidth: 14, halign: 'center' },
-      4: { cellWidth: 24 },
-      5: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
-      6: { cellWidth: 12, halign: 'center', fontStyle: 'bold' },
-      7: { cellWidth: 20, halign: 'center' },
-      8: { cellWidth: 10, halign: 'center' },
-      9: { cellWidth: 12, halign: 'center' },
-      10: { cellWidth: 12, halign: 'center' },
-      11: { cellWidth: 12, halign: 'center' },
-      12: { cellWidth: 12, halign: 'center' },
-      13: { cellWidth: 12, halign: 'center' },
-      14: { cellWidth: 12, halign: 'center' },
-    },
-    didParseCell: (data) => {
-      if (data.section === 'body' && data.column.index === 5) {
-        const status = data.cell.raw;
-        if (status === 'Completed') {
-          data.cell.styles.textColor = [16, 185, 129];
-        } else if (status === 'On-Going') {
-          data.cell.styles.textColor = [245, 158, 11];
-        } else if (status === 'Overdue') {
-          data.cell.styles.textColor = [244, 63, 94];
-        } else if (status === 'Hold/Cancel') {
-          data.cell.styles.textColor = [148, 163, 184];
-        }
-      }
-    },
-  });
-
-  const pageCount = (doc as any).internal.getNumberOfPages();
-  for (let i = 1; i <= pageCount; i++) {
-    doc.setPage(i);
-    doc.setFontSize(8);
-    doc.setTextColor(148, 163, 184);
-    doc.text(
-      `Page ${i} of ${pageCount}`,
-      doc.internal.pageSize.width - 14,
-      doc.internal.pageSize.height - 10,
-      { align: 'right' }
-    );
-  }
-
-  doc.save(
-    `Report_${year}_${role.replace(/[^a-zA-Z0-9]/g, '_')}_${new Date().toISOString().split('T')[0]}.pdf`
-  );
-}
-
-const KPI_ROWS = [
-  { label: 'Timeline Accuracy', weight: '15%', key: 'timeline' },
-  { label: 'Benefit', weight: '15%', key: 'benefit' },
-  { label: 'Sensoric Test level', weight: '10%', key: 'sensoric' },
-  { label: 'Speed', weight: '10%', key: 'speed' },
-  { label: 'Productivity level', weight: '10%', key: 'prod' },
-  { label: 'Improvement level (Kaizen)', weight: '5%', key: 'imp' },
-  { label: 'SLA Tasks', weight: '5%', key: 'sla' },
-  { label: 'Sistem Compliance', weight: '10%', key: 'comp' },
-  { label: 'Basic Principle', weight: '10%', key: 'basic' },
-  { label: 'Documentation', weight: '10%', key: 'doc' },
-  { label: 'Responsiveness', weight: '20% (of 20%)', key: 'resp' },
-  { label: 'Positivity', weight: '20% (of 20%)', key: 'pos' },
-  { label: 'Excellence', weight: '20% (of 20%)', key: 'exc' },
-  { label: 'Compassion', weight: '20% (of 20%)', key: 'compas' },
-  { label: 'Teamwork', weight: '20% (of 20%)', key: 'team' },
-] as const;
-
-export async function exportKPIToExcel(
-  projects: Project[],
-  manualKPIs: Record<string, EmployeeSupportData>,
-  employee: string,
-  year: string
-) {
-  const cumulative = buildCumulativeMonthlyKPI(projects, employee, manualKPIs, year);
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'R&D Synergy 2.0';
-  workbook.created = new Date();
-
-  const sheet = workbook.addWorksheet(`KPI_${employee}_${year}`, {
-    views: [{ state: 'frozen', xSplit: 2, ySplit: 1 }],
-  });
-
-  sheet.columns = [
-    { header: 'Indicator', key: 'indicator', width: 28 },
-    { header: 'Weight', key: 'weight', width: 14 },
-    ...MONTHS.map((m) => ({ header: `${m} (Val)`, key: m, width: 11 })),
-  ];
-
-  const headerRow = sheet.getRow(1);
-  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
-  headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
-  headerRow.height = 24;
-
-  KPI_ROWS.forEach((item, idx) => {
-    const rowData: Record<string, string> = {
-      indicator: item.label,
-      weight: item.weight,
-    };
-    MONTHS.forEach((m) => {
-      rowData[m] = cumulative[m][item.key].val;
-    });
-    const row = sheet.addRow(rowData);
-    if (idx % 2 !== 0) {
-      row.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-    }
-    MONTHS.forEach((m) => {
-      row.getCell(m).alignment = { horizontal: 'center' };
-    });
-    row.getCell('weight').alignment = { horizontal: 'center' };
-  });
-
-  const totalData: Record<string, string> = {
-    indicator: 'TOTAL FINAL SCORE',
-    weight: '100%',
-  };
-  MONTHS.forEach((m) => {
-    totalData[m] = cumulative[m].totalScore;
-  });
-  const totalRow = sheet.addRow(totalData);
-  totalRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  totalRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
-  MONTHS.forEach((m) => {
-    totalRow.getCell(m).alignment = { horizontal: 'center' };
-  });
-  totalRow.getCell('weight').alignment = { horizontal: 'center' };
-
-  const buffer = await workbook.xlsx.writeBuffer();
-  const blob = new Blob([buffer], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
-  downloadBlob(blob, `KPI_${employee}_${year}_${new Date().toISOString().split('T')[0]}.xlsx`);
-}
-
-export function exportKPIToPDF(
-  projects: Project[],
-  manualKPIs: Record<string, EmployeeSupportData>,
-  employee: string,
-  year: string
-) {
-  const cumulative = buildCumulativeMonthlyKPI(projects, employee, manualKPIs, year);
-  const doc = new jsPDF('landscape');
-
-  doc.setFillColor(248, 250, 252);
-  doc.rect(0, 0, doc.internal.pageSize.width, 36, 'F');
-  doc.setFontSize(18);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text(`Individual KPI Matrix - ${employee} (${year === 'All' ? 'All Years' : year})`, 14, 18);
-
-  doc.setFontSize(9.5);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    `Cumulative Weighted Monthly Score • Exported ${new Date().toLocaleDateString('en-GB', {
-      day: '2-digit',
-      month: 'long',
-      year: 'numeric',
-    })}`,
-    14,
-    27
-  );
-
-  const body = KPI_ROWS.map((item) => [
-    item.label,
-    item.weight,
-    ...MONTHS.map((m) => cumulative[m][item.key].val),
-  ]);
-  body.push(['TOTAL FINAL SCORE', '100%', ...MONTHS.map((m) => cumulative[m].totalScore)]);
-
-  autoTable(doc, {
-    startY: 42,
-    head: [['Indicator', 'Weight', ...MONTHS]],
-    body,
-    theme: 'grid',
-    styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 2.5, halign: 'center' },
-    headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
-    columnStyles: { 0: { halign: 'left', cellWidth: 46 }, 1: { cellWidth: 22 } },
-    didParseCell: (data) => {
-      if (data.section === 'body' && data.row.index === body.length - 1) {
-        data.cell.styles.fillColor = [15, 23, 42];
-        data.cell.styles.textColor = [52, 211, 153];
-        data.cell.styles.fontStyle = 'bold';
-      }
-    },
-  });
-
-  doc.save(`KPI_${employee}_${year}_${new Date().toISOString().split('T')[0]}.pdf`);
 }

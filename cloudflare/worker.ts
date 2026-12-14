@@ -413,6 +413,7 @@ async function handleWorkspaceRoute(
     }
     const result = await getWorkspaceSyncRevision(env.DB, {
       bearerToken,
+      year: url.searchParams.get('year') || undefined,
       envDefaultPassword,
     });
     return result.ok && result.data

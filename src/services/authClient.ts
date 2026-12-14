@@ -1,4 +1,5 @@
 import { UserAccount } from '../types';
+import { parseJsonApiPayload } from '../utils/apiResponseGuard';
 
 const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '')
   .trim()
@@ -61,22 +62,10 @@ async function apiRequest<T>(
     throw new Error('Tidak dapat terhubung ke server autentikasi. Periksa koneksi Anda.');
   }
 
-  let payload: Record<string, unknown> = {};
-  try {
-    payload = (await response.json()) as Record<string, unknown>;
-  } catch {
-    payload = {};
-  }
-
-  if (!response.ok) {
-    const message =
-      typeof payload.error === 'string' && payload.error.trim()
-        ? payload.error.trim()
-        : 'Permintaan autentikasi gagal. Silakan coba lagi.';
-    throw new Error(message);
-  }
-
-  return payload as T;
+  return parseJsonApiPayload<T & Record<string, unknown>>(
+    response,
+    'Permintaan autentikasi gagal. Silakan coba lagi.'
+  );
 }
 
 export async function loginWithCredentials(
@@ -151,17 +140,23 @@ export async function resetMemberPassword(
 }
 
 export async function fetchDatabaseUsers(): Promise<UserAccount[]> {
-  const data = await apiRequest<{ users: UserAccount[] }>('/api/users', {
+  const data = await apiRequest<{ users?: UserAccount[] }>('/api/users', {
     method: 'GET',
   });
+  if (!Array.isArray(data.users)) {
+    throw new Error('Respons daftar tim dari server tidak valid.');
+  }
   return data.users;
 }
 
 export async function syncDatabaseUsers(users: UserAccount[]): Promise<UserAccount[]> {
-  const data = await apiRequest<{ users: UserAccount[]; revision?: string }>('/api/users', {
+  const data = await apiRequest<{ users?: UserAccount[]; revision?: string }>('/api/users', {
     method: 'PUT',
     body: { users },
   });
+  if (!Array.isArray(data.users)) {
+    throw new Error('Respons sinkronisasi tim dari server tidak valid.');
+  }
   if (typeof data.revision === 'string' && data.revision.trim()) {
     latestAuthSyncRevision = data.revision.trim();
   }

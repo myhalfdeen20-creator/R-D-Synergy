@@ -8,6 +8,7 @@ import {
 } from '../types';
 import {
   MONTHS,
+  buildCumulativeMonthlyKPI,
   calculateEmployeeKPI,
   calculateOverallSLACompliance,
   extractPICs,
@@ -407,18 +408,32 @@ export function buildKPITrendSeries(
   const picMonthlyScores: Record<string, number[]> = {};
   const picCumulativeScores: Record<string, number[]> = {};
 
+  const effectiveCutoff = Math.min(endMonth, cutoffMonthIndex);
+  const windowMonths =
+    effectiveCutoff >= startMonth ? MONTHS.slice(startMonth, effectiveCutoff + 1) : [];
+
   activePICs.forEach((pic) => {
-    let sumTotal = 0;
     const monthly: number[] = Array(12).fill(0);
     const cumulative: number[] = Array(12).fill(0);
 
-    for (let idx = startMonth; idx <= endMonth; idx++) {
-      const month = MONTHS[idx];
-      const supportData = getMonthSupportData(manualKPIs, pic, selectedYear, month);
-      const kpi = calculateEmployeeKPI(projects, pic, supportData, month, selectedYear);
-      monthly[idx] = kpi.totalScore;
-      sumTotal += kpi.totalScore;
-      cumulative[idx] = sumTotal / (idx - startMonth + 1);
+    if (mode === 'monthly') {
+      for (let idx = startMonth; idx <= effectiveCutoff; idx++) {
+        const month = MONTHS[idx];
+        const supportData = getMonthSupportData(manualKPIs, pic, selectedYear, month);
+        monthly[idx] = calculateEmployeeKPI(projects, pic, supportData, month, selectedYear).totalScore;
+      }
+    } else if (windowMonths.length > 0) {
+      const cumRecord = buildCumulativeMonthlyKPI(
+        projects,
+        pic,
+        manualKPIs,
+        selectedYear,
+        windowMonths
+      );
+      for (let idx = startMonth; idx <= effectiveCutoff; idx++) {
+        const month = MONTHS[idx];
+        cumulative[idx] = cumRecord[month]?.totalScoreNum ?? 0;
+      }
     }
 
     picMonthlyScores[pic] = monthly;
@@ -545,16 +560,18 @@ export function buildTeamWorkloadMatrix(
         ? 'Normal'
         : 'Ringan';
 
-    // Period-scoped KPI through effectiveEndMonth
-    let kpiSum = 0;
-    const monthsEvaluated =
-      effectiveEndMonth >= startMonth ? effectiveEndMonth - startMonth + 1 : 0;
-    for (let m = startMonth; m <= effectiveEndMonth; m++) {
-      const monthName = MONTHS[m];
-      const support = getMonthSupportData(manualKPIs, picKey, selectedYear, monthName);
-      kpiSum += calculateEmployeeKPI(projects, picKey, support, monthName, selectedYear).totalScore;
-    }
-    const kpiYtd = monthsEvaluated > 0 ? Number((kpiSum / monthsEvaluated).toFixed(1)) : 0;
+    // Period-scoped cumulative KPI through effectiveEndMonth (1:1 synced with Performance KPI & IPP Excel)
+    const elapsedMonths =
+      effectiveEndMonth >= startMonth ? MONTHS.slice(startMonth, effectiveEndMonth + 1) : [];
+    const lastElapsedMonth = elapsedMonths[elapsedMonths.length - 1];
+    const cumRecord =
+      elapsedMonths.length > 0
+        ? buildCumulativeMonthlyKPI(projects, picKey, manualKPIs, selectedYear, elapsedMonths)
+        : null;
+    const kpiYtd =
+      lastElapsedMonth && cumRecord?.[lastElapsedMonth]
+        ? Number(cumRecord[lastElapsedMonth].totalScoreNum.toFixed(1))
+        : 0;
 
     const section =
       user?.section && user.section !== 'All'

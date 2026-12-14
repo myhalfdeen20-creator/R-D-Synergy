@@ -76,9 +76,29 @@ export interface AuthActionResult<T = Record<string, unknown>> {
   data?: T;
 }
 
+let warnedFallbackPassword = false;
+
+export function isUsingFallbackInitialPassword(envPassword?: string): boolean {
+  const cleaned = typeof envPassword === 'string' ? envPassword.trim() : '';
+  return cleaned.length < 8;
+}
+
 export function resolveInitialPassword(envPassword?: string): string {
   const cleaned = typeof envPassword === 'string' ? envPassword.trim() : '';
-  return cleaned.length >= 8 ? cleaned : FALLBACK_INITIAL_PASSWORD;
+  if (cleaned.length >= 8) {
+    return cleaned;
+  }
+  if (
+    !warnedFallbackPassword &&
+    typeof process !== 'undefined' &&
+    process.env?.NODE_ENV === 'production'
+  ) {
+    warnedFallbackPassword = true;
+    console.warn(
+      '[R&D Synergy Auth] DEFAULT_USER_PASSWORD belum disetel (min 8 karakter). Setel secret DEFAULT_USER_PASSWORD di environment produksi Cloudflare.'
+    );
+  }
+  return FALLBACK_INITIAL_PASSWORD;
 }
 
 function sanitizeUserRow(row: UserRow): UserAccount {
@@ -723,6 +743,16 @@ export async function syncUsersDirectory(
     });
   }
 
+  // Prevent Manager R&D from accidentally locking themselves out by deactivating their own account
+  const selfEntry = sanitizedIncoming.find((u) => u.id === session.user.id);
+  if (selfEntry && selfEntry.status === 'inactive') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Anda tidak dapat menonaktifkan akun Anda sendiri yang sedang aktif.',
+    };
+  }
+
   // Ensure at least one active Manager R&D remains
   const activeManagers = sanitizedIncoming.filter(
     (u) => u.role === 'Manager R&D' && u.status !== 'inactive'
@@ -798,9 +828,15 @@ export async function syncUsersDirectory(
   }
 
   if (newUsersToHash.length > 0) {
+    // New accounts enforce must_change_password = 1 (re-hashed at full strength on first login);
+    // using SEED_PBKDF2_ITERATIONS keeps bulk account creation safely within Cloudflare Workers 10ms CPU limit.
     const hashedNew = await Promise.all(
       newUsersToHash.map(async (user) => {
-        const { hash, salt } = await hashPassword(initialPassword);
+        const { hash, salt } = await hashPassword(
+          initialPassword,
+          undefined,
+          SEED_PBKDF2_ITERATIONS
+        );
         return { user, hash, salt };
       })
     );
@@ -843,16 +879,15 @@ export async function syncUsersDirectory(
   let revision: string | undefined;
   if (statements.length > 0) {
     await runBatch(db, statements);
-    // Bump workspace_rev in app_meta (when workspace tables exist) so other sessions sync team updates automatically
+    // Bump both workspace_rev and domain-scoped users_rev in app_meta so sessions reload ONLY team directory
     try {
       const nextRev = `${nowIso}_${Math.random().toString(36).slice(2, 8)}`;
-      await db
-        .prepare(
-          `INSERT INTO app_meta (key, value, updated_at) VALUES ('workspace_rev', ?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-        )
-        .bind(nextRev, nowIso)
-        .run();
+      const upsertRevSql = `INSERT INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`;
+      await runBatch(db, [
+        db.prepare(upsertRevSql).bind('workspace_rev', nextRev, nowIso),
+        db.prepare(upsertRevSql).bind('users_rev', nextRev, nowIso),
+      ]);
       revision = nextRev;
     } catch {
       // app_meta may not exist in standalone auth-only tests

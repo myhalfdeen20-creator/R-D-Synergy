@@ -645,7 +645,7 @@ export function Dashboard({
                 value={periodFilter}
                 onChange={(e) => setPeriodFilter(e.target.value as DashboardPeriodFilter)}
                 className={cn(
-                  'bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2 xl:px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors cursor-pointer',
+                  'bg-white hover:bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5 min-w-[140px] text-xs font-medium text-slate-600 hover:text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors cursor-pointer',
                   isManagerOrLead && 'col-span-2 sm:col-span-1'
                 )}
               >

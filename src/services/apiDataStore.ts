@@ -19,8 +19,10 @@ import {
   KPIQueryFilter,
   ProjectQueryFilter,
   StorageBackend,
+  SyncRevisions,
   createLocalDataStore,
 } from './dataStore';
+import { normalizeYearsMetadata, parseJsonApiPayload } from '../utils/apiResponseGuard';
 
 const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '')
   .trim()
@@ -61,22 +63,10 @@ async function workspaceApiRequest<T>(
     throw new Error('Tidak dapat terhubung ke server database. Periksa koneksi Anda.');
   }
 
-  let payload: Record<string, unknown> = {};
-  try {
-    payload = (await response.json()) as Record<string, unknown>;
-  } catch {
-    payload = {};
-  }
-
-  if (!response.ok) {
-    const message =
-      typeof payload.error === 'string' && payload.error.trim()
-        ? payload.error.trim()
-        : 'Gagal memproses permintaan ke database Cloudflare D1.';
-    throw new Error(message);
-  }
-
-  return payload as T;
+  return parseJsonApiPayload<T & Record<string, unknown>>(
+    response,
+    'Gagal memproses permintaan ke database Cloudflare D1.'
+  );
 }
 
 /**
@@ -142,8 +132,12 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
 
     async getYearsMetadata(options?: { light?: boolean }): Promise<YearsMetadataDoc> {
       const path = options?.light ? '/api/years?light=1' : '/api/years';
-      const data = await workspaceApiRequest<{ metadata: YearsMetadataDoc }>(path);
-      return data.metadata;
+      const data = await workspaceApiRequest<{ metadata?: YearsMetadataDoc }>(path);
+      const normalized = normalizeYearsMetadata(data.metadata);
+      if (!normalized) {
+        throw new Error('Respons metadata tahun dari server tidak valid.');
+      }
+      return normalized;
     },
 
     async listAvailableYears(): Promise<string[]> {
@@ -191,9 +185,23 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       return Boolean(data.duplicate);
     },
 
-    async getSyncRevision(): Promise<string> {
-      const data = await workspaceApiRequest<{ revision?: string }>('/api/sync');
-      return typeof data.revision === 'string' ? data.revision : '0';
+    async getSyncRevisions(year?: string): Promise<SyncRevisions> {
+      const cleanYear = year && year !== 'All' ? year.trim() : '';
+      const suffix = cleanYear ? `?year=${encodeURIComponent(cleanYear)}` : '';
+      const data = await workspaceApiRequest<Partial<SyncRevisions>>(`/api/sync${suffix}`);
+      const fallbackRev = typeof data.revision === 'string' ? data.revision : '0';
+      return {
+        revision: fallbackRev,
+        projectsRev: typeof data.projectsRev === 'string' ? data.projectsRev : fallbackRev,
+        kpisRev: typeof data.kpisRev === 'string' ? data.kpisRev : fallbackRev,
+        yearsRev: typeof data.yearsRev === 'string' ? data.yearsRev : fallbackRev,
+        usersRev: typeof data.usersRev === 'string' ? data.usersRev : fallbackRev,
+      };
+    },
+
+    async getSyncRevision(year?: string): Promise<string> {
+      const revs = await this.getSyncRevisions!(year);
+      return revs.revision;
     },
 
     consumeLatestMutationRevision(): string | null {
@@ -203,22 +211,28 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
     },
 
     async createProject(project: Project): Promise<Project> {
-      const data = await workspaceApiRequest<{ project: Project; revision?: string }>('/api/projects', {
+      const data = await workspaceApiRequest<{ project?: Project; revision?: string }>('/api/projects', {
         method: 'POST',
         body: { project },
       });
+      if (!data.project || typeof data.project !== 'object') {
+        throw new Error('Respons penyimpanan proyek dari server tidak valid.');
+      }
       recordMutationRevision(data);
       return data.project;
     },
 
     async updateProject(project: Project): Promise<Project> {
-      const data = await workspaceApiRequest<{ project: Project; revision?: string }>(
+      const data = await workspaceApiRequest<{ project?: Project; revision?: string }>(
         `/api/projects/${encodeURIComponent(project.id)}`,
         {
           method: 'PUT',
           body: { project },
         }
       );
+      if (!data.project || typeof data.project !== 'object') {
+        throw new Error('Respons pembaruan proyek dari server tidak valid.');
+      }
       recordMutationRevision(data);
       return data.project;
     },
@@ -240,10 +254,13 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       data: MonthData,
       section?: Section
     ): Promise<EmployeeYearKPIDoc> {
-      const res = await workspaceApiRequest<{ doc: EmployeeYearKPIDoc; revision?: string }>('/api/kpis', {
+      const res = await workspaceApiRequest<{ doc?: EmployeeYearKPIDoc; revision?: string }>('/api/kpis', {
         method: 'PUT',
         body: { picKey, year, month, data, section },
       });
+      if (!res.doc || typeof res.doc !== 'object') {
+        throw new Error('Respons penyimpanan KPI dari server tidak valid.');
+      }
       recordMutationRevision(res);
       return res.doc;
     },
@@ -277,17 +294,20 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       mode: RestoreMode
     ): Promise<{ projects: Project[]; manualKPIs: Record<string, EmployeeSupportData> }> {
       const res = await workspaceApiRequest<{
-        projects: Project[];
-        manualKPIs: Record<string, EmployeeSupportData>;
+        projects?: Project[];
+        manualKPIs?: Record<string, EmployeeSupportData>;
         revision?: string;
       }>('/api/backup/restore', {
         method: 'POST',
         body: { payload, mode },
       });
+      if (!Array.isArray(res.projects)) {
+        throw new Error('Respons pemulihan backup dari server tidak valid.');
+      }
       recordMutationRevision(res);
       return {
         projects: res.projects,
-        manualKPIs: res.manualKPIs,
+        manualKPIs: res.manualKPIs || {},
       };
     },
 

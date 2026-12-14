@@ -484,5 +484,68 @@ test('workspaceStore syncs backup history in D1, bumps workspace_rev on team syn
   });
   assert.equal(revAfter.ok, true);
   assert.equal(revAfter.data?.revision, dirBefore.data?.revision);
+  assert.equal(revAfter.data?.usersRev, dirBefore.data?.revision);
 });
+
+test('P1 Scoped Sync: mutating 2025 projects does not bump 2026 projectsRev, and saving 2026 KPI bumps kpisRev only', async () => {
+  const db = createTestDb();
+  const login = await loginWithPassword(db, {
+    username: 'dyah',
+    password: DEFAULT_PASS,
+  });
+  const token = login.data!.token;
+
+  const base2026 = await getWorkspaceSyncRevision(db, { bearerToken: token, year: '2026' });
+  assert.equal(base2026.ok, true);
+
+  // Create a 2025 project -> workspace_rev changes, but 2026 projectsRev & kpisRev stay unchanged!
+  const create2025 = await createWorkspaceProject(db, {
+    bearerToken: token,
+    project: {
+      id: 'proj-2025-scoped',
+      kodeProject: 'MTPP25-SC-01',
+      namaProject: '2025 Archive Project',
+      section: 'MTPP',
+      kategori: 'Easy',
+      requestBy: 'QA',
+      pic: 'YUDI',
+      picKeys: ['YUDI'],
+      year: '2025',
+      targetPenyelesaian: '2025-11-10',
+      progress: 100,
+      status: 'Completed',
+      delayDays: 0,
+      notes: '',
+      steps: Array(15).fill(true),
+    },
+  });
+  assert.equal(create2025.ok, true);
+
+  const after2025 = await getWorkspaceSyncRevision(db, { bearerToken: token, year: '2026' });
+  assert.notEqual(after2025.data?.revision, base2026.data?.revision);
+  assert.equal(after2025.data?.projectsRev, base2026.data?.projectsRev);
+  assert.equal(after2025.data?.kpisRev, base2026.data?.kpisRev);
+
+  // Save a 2026 KPI -> bumps 2026 kpisRev ONLY, leaving 2026 projectsRev & usersRev untouched!
+  const saveKpi = await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: token,
+    picKey: 'YUDI',
+    year: '2026',
+    month: 'Feb',
+    section: 'MTPP',
+    data: {
+      kaizenEntries: [{ id: 'k1', desc: 'Kaizen Feb', impact: 'OK' }],
+      slaEntries: [],
+      docScore: 95,
+      behavior: { resp: 90, pos: 90, exc: 90, compas: 90, team: 90 },
+    },
+  });
+  assert.equal(saveKpi.ok, true);
+
+  const afterKpi = await getWorkspaceSyncRevision(db, { bearerToken: token, year: '2026' });
+  assert.notEqual(afterKpi.data?.kpisRev, after2025.data?.kpisRev);
+  assert.equal(afterKpi.data?.projectsRev, after2025.data?.projectsRev);
+  assert.equal(afterKpi.data?.usersRev, after2025.data?.usersRev);
+});
+
 

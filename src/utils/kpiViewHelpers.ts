@@ -1,5 +1,5 @@
 import { EmployeeSupportData, MonthData, Project, Section } from '../types';
-import { extractPICs, getMonthSupportData, MONTHS } from '../utils';
+import { extractPICs, getEffectiveProjectStatus, getMonthSupportData, MONTHS } from '../utils';
 
 export type KPIQuarterId = 'Q1' | 'Q2' | 'Q3' | 'Q4';
 export type KPIPeriodRange = 'ALL' | KPIQuarterId | 'H1' | 'H2';
@@ -41,27 +41,40 @@ export function monthDataHasAnyEntry(data?: MonthData): boolean {
   return hasKaizen || hasSla || hasCostTrials || (data.docScore || 0) > 0 || hasBehavior;
 }
 
+export function countEmployeeManualKPIMonths(
+  manualKPIs: Record<string, EmployeeSupportData>,
+  picKey: string,
+  selectedYear: string
+): number {
+  if (!picKey) return 0;
+  const normalizedTarget = picKey.trim().toUpperCase();
+  const matchedKey = Object.keys(manualKPIs).find(
+    (key) => key.trim().toUpperCase() === normalizedTarget
+  );
+  if (!matchedKey) return 0;
+  let count = 0;
+  MONTHS.forEach((month) => {
+    if (monthDataHasAnyEntry(getMonthSupportData(manualKPIs, matchedKey, selectedYear, month))) {
+      count += 1;
+    }
+  });
+  return count;
+}
+
 export function employeeHasManualKPIDataForYear(
   manualKPIs: Record<string, EmployeeSupportData>,
   picKey: string,
   selectedYear: string
 ): boolean {
-  if (!picKey) return false;
-  const normalizedTarget = picKey.trim().toUpperCase();
-  const matchedKey = Object.keys(manualKPIs).find(
-    (key) => key.trim().toUpperCase() === normalizedTarget
-  );
-  if (!matchedKey) return false;
-  return MONTHS.some((month) =>
-    monthDataHasAnyEntry(getMonthSupportData(manualKPIs, matchedKey, selectedYear, month))
-  );
+  return countEmployeeManualKPIMonths(manualKPIs, picKey, selectedYear) > 0;
 }
 
 /**
  * Selects the best default employee for Performance KPI / Support Data KPI:
- * 1. First visible employee who has projects in the active section (and year).
- * 2. Else first visible employee who has manual KPI/support entries in the active year.
- * 3. Else first visible employee who has projects across any visible section in the active year.
+ * 1. Visible employee in the active section & year with the richest KPI evidence
+ *    (Completed/Hold projects + manual KPI months + total scoped projects).
+ * 2. Else visible employee with the most manual KPI/support entries in the active year.
+ * 3. Else visible employee with the most projects across any visible section in the active year.
  * 4. Fallback to the first visible employee.
  */
 export function selectDefaultEmployeeWithData(params: {
@@ -86,16 +99,24 @@ export function selectDefaultEmployeeWithData(params: {
       ? projects.filter((p) => !p.year || p.year === selectedYear)
       : projects;
 
-  const collectPicKeys = (list: Project[]): Set<string> => {
-    const set = new Set<string>();
+  const countProjectsByPic = (
+    list: Project[]
+  ): Map<string, { total: number; closed: number }> => {
+    const counts = new Map<string, { total: number; closed: number }>();
     list.forEach((p) => {
       const keys = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
+      const eff = getEffectiveProjectStatus(p);
+      const isClosed = eff === 'Completed' || eff === 'Hold/Cancel';
       keys.forEach((k) => {
         const clean = k.trim().toUpperCase();
-        if (clean && clean !== 'TBD') set.add(clean);
+        if (!clean || clean === 'TBD') return;
+        const prev = counts.get(clean) || { total: 0, closed: 0 };
+        prev.total += 1;
+        if (isClosed) prev.closed += 1;
+        counts.set(clean, prev);
       });
     });
-    return set;
+    return counts;
   };
 
   const scopedProjects =
@@ -103,23 +124,49 @@ export function selectDefaultEmployeeWithData(params: {
       ? yearProjects.filter((p) => p.section === currentSection)
       : yearProjects;
 
-  const scopedPicSet = collectPicKeys(scopedProjects);
-  const firstInScopedProjects = employees.find((emp) =>
-    scopedPicSet.has(emp.trim().toUpperCase())
-  );
-  if (firstInScopedProjects) return firstInScopedProjects;
+  const scopedCounts = countProjectsByPic(scopedProjects);
+  let bestScopedEmp = '';
+  let bestScopedScore = 0;
 
-  const firstWithManualKpi = employees.find((emp) =>
-    employeeHasManualKPIDataForYear(manualKPIs, emp, selectedYear)
-  );
-  if (firstWithManualKpi) return firstWithManualKpi;
+  employees.forEach((emp) => {
+    const norm = emp.trim().toUpperCase();
+    const stat = scopedCounts.get(norm);
+    if (!stat || stat.total === 0) return;
+    const manualMonths = countEmployeeManualKPIMonths(manualKPIs, emp, selectedYear);
+    // Prioritize employees who actually have evaluated/completed projects or filled support data
+    const richnessScore = stat.closed * 10 + manualMonths * 5 + stat.total;
+    if (richnessScore > bestScopedScore) {
+      bestScopedScore = richnessScore;
+      bestScopedEmp = emp;
+    }
+  });
+  if (bestScopedEmp) return bestScopedEmp;
+
+  let bestManualEmp = '';
+  let bestManualMonths = 0;
+  employees.forEach((emp) => {
+    const manualMonths = countEmployeeManualKPIMonths(manualKPIs, emp, selectedYear);
+    if (manualMonths > bestManualMonths) {
+      bestManualMonths = manualMonths;
+      bestManualEmp = emp;
+    }
+  });
+  if (bestManualEmp) return bestManualEmp;
 
   if (currentSection !== 'All') {
-    const allPicSet = collectPicKeys(yearProjects);
-    const firstInAnyProject = employees.find((emp) =>
-      allPicSet.has(emp.trim().toUpperCase())
-    );
-    if (firstInAnyProject) return firstInAnyProject;
+    const allCounts = countProjectsByPic(yearProjects);
+    let bestCrossEmp = '';
+    let bestCrossScore = 0;
+    employees.forEach((emp) => {
+      const stat = allCounts.get(emp.trim().toUpperCase());
+      if (!stat || stat.total === 0) return;
+      const score = stat.closed * 10 + stat.total;
+      if (score > bestCrossScore) {
+        bestCrossScore = score;
+        bestCrossEmp = emp;
+      }
+    });
+    if (bestCrossEmp) return bestCrossEmp;
   }
 
   return employees[0];

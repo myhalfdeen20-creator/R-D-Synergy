@@ -618,6 +618,7 @@ async function startServer() {
     try {
       const result = await getWorkspaceSyncRevision(db, {
         bearerToken: extractBearerToken(req),
+        year: typeof req.query.year === 'string' ? req.query.year : undefined,
         envDefaultPassword,
       });
       if (!result.ok || !result.data) {
@@ -646,6 +647,10 @@ async function startServer() {
     } catch {
       res.status(500).json({ error: 'Terjadi kesalahan saat memuat log aktivitas.' });
     }
+  });
+
+  app.all('/api/{*splat}', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
   });
 
   if (!IS_PROD) {

@@ -236,4 +236,28 @@ test('Manager R&D can add staff, deactivate accounts, and reset passwords while 
   });
   assert.equal(inactiveLogin.ok, false);
   assert.equal(inactiveLogin.status, 403);
+
+  // Manager R&D cannot deactivate their own currently logged-in account (even if another manager existed)
+  const selfDeactivateRes = await syncUsersDirectory(db, {
+    bearerToken: managerLogin.data!.token,
+    users: [
+      ...syncRes.data!.users.map((u) =>
+        u.id === 'dyah-tantri' ? { ...u, status: 'inactive' as const } : u
+      ),
+      {
+        id: 'backup-manager',
+        username: 'backupmgr',
+        fullName: 'Backup Manager',
+        picKey: 'BKMGR',
+        role: 'Manager R&D',
+        section: 'All',
+        title: 'Manager R&D',
+        initials: 'BM',
+        status: 'active',
+      },
+    ],
+  });
+  assert.equal(selfDeactivateRes.ok, false);
+  assert.equal(selfDeactivateRes.status, 400);
 });
+

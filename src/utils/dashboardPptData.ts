@@ -52,6 +52,66 @@ import {
 
 export type PptHierarchyLevel = 'BOD' | 'SECTION' | 'PIC';
 
+export type PptPresentationStyle = 'boardroom' | 'keynote';
+
+export interface PptStyleMeta {
+  style: PptPresentationStyle;
+  label: string;
+  shortLabel: string;
+  tagline: string;
+  description: string;
+}
+
+export const PPT_STYLE_META: Record<PptPresentationStyle, PptStyleMeta> = {
+  boardroom: {
+    style: 'boardroom',
+    label: 'Boardroom Detail',
+    shortLabel: 'Boardroom Detail',
+    tagline: 'Rapat kerja & laporan rinci',
+    description:
+      'Format laporan korporat lengkap dengan kartu KPI, scorecard multi-kolom, dan tabel watchlist langsung di slide utama.',
+  },
+  keynote: {
+    style: 'keynote',
+    label: 'Keynote (TEDx Style)',
+    shortLabel: 'Keynote (TEDx)',
+    tagline: 'Presentasi panggung & BOD singkat',
+    description:
+      'Minimalis & sinematik: 1 pesan besar per slide, angka hero raksasa, jeda bab gelap, serta lampiran tabel untuk sesi Q&A.',
+  },
+};
+
+export interface KeynoteOutlineItem {
+  index: string;
+  title: string;
+  subtitle: string;
+  tone: 'dark' | 'light';
+}
+
+export function getKeynoteStoryOutline(level: PptHierarchyLevel): KeynoteOutlineItem[] {
+  const perfTitle =
+    level === 'BOD'
+      ? 'Peta Performa Lintas Section'
+      : level === 'SECTION'
+      ? 'Performa & Kapasitas Tim Section'
+      : 'Komposisi & Prioritas Project Pribadi';
+  const closingTitle =
+    level === 'BOD'
+      ? '3 Keputusan Strategis untuk BOD'
+      : level === 'SECTION'
+      ? '3 Fokus Mitigasi & Dukungan Manager'
+      : '3 Prioritas Kerja & Dukungan Atasan';
+
+  return [
+    { index: '01', title: 'Cover Sinematik', subtitle: 'Judul utama, cakupan, dan konteks periode', tone: 'dark' },
+    { index: '02', title: 'Sorotan Angka Utama', subtitle: 'Satu angka hero raksasa & 3 metrik bukti utama', tone: 'light' },
+    { index: '03', title: perfTitle, subtitle: 'Satu visual utama tanpa kepadatan tabel', tone: 'light' },
+    { index: '04', title: 'Tantangan Utama & Risiko', subtitle: 'Slide kontras gelap menyorot bottleneck & risiko inti', tone: 'dark' },
+    { index: '05', title: 'Lintasan Tren KPI', subtitle: 'Grafik tren lega vs target 80.0 & fokus perbaikan', tone: 'light' },
+    { index: '06', title: closingTitle, subtitle: 'Penutup tegas berisi 3 pilar aksi utama', tone: 'dark' },
+  ];
+}
+
 export type PptSlideSectionKey =
   | 'executiveSummary'
   | 'sectionScorecard'
@@ -123,9 +183,35 @@ export const PPT_SCOPE_LABELS: Record<DashboardScopeFilter, string> = {
   ADDITIONAL: 'Additional Project',
 };
 
+export type PptWatchlistMode = 'concise' | 'full';
+
+export const PPT_SHORT_MONTHS_ID = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+] as const;
+
+export function toIndonesianShortMonth(monthName: string): string {
+  const idx = MONTHS.indexOf(monthName);
+  if (idx >= 0) return PPT_SHORT_MONTHS_ID[idx];
+  return monthName;
+}
+
 export const MAX_WATCHLIST_ROWS_PER_SLIDE = 8;
+export const MAX_CONCISE_WATCHLIST_PAGES = 2; // Top 16 highest-priority risks for executive BOD decks
+export const MAX_CONCISE_WATCHLIST_ITEMS =
+  MAX_WATCHLIST_ROWS_PER_SLIDE * MAX_CONCISE_WATCHLIST_PAGES;
 export const MAX_PIC_PROJECT_ROWS_PER_SLIDE = 8;
-export const MAX_TEAM_ROWS_PER_SLIDE = 9;
+export const MAX_TEAM_ROWS_PER_SLIDE = 10;
 
 export function getAllowedHierarchyLevels(role: Role): PptHierarchyLevel[] {
   if (hasAllSectionAccess(role)) {
@@ -305,6 +391,9 @@ export interface DashboardPptBuildInput {
   periodFilter: DashboardPeriodFilter;
   scopeFilter: DashboardScopeFilter;
   kpiTrendMode: KPITrendMode;
+  presentationStyle?: PptPresentationStyle;
+  includeKeynoteAppendix?: boolean;
+  watchlistMode?: PptWatchlistMode;
   includedSections?: Partial<Record<PptSlideSectionKey, boolean>>;
   referenceDate?: Date;
 }
@@ -331,6 +420,43 @@ export interface ActionPlanBlock {
   bullets: string[];
 }
 
+export interface SlaPhaseSummary {
+  phaseNumber: 1 | 2 | 3 | 4;
+  stageRange: string;
+  title: string;
+  shortTitle: string;
+  stageNumbers: number[];
+  activeQueueCount: number;
+  delayedOccurrences: number;
+  avgDelayWorkingDays: number;
+  peakStageNumber: number | null;
+  peakStageName: string | null;
+  queueSharePct: number;
+  isHotspot: boolean;
+}
+
+export interface KpiReadinessBar {
+  id: 'benefit' | 'sensoric' | 'support';
+  label: string;
+  shortLabel: string;
+  filledCount: number;
+  totalCount: number;
+  missingCount: number;
+  completionPct: number;
+  status: 'complete' | 'partial' | 'empty';
+}
+
+export interface KpiGapAnatomy {
+  targetScore: number;
+  recordedScore: number;
+  gapToTarget: number;
+  surplusAboveTarget: number;
+  isOnTarget: boolean;
+  readinessStatus: 'empty' | 'complete' | 'incomplete';
+  overallReadinessPct: number;
+  readinessBars: KpiReadinessBar[];
+}
+
 export interface DashboardPptReportData {
   hierarchyLevel: PptHierarchyLevel;
   meta: PptHierarchyMeta;
@@ -349,6 +475,10 @@ export interface DashboardPptReportData {
   scopeFilter: DashboardScopeFilter;
   scopeFilterLabel: string;
   kpiTrendMode: KPITrendMode;
+  presentationStyle: PptPresentationStyle;
+  includeKeynoteAppendix: boolean;
+  keynoteStorySlideCount: number;
+  keynoteAppendixSlideCount: number;
   generatedDateLabel: string;
   fileName: string;
   includedSections: Record<PptSlideSectionKey, boolean>;
@@ -370,12 +500,17 @@ export interface DashboardPptReportData {
   };
   bottleneckRows: StageBottleneckRow[];
   topBottlenecks: StageBottleneckRow[];
+  slaFourPhases: SlaPhaseSummary[];
   portfolioMix: PortfolioMixResult;
   kpiAudit: KPIGovernanceAudit;
+  kpiGapAnatomy: KpiGapAnatomy;
   summaryInsight: ExecutiveSummaryInsight;
   picProjectRows: PicProjectDetailRow[];
 
   // Paginated slices & synthesized narrative
+  watchlistMode: PptWatchlistMode;
+  watchlistDisplayedCount: number;
+  watchlistOmittedCount: number;
   watchlistPages: WatchlistItem[][];
   picProjectPages: PicProjectDetailRow[][];
   teamWorkloadPages: TeamWorkloadRow[][];
@@ -393,6 +528,218 @@ export function paginateRows<T>(rows: T[], maxPerPage: number): T[][] {
   return pages;
 }
 
+const SLA_PHASE_DEFINITIONS: {
+  phaseNumber: 1 | 2 | 3 | 4;
+  stageRange: string;
+  title: string;
+  shortTitle: string;
+  stageNumbers: number[];
+}[] = [
+  {
+    phaseNumber: 1,
+    stageRange: 'T1–3',
+    title: 'Inisiasi & Bahan',
+    shortTitle: 'Inisiasi',
+    stageNumbers: [1, 2, 3],
+  },
+  {
+    phaseNumber: 2,
+    stageRange: 'T4–6',
+    title: 'Uji Lab & Produksi',
+    shortTitle: 'Uji & Trial',
+    stageNumbers: [4, 5, 6],
+  },
+  {
+    phaseNumber: 3,
+    stageRange: 'T7–9',
+    title: 'Evaluasi & Costing',
+    shortTitle: 'Evaluasi',
+    stageNumbers: [7, 8, 9],
+  },
+  {
+    phaseNumber: 4,
+    stageRange: 'T10–14',
+    title: 'Dokumen & Launch',
+    shortTitle: 'Launch',
+    stageNumbers: [10, 11, 12, 13, 14],
+  },
+];
+
+/**
+ * Aggregates the 14 SLA stages into 4 executive operational phases for end-to-end
+ * bottleneck hotspot visualization without forcing executives to memorize step 1..14.
+ */
+export function buildSlaFourPhaseSummary(
+  bottleneckRows: StageBottleneckRow[]
+): SlaPhaseSummary[] {
+  const rowByStage = new Map<number, StageBottleneckRow>();
+  bottleneckRows.forEach((r) => rowByStage.set(r.stageNumber, r));
+
+  const rawPhases = SLA_PHASE_DEFINITIONS.map((def) => {
+    const matched = def.stageNumbers
+      .map((n) => rowByStage.get(n))
+      .filter((r): r is StageBottleneckRow => Boolean(r));
+
+    const activeQueueCount = matched.reduce((sum, r) => sum + r.activeWaitingCount, 0);
+    const delayedOccurrences = matched.reduce((sum, r) => sum + r.delayedOccurrences, 0);
+    const weightedDelaySum = matched.reduce(
+      (sum, r) => sum + r.avgDelayWorkingDays * Math.max(1, r.delayedOccurrences),
+      0
+    );
+    const delayedRows = matched.filter((r) => r.avgDelayWorkingDays > 0);
+    const delayDenominator = delayedRows.reduce(
+      (sum, r) => sum + Math.max(1, r.delayedOccurrences),
+      0
+    );
+    const avgDelayWorkingDays =
+      delayDenominator > 0 ? Math.round(weightedDelaySum / delayDenominator) : 0;
+
+    const peakStage = [...matched].sort(
+      (a, b) =>
+        b.activeWaitingCount - a.activeWaitingCount ||
+        b.avgDelayWorkingDays - a.avgDelayWorkingDays ||
+        b.delayedOccurrences - a.delayedOccurrences
+    )[0];
+
+    const hasSignal =
+      peakStage &&
+      (peakStage.activeWaitingCount > 0 ||
+        peakStage.avgDelayWorkingDays > 0 ||
+        peakStage.delayedOccurrences > 0);
+
+    return {
+      ...def,
+      activeQueueCount,
+      delayedOccurrences,
+      avgDelayWorkingDays,
+      peakStageNumber: hasSignal ? peakStage.stageNumber : null,
+      peakStageName: hasSignal ? peakStage.stageName : null,
+      queueSharePct: 0,
+      isHotspot: false,
+    };
+  });
+
+  const totalQueue = rawPhases.reduce((sum, p) => sum + p.activeQueueCount, 0);
+  rawPhases.forEach((p) => {
+    p.queueSharePct = totalQueue > 0 ? Math.round((p.activeQueueCount / totalQueue) * 100) : 0;
+  });
+
+  const hotspotCandidate = [...rawPhases]
+    .filter((p) => p.activeQueueCount > 0 || p.avgDelayWorkingDays > 0 || p.delayedOccurrences > 0)
+    .sort(
+      (a, b) =>
+        b.activeQueueCount - a.activeQueueCount ||
+        b.avgDelayWorkingDays - a.avgDelayWorkingDays ||
+        b.delayedOccurrences - a.delayedOccurrences
+    )[0];
+
+  if (hotspotCandidate) {
+    const found = rawPhases.find((p) => p.phaseNumber === hotspotCandidate.phaseNumber);
+    if (found) found.isHotspot = true;
+  }
+
+  return rawPhases;
+}
+
+/**
+ * Computes exact, transparent KPI Gap Anatomy metrics (Target 80.0 gauge + 3 exact
+ * data-readiness bars) without fabricating speculative KPI point estimates.
+ */
+export function buildKpiGapAnatomy(
+  latestScore: number,
+  kpiAudit: KPIGovernanceAudit,
+  stats: Pick<DashboardStats, 'totalProjects' | 'completedProjects'>,
+  activePicsCount: number
+): KpiGapAnatomy {
+  const targetScore = 80;
+  const safeScore = Number.isFinite(latestScore)
+    ? Math.max(0, Math.min(100, Number(latestScore.toFixed(1))))
+    : 0;
+  const gapToTarget = Number(Math.max(0, targetScore - safeScore).toFixed(1));
+  const surplusAboveTarget = Number(Math.max(0, safeScore - targetScore).toFixed(1));
+  const isOnTarget = safeScore >= targetScore;
+
+  const isEmpty = stats.totalProjects === 0 && safeScore === 0;
+  const completedTotal = Math.max(0, stats.completedProjects);
+  const supportTotal = Math.max(0, activePicsCount);
+
+  const makeBar = (
+    id: KpiReadinessBar['id'],
+    label: string,
+    shortLabel: string,
+    missingCount: number,
+    totalCount: number
+  ): KpiReadinessBar => {
+    const clampedMissing = Math.max(0, Math.min(totalCount, missingCount));
+    const filledCount = Math.max(0, totalCount - clampedMissing);
+    const completionPct =
+      totalCount > 0 ? Math.round((filledCount / totalCount) * 100) : isEmpty ? 0 : 100;
+    const status: KpiReadinessBar['status'] =
+      totalCount === 0
+        ? isEmpty
+          ? 'empty'
+          : 'complete'
+        : clampedMissing === 0
+        ? 'complete'
+        : filledCount === 0
+        ? 'empty'
+        : 'partial';
+    return {
+      id,
+      label,
+      shortLabel,
+      filledCount,
+      totalCount,
+      missingCount: clampedMissing,
+      completionPct,
+      status,
+    };
+  };
+
+  const refMonth = toIndonesianShortMonth(kpiAudit.referenceMonthName);
+  const readinessBars: KpiReadinessBar[] = [
+    makeBar('benefit', 'Review Benefit', 'Benefit', kpiAudit.missingBenefitCount, completedTotal),
+    makeBar('sensoric', 'Review Sensorik', 'Sensorik', kpiAudit.missingSensoricCount, completedTotal),
+    makeBar(
+      'support',
+      `Data Pendukung (${refMonth})`,
+      `Support ${refMonth}`,
+      kpiAudit.missingSupportEmployees.length,
+      supportTotal
+    ),
+  ];
+
+  const hasIncomplete =
+    !isEmpty &&
+    (kpiAudit.missingBenefitCount > 0 ||
+      kpiAudit.missingSensoricCount > 0 ||
+      kpiAudit.missingSupportEmployees.length > 0);
+
+  const readinessStatus: KpiGapAnatomy['readinessStatus'] = isEmpty
+    ? 'empty'
+    : hasIncomplete
+    ? 'incomplete'
+    : 'complete';
+
+  const overallReadinessPct =
+    readinessBars.length > 0
+      ? Math.round(
+          readinessBars.reduce((sum, b) => sum + b.completionPct, 0) / readinessBars.length
+        )
+      : 0;
+
+  return {
+    targetScore,
+    recordedScore: safeScore,
+    gapToTarget,
+    surplusAboveTarget,
+    isOnTarget,
+    readinessStatus,
+    overallReadinessPct,
+    readinessBars,
+  };
+}
+
 function sanitizeFileToken(value: string): string {
   return value
     .trim()
@@ -407,6 +754,7 @@ export function buildDashboardPptFilename(params: {
   selectedYear: string;
   periodFilter: DashboardPeriodFilter;
   scopeFilter: DashboardScopeFilter;
+  presentationStyle?: PptPresentationStyle;
 }): string {
   const yearToken = params.selectedYear === 'All' ? 'SemuaTahun' : sanitizeFileToken(params.selectedYear);
   const periodToken =
@@ -416,16 +764,17 @@ export function buildDashboardPptFilename(params: {
       ? 'BulanIni'
       : params.periodFilter;
   const scopeSuffix = params.scopeFilter === 'ALL' ? '' : `_${params.scopeFilter}`;
+  const styleSuffix = params.presentationStyle === 'keynote' ? '_Keynote' : '';
 
   if (params.hierarchyLevel === 'BOD') {
-    return `Laporan_Dashboard_RD_BOD_${yearToken}_${periodToken}${scopeSuffix}.pptx`;
+    return `Laporan_Dashboard_RD_BOD_${yearToken}_${periodToken}${scopeSuffix}${styleSuffix}.pptx`;
   }
   if (params.hierarchyLevel === 'SECTION') {
     const secToken = sanitizeFileToken(params.sectionScope === 'All' ? 'ALL' : params.sectionScope);
-    return `Laporan_Dashboard_Section_${secToken}_${yearToken}_${periodToken}${scopeSuffix}.pptx`;
+    return `Laporan_Dashboard_Section_${secToken}_${yearToken}_${periodToken}${scopeSuffix}${styleSuffix}.pptx`;
   }
   const picToken = sanitizeFileToken(params.targetPicKey || 'PIC');
-  return `Laporan_Dashboard_PIC_${picToken}_${yearToken}_${periodToken}${scopeSuffix}.pptx`;
+  return `Laporan_Dashboard_PIC_${picToken}_${yearToken}_${periodToken}${scopeSuffix}${styleSuffix}.pptx`;
 }
 
 /**
@@ -526,6 +875,7 @@ function buildActionPlanBlocks(params: {
   hierarchyLevel: PptHierarchyLevel;
   sectionScope: Section;
   targetPicLabel: string | null;
+  periodFilter: DashboardPeriodFilter;
   stats: DashboardStats;
   onTimeSlaRate: number;
   watchlist: ActionWatchlistResult;
@@ -537,6 +887,7 @@ function buildActionPlanBlocks(params: {
 }): ActionPlanBlock[] {
   const {
     hierarchyLevel,
+    periodFilter,
     stats,
     onTimeSlaRate,
     watchlist,
@@ -550,8 +901,45 @@ function buildActionPlanBlocks(params: {
   const topStage = topBottlenecks[0];
   const overloadedPics = teamWorkload.filter((r) => r.loadLevel === 'Tinggi');
   const weakestComp = kpiAudit.weakestComponents[0];
+  const refMonthId = toIndonesianShortMonth(kpiAudit.referenceMonthName);
+
+  const stageEscalationText =
+    topStage && (topStage.activeWaitingCount > 0 || topStage.delayedOccurrences > 0)
+      ? topStage.avgDelayWorkingDays > 0
+        ? `Hambatan terbesar terjadi di Tahap ${topStage.stageNumber} (${topStage.stageName}) — ${topStage.activeWaitingCount} project menunggu & rata-rata delay ${topStage.avgDelayWorkingDays} hari kerja.`
+        : `Antrean aktif terbanyak berada di Tahap ${topStage.stageNumber} (${topStage.stageName}) sebanyak ${topStage.activeWaitingCount} project aktif.`
+      : 'Alur 14 tahap SLA berjalan seimbang tanpa penumpukan antrean kritis.';
 
   if (hierarchyLevel === 'BOD') {
+    if (stats.totalProjects === 0) {
+      return [
+        {
+          title: '1. Highlight Kinerja Strategis',
+          bullets: [
+            'Belum ada project tercatat pada periode dan filter yang dipilih.',
+            'Seluruh metrik penyelesaian, SLA, dan KPI akan terisi otomatis begitu data project masuk.',
+            'Pastikan penugasan awal project dan target penyelesaian tahun berjalan telah diinput di Projects Hub.',
+          ],
+        },
+        {
+          title: '2. Risiko & Bottleneck Lintas Section',
+          bullets: [
+            'Tidak terdapat project berisiko atau keterlambatan pada cakupan periode ini.',
+            'Belum ada antrean aktif pada 14 tahap SLA departemen R&D.',
+            'Kapasitas seluruh section siap menerima alokasi penugasan project baru.',
+          ],
+        },
+        {
+          title: '3. Usulan Keputusan & Dukungan BOD',
+          bullets: [
+            'Konfirmasi daftar prioritas Main Project tahunan dari manajemen dan unit requester.',
+            'Penyelarasan target kapasitas per section sebelum gelombang permintaan baru dimulai.',
+            'Standarisasi input review Benefit, Sensorik, dan Data Pendukung sejak awal periode.',
+          ],
+        },
+      ];
+    }
+
     const sectionsBelowSla = sectionScorecard.filter(
       (s) => s.totalProjects > 0 && s.onTimeSlaRate < 85
     );
@@ -559,20 +947,23 @@ function buildActionPlanBlocks(params: {
       .filter((s) => s.overdueCount > 0)
       .sort((a, b) => b.overdueCount - a.overdueCount || b.activeDelayDays - a.activeDelayDays)[0];
 
+    const hasIncompleteKpi =
+      kpiAudit.missingBenefitCount > 0 ||
+      kpiAudit.missingSensoricCount > 0 ||
+      kpiAudit.missingSupportEmployees.length > 0;
+
     const highlights: string[] = [
-      `Realisasi penyelesaian mencapai ${stats.completedProjects}/${stats.totalProjects} project (${stats.completedPercentage}%) dengan On-Time SLA ${onTimeSlaRate.toFixed(1)}% (target departemen 85%) dan skor KPI ${latestKpiScore.toFixed(1)} (target 80.0).`,
+      `Realisasi penyelesaian mencapai ${stats.completedProjects}/${stats.totalProjects} project (${stats.completedPercentage}%) dengan On-Time SLA ${onTimeSlaRate.toFixed(1)}% (target 85%) dan skor KPI ${latestKpiScore.toFixed(1)}${hasIncompleteKpi ? ' (sementara)' : ''} (target 80.0).`,
       watchlist.counts.overdue > 0
         ? `Terdapat ${watchlist.counts.overdue} project terlambat dan ${watchlist.counts.dueSoon} project jatuh tempo ≤14 hari yang menjadi fokus percepatan tim.`
         : `Tidak ada project berstatus terlambat; fokus diarahkan pada ${watchlist.counts.dueSoon} project yang akan jatuh tempo dalam 14 hari ke depan.`,
       watchlist.scheduleCreep.extendedProjectsCount > 0
-        ? `Tercatat ${watchlist.scheduleCreep.extendedProjectsCount} project mengalami perpanjangan jadwal (rata-rata geser +${watchlist.scheduleCreep.avgShiftDays} hari).`
+        ? `Total Extend (${periodFilter === 'FULL_YEAR' ? 'YTD' : periodFilter === 'CURRENT_MONTH' ? 'Bulan Ini' : periodFilter}): ${watchlist.scheduleCreep.extendedProjectsCount} project mengalami revisi jadwal termasuk yang selesai (${watchlist.counts.extended} masih aktif, rata-rata geser +${watchlist.scheduleCreep.avgShiftDays} hari).`
         : 'Disiplin jadwal terjaga tanpa pergeseran target signifikan pada periode ini.',
     ];
 
     const escalations: string[] = [
-      topStage && (topStage.activeWaitingCount > 0 || topStage.delayedOccurrences > 0)
-        ? `Hambatan terbesar terjadi di Tahap ${topStage.stageNumber} (${topStage.stageName}) — ${topStage.activeWaitingCount} project menunggu & rata-rata delay ${topStage.avgDelayWorkingDays} hari kerja.`
-        : 'Alur 14 tahap SLA berjalan seimbang tanpa penumpukan antrean kritis.',
+      stageEscalationText,
       highestOverdueSec
         ? `Section ${highestOverdueSec.section} membutuhkan perhatian prioritas (${highestOverdueSec.overdueCount} project terlambat, SLA ${highestOverdueSec.onTimeSlaRate.toFixed(1)}%).`
         : sectionsBelowSla.length > 0
@@ -601,12 +992,43 @@ function buildActionPlanBlocks(params: {
   }
 
   if (hierarchyLevel === 'SECTION') {
+    if (stats.totalProjects === 0) {
+      return [
+        {
+          title: '1. Status Penugasan & Kapasitas Section',
+          bullets: [
+            `Belum ada project tercatat untuk Section ${params.sectionScope} pada periode dan cakupan filter ini.`,
+            'Tidak terdapat keterlambatan jadwal ataupun antrean bottleneck pada 14 tahap SLA.',
+            'Seluruh kapasitas PIC dalam section tersedia untuk alokasi project baru atau dukungan lintas section.',
+          ],
+        },
+        {
+          title: '2. Tata Kelola Data & KPI Section',
+          bullets: [
+            `Pastikan data pendukung bulanan (${refMonthId}) tetap dilengkapi apabila terdapat aktivitas non-project (Kaizen, SLA, Dokumen).`,
+            'Verifikasi pencatatan project baru di Projects Hub agar seluruh penugasan section termonitor secara real-time.',
+            'Review kesiapan template timeline 14 tahap SLA bersama anggota tim sebelum kickoff project berikutnya.',
+          ],
+        },
+        {
+          title: '3. Dukungan yang Dibutuhkan dari Manager R&D',
+          bullets: [
+            'Konfirmasi pipeline penugasan project baru untuk periode berjalan dari Manager R&D.',
+            'Penyelarasan peran dukungan teknis section terhadap kebutuhan prioritas departemen R&D.',
+            'Sinkronisasi target evaluasi KPI bulanan sesuai beban penugasan aktual section.',
+          ],
+        },
+      ];
+    }
+
     const mitigation: string[] = [
       watchlist.counts.overdue > 0
         ? `Recovery plan mingguan untuk ${watchlist.counts.overdue} project terlambat dengan review harian bersama PIC terkait.`
         : 'Pertahankan status nol keterlambatan dengan monitoring ketat pada project jatuh tempo ≤14 hari.',
       topStage && (topStage.activeWaitingCount > 0 || topStage.delayedOccurrences > 0)
-        ? `Percepatan Tahap ${topStage.stageNumber} (${topStage.stageName}) yang saat ini menahan ${topStage.activeWaitingCount} project aktif.`
+        ? topStage.avgDelayWorkingDays > 0
+          ? `Percepatan Tahap ${topStage.stageNumber} (${topStage.stageName}) yang menahan ${topStage.activeWaitingCount} project aktif (rata-rata delay ${topStage.avgDelayWorkingDays} hari kerja).`
+          : `Percepatan Tahap ${topStage.stageNumber} (${topStage.stageName}) yang saat ini menahan ${topStage.activeWaitingCount} project aktif.`
         : 'Alur pengerjaan tahap SLA section berjalan lancar sesuai jadwal.',
       overloadedPics.length > 0
         ? `Rebalancing beban kerja PIC beban Tinggi (${overloadedPics.map((p) => p.picKey).join(', ')}) melalui pembagian sub-task atau penyesuaian urutan prioritas.`
@@ -618,8 +1040,8 @@ function buildActionPlanBlocks(params: {
         ? `Melengkapi ${kpiAudit.missingQualitativeProjects.length} project selesai yang belum memiliki review Benefit/Sensorik.`
         : 'Seluruh project selesai telah dilengkapi review Benefit dan Sensorik.',
       kpiAudit.missingSupportEmployees.length > 0
-        ? `Melengkapi input Data Pendukung (${kpiAudit.referenceMonthName}) untuk ${kpiAudit.missingSupportEmployees.length} anggota tim.`
-        : `Input Data Pendukung periode ${kpiAudit.referenceMonthName} sudah lengkap untuk seluruh PIC.`,
+        ? `Melengkapi input Data Pendukung (${refMonthId}) untuk ${kpiAudit.missingSupportEmployees.length} anggota tim.`
+        : `Input Data Pendukung periode ${refMonthId} sudah lengkap untuk seluruh PIC.`,
       weakestComp
         ? `Coaching rutin tim difokuskan pada komponen KPI ${weakestComp.label} (capaian rata-rata ${weakestComp.avgAch}%).`
         : 'Skor seluruh komponen KPI section berada pada tren positif.',
@@ -630,7 +1052,9 @@ function buildActionPlanBlocks(params: {
       topStage && topStage.activeWaitingCount > 0
         ? `Eskalasi lintas departemen melalui Manager R&D untuk membuka hambatan pada Tahap ${topStage.stageNumber} (${topStage.stageName}).`
         : 'Penyelarasan target kuartal berikutnya serta kebutuhan peralatan/bahan trial section.',
-      'Tambahkan catatan khusus atau keputusan rapat review Manager di bagian ini (editable di PowerPoint).',
+      overloadedPics.length > 0
+        ? `Dukungan alokasi kapasitas lintas section untuk membantu PIC berbeban Tinggi (${overloadedPics.slice(0, 3).map((p) => p.picKey).join(', ')}).`
+        : 'Sinkronisasi jadwal review bulanan bersama Manager R&D guna menjaga target SLA ≥ 85% dan KPI ≥ 80.0.',
     ];
 
     return [
@@ -641,6 +1065,37 @@ function buildActionPlanBlocks(params: {
   }
 
   // PIC level
+  if (stats.totalProjects === 0) {
+    return [
+      {
+        title: '1. Status Penugasan Project',
+        bullets: [
+          'Belum ada penugasan project yang tercatat pada periode dan filter yang dipilih.',
+          'Tidak terdapat project terlambat maupun tenggat jatuh tempo pada rentang ini.',
+          'Siap menerima penugasan project baru atau membantu dukungan teknis di dalam section.',
+        ],
+      },
+      {
+        title: '2. Dukungan yang Dibutuhkan dari Atasan',
+        bullets: [
+          'Konfirmasi alokasi penugasan project atau prioritas aktivitas pendukung bersama Section Head.',
+          'Penyelarasan jadwal pengujian, persiapan dokumen, atau kebutuhan fasilitas kerja periode berjalan.',
+          'Sinkronisasi ekspektasi target kerja mingguan dan bulanan bersama atasan langsung.',
+        ],
+      },
+      {
+        title: '3. Fokus Kelengkapan Data & KPI',
+        bullets: [
+          kpiAudit.missingSupportEmployees.length > 0
+            ? `Melengkapi input Data Pendukung (Kaizen, SLA, Dokumen) untuk bulan ${refMonthId} bila ada kontribusi non-project.`
+            : `Data pendukung bulan ${refMonthId} sudah tercatat lengkap.`,
+          'Pastikan setiap penugasan baru segera tercatat lengkap beserta target penyelesaiannya di Projects Hub.',
+          'Dokumentasikan inisiatif perbaikan proses (Kaizen) sebagai kontribusi tambahan penilaian kinerja.',
+        ],
+      },
+    ];
+  }
+
   const topWatch = watchlist.items[0];
   const priorities: string[] = [
     watchlist.counts.overdue > 0
@@ -659,9 +1114,9 @@ function buildActionPlanBlocks(params: {
       ? `Bantuan koordinasi/eskalasi pada Tahap ${topWatch.activeStage.stageNumber} (${topWatch.activeStage.stageName}) untuk project ${topWatch.project.kodeProject}.`
       : 'Konfirmasi prioritas pengerjaan project aktif untuk minggu/bulan berjalan.',
     watchlist.counts.extended > 0
-      ? `Review & persetujuan revisi jadwal pada ${watchlist.counts.extended} project yang mengalami extend.`
+      ? `Review & persetujuan revisi jadwal pada ${watchlist.counts.extended} project aktif yang mengalami extend.`
       : 'Validasi kebutuhan bahan baku, jadwal mesin produksi, atau uji laboratorium lebih awal.',
-    'Tambahkan kendala teknis spesifik atau masukan dari Section Head di kotak ini (editable).',
+    'Review mingguan bersama Section Head untuk memastikan kendala teknis dan dependensi lintas unit segera terselesaikan.',
   ];
 
   const kpiFocus: string[] = [
@@ -669,8 +1124,8 @@ function buildActionPlanBlocks(params: {
       ? `Peningkatan skor komponen ${weakestComp.label} (saat ini ${weakestComp.avgAch}%) pada evaluasi bulan berikutnya.`
       : 'Mempertahankan konsistensi capaian di seluruh komponen KPI.',
     kpiAudit.missingSupportEmployees.length > 0
-      ? `Melengkapi input Kaizen, SLA, dan Dokumen pendukung untuk bulan ${kpiAudit.referenceMonthName}.`
-      : `Data pendukung bulan ${kpiAudit.referenceMonthName} sudah tercatat lengkap.`,
+      ? `Melengkapi input Kaizen, SLA, dan Dokumen pendukung untuk bulan ${refMonthId}.`
+      : `Data pendukung bulan ${refMonthId} sudah tercatat lengkap.`,
     'Dokumentasikan inisiatif Kaizen & efisiensi biaya trial sebagai nilai tambah penilaian kinerja.',
   ];
 
@@ -702,20 +1157,30 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     referenceDate
   );
 
-  // Determine available PICs in requested section to validate PIC selection safely
+  // Determine available PICs in requested section to validate PIC selection safely.
+  // Include active teamUsers in the authorized section so selecting an active PIC with 0 projects
+  // in the filtered period NEVER silently falls back to another employee's data.
   const preSectionForPicList =
     input.currentUser.role === 'Section Head' || input.currentUser.role === 'PIC / Staff'
       ? input.currentUser.section
       : input.targetSection;
 
-  const picsInCandidateSection = Array.from(
-    new Set(
-      scopedAndPeriodProjects
-        .filter((p) => preSectionForPicList === 'All' || p.section === preSectionForPicList)
-        .flatMap((p) => extractPICs(p.pic))
-        .filter((pic) => pic && pic !== 'TBD')
-    )
-  ).sort();
+  const picCandidateSet = new Set<string>();
+  scopedAndPeriodProjects
+    .filter((p) => preSectionForPicList === 'All' || p.section === preSectionForPicList)
+    .forEach((p) => {
+      extractPICs(p.pic).forEach((pic) => {
+        if (pic && pic !== 'TBD') picCandidateSet.add(pic);
+      });
+    });
+  input.teamUsers.forEach((u) => {
+    if (u.status === 'inactive') return;
+    if (u.role === 'Manager R&D') return;
+    if (preSectionForPicList !== 'All' && u.section !== preSectionForPicList) return;
+    const normPic = u.picKey.trim().toUpperCase();
+    if (normPic && normPic !== 'TBD') picCandidateSet.add(normPic);
+  });
+  const picsInCandidateSection = Array.from(picCandidateSet).sort();
 
   const resolved = resolveAuthorizedScope({
     currentUser: input.currentUser,
@@ -896,10 +1361,21 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     });
   }
 
-  // 6. Paginate long lists so tables never overflow slide height
+  // 6. Paginate long lists so tables never overflow slide height.
+  // For BOD presentations, default to 'concise' mode (Top 16 highest-priority risks = max 2 slides)
+  // so 700+ project datasets stay crisp and boardroom-ready unless 'full' mode is explicitly chosen.
+  const watchlistMode: PptWatchlistMode =
+    input.watchlistMode ?? (resolved.hierarchyLevel === 'BOD' ? 'concise' : 'full');
+  const cappedWatchlistItems =
+    watchlistMode === 'concise'
+      ? watchlist.items.slice(0, MAX_CONCISE_WATCHLIST_ITEMS)
+      : watchlist.items;
+  const watchlistDisplayedCount = cappedWatchlistItems.length;
+  const watchlistOmittedCount = Math.max(0, watchlist.items.length - watchlistDisplayedCount);
+
   const watchlistPages =
-    watchlist.items.length > 0
-      ? paginateRows(watchlist.items, MAX_WATCHLIST_ROWS_PER_SLIDE)
+    cappedWatchlistItems.length > 0
+      ? paginateRows(cappedWatchlistItems, MAX_WATCHLIST_ROWS_PER_SLIDE)
       : [[]];
   const picProjectPages =
     picProjectRows.length > 0
@@ -910,10 +1386,10 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
       ? paginateRows(teamWorkload, MAX_TEAM_ROWS_PER_SLIDE)
       : [[]];
 
-  // 7. Labels & presenter metadata
+  // 7. Labels & presenter metadata (Indonesian short month names for consistent presentation copy)
   const periodBounds = getPeriodMonthBounds(input.periodFilter, referenceDate);
-  const startMonthLabel = MONTHS[periodBounds.startMonth] || 'Jan';
-  const cutoffMonthLabel = MONTHS[trendSeries.cutoffMonthIndex] || 'Des';
+  const startMonthLabel = PPT_SHORT_MONTHS_ID[periodBounds.startMonth] || 'Jan';
+  const cutoffMonthLabel = PPT_SHORT_MONTHS_ID[trendSeries.cutoffMonthIndex] || 'Des';
   const periodRangeText =
     input.selectedYear === 'All'
       ? `${PPT_PERIOD_LABELS[input.periodFilter]} · Semua Tahun`
@@ -950,6 +1426,7 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     hierarchyLevel: resolved.hierarchyLevel,
     sectionScope: resolved.sectionScope,
     targetPicLabel,
+    periodFilter: input.periodFilter,
     stats,
     onTimeSlaRate,
     watchlist,
@@ -960,24 +1437,53 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     latestKpiScore: trendSeries.latestScore,
   });
 
-  // 8. Calculate exact slide count (1 Cover + enabled sections including pagination)
+  // 8. Calculate exact slide count for active presentation style
+  const presentationStyle: PptPresentationStyle = input.presentationStyle ?? 'boardroom';
+  const includeKeynoteAppendix: boolean =
+    presentationStyle === 'keynote' ? (input.includeKeynoteAppendix ?? true) : false;
+
+  const keynoteStorySlideCount = 6; // Cover + Hero Stat + Performance Visual + Dark Challenge + KPI Trajectory + 3-Pillar Closing
+  let keynoteAppendixSlideCount = 0;
+
   let estimatedSlideCount = 1; // Cover slide always included
-  if (includedSections.executiveSummary) estimatedSlideCount += 1;
-  if (includedSections.sectionScorecard && resolved.hierarchyLevel === 'BOD') {
-    estimatedSlideCount += 1;
+  if (presentationStyle === 'keynote') {
+    if (includeKeynoteAppendix) {
+      let appendixTables = 0;
+      if (resolved.hierarchyLevel === 'BOD' && includedSections.sectionScorecard) {
+        appendixTables += 1;
+      }
+      if (resolved.hierarchyLevel === 'PIC' && includedSections.picProjects) {
+        appendixTables += Math.max(1, picProjectPages.length);
+      }
+      if (includedSections.watchlistRisk) {
+        appendixTables += Math.max(1, watchlistPages.length);
+      }
+      if (resolved.hierarchyLevel !== 'PIC' && includedSections.teamWorkload) {
+        appendixTables += Math.max(1, teamWorkloadPages.length);
+      }
+      if (appendixTables > 0) {
+        keynoteAppendixSlideCount = 1 + appendixTables; // 1 Dark Appendix Divider + detail tables
+      }
+    }
+    estimatedSlideCount = keynoteStorySlideCount + keynoteAppendixSlideCount;
+  } else {
+    if (includedSections.executiveSummary) estimatedSlideCount += 1;
+    if (includedSections.sectionScorecard && resolved.hierarchyLevel === 'BOD') {
+      estimatedSlideCount += 1;
+    }
+    if (includedSections.teamWorkload && resolved.hierarchyLevel !== 'PIC') {
+      estimatedSlideCount += Math.max(1, teamWorkloadPages.length);
+    }
+    if (includedSections.picProjects && resolved.hierarchyLevel === 'PIC') {
+      estimatedSlideCount += Math.max(1, picProjectPages.length);
+    }
+    if (includedSections.watchlistRisk) {
+      estimatedSlideCount += Math.max(1, watchlistPages.length);
+    }
+    if (includedSections.kpiTrendGovernance) estimatedSlideCount += 1;
+    if (includedSections.bottleneckPortfolio) estimatedSlideCount += 1;
+    if (includedSections.actionPlan) estimatedSlideCount += 1;
   }
-  if (includedSections.teamWorkload && resolved.hierarchyLevel !== 'PIC') {
-    estimatedSlideCount += Math.max(1, teamWorkloadPages.length);
-  }
-  if (includedSections.picProjects && resolved.hierarchyLevel === 'PIC') {
-    estimatedSlideCount += Math.max(1, picProjectPages.length);
-  }
-  if (includedSections.watchlistRisk) {
-    estimatedSlideCount += Math.max(1, watchlistPages.length);
-  }
-  if (includedSections.kpiTrendGovernance) estimatedSlideCount += 1;
-  if (includedSections.bottleneckPortfolio) estimatedSlideCount += 1;
-  if (includedSections.actionPlan) estimatedSlideCount += 1;
 
   const fileName = buildDashboardPptFilename({
     hierarchyLevel: resolved.hierarchyLevel,
@@ -986,7 +1492,16 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     selectedYear: input.selectedYear,
     periodFilter: input.periodFilter,
     scopeFilter: input.scopeFilter,
+    presentationStyle,
   });
+
+  const slaFourPhases = buildSlaFourPhaseSummary(bottleneckRows);
+  const kpiGapAnatomy = buildKpiGapAnatomy(
+    trendSeries.latestScore,
+    kpiAudit,
+    stats,
+    activePICs.length
+  );
 
   return {
     hierarchyLevel: resolved.hierarchyLevel,
@@ -1006,6 +1521,10 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     scopeFilter: input.scopeFilter,
     scopeFilterLabel: PPT_SCOPE_LABELS[input.scopeFilter],
     kpiTrendMode: input.kpiTrendMode,
+    presentationStyle,
+    includeKeynoteAppendix,
+    keynoteStorySlideCount,
+    keynoteAppendixSlideCount,
     generatedDateLabel,
     fileName,
     includedSections,
@@ -1022,11 +1541,16 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     trendSeries,
     bottleneckRows,
     topBottlenecks,
+    slaFourPhases,
     portfolioMix,
     kpiAudit,
+    kpiGapAnatomy,
     summaryInsight,
     picProjectRows,
 
+    watchlistMode,
+    watchlistDisplayedCount,
+    watchlistOmittedCount,
     watchlistPages,
     picProjectPages,
     teamWorkloadPages,

@@ -396,10 +396,10 @@ test('all 142 projects round-trip losslessly across every field and match Sectio
   assert.equal((addSheet.getCell('AB57').value as any).formula, 'AA57-Z53');
   assert.equal((addSheet.getCell('AB57').value as any).result, 122);
 
-  // Section 10.10 comments have melia.ningtyas: author prefix & MTADD-15 comments live on Extend-1 row (row 28)
+  // Section 10.10 comments live on Extend-1 row (row 28) without hardcoded user-specific prefix
   assert.equal(addSheet.getCell('S27').note, undefined);
-  assert.equal(String(addSheet.getCell('S28').note), 'melia.ningtyas:\n20 Apr 26');
-  assert.equal(String(addSheet.getCell('V28').note), 'melia.ningtyas:\n21 Apr  26');
+  assert.equal(String(addSheet.getCell('S28').note), '20 Apr 26');
+  assert.equal(String(addSheet.getCell('V28').note), '21 Apr  26');
 
   // Section 10.7 cross-project AF merges: MTADD-45/46 (AF63:AF64), PACKADD-24/25 (AF108:AF109), PACKADD-28/29 (AF112:AF113)
   assert.equal(addSheet.getCell('AF64').isMerged, true);

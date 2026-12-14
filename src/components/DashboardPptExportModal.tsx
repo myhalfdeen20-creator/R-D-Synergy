@@ -16,15 +16,20 @@ import {
   KPITrendMode,
 } from '../utils/dashboardAnalytics';
 import {
+  MAX_CONCISE_WATCHLIST_ITEMS,
   PPT_HIERARCHY_META,
   PPT_PERIOD_LABELS,
+  PPT_STYLE_META,
   PptHierarchyLevel,
+  PptPresentationStyle,
   PptSlideSectionKey,
+  PptWatchlistMode,
   buildDashboardPptReportData,
   getAllowedHierarchyLevels,
   getAvailableSlideSections,
   getDefaultHierarchyLevel,
   getDefaultSlideSelection,
+  getKeynoteStoryOutline,
 } from '../utils/dashboardPptData';
 
 interface DashboardPptExportModalProps {
@@ -91,6 +96,12 @@ export function DashboardPptExportModal({
   const [periodFilter, setPeriodFilter] = useState<DashboardPeriodFilter>(initialPeriod);
   const [scopeFilter, setScopeFilter] = useState<DashboardScopeFilter>(initialScope);
   const [kpiTrendMode, setKpiTrendMode] = useState<KPITrendMode>(initialKpiTrendMode);
+  const [watchlistMode, setWatchlistMode] = useState<PptWatchlistMode>(() =>
+    getDefaultHierarchyLevel(currentUser.role) === 'BOD' ? 'concise' : 'full'
+  );
+  const [presentationStyle, setPresentationStyle] =
+    useState<PptPresentationStyle>('boardroom');
+  const [includeKeynoteAppendix, setIncludeKeynoteAppendix] = useState<boolean>(true);
   const [includedSections, setIncludedSections] = useState<Record<PptSlideSectionKey, boolean>>(
     () => getDefaultSlideSelection(getDefaultHierarchyLevel(currentUser.role))
   );
@@ -153,6 +164,7 @@ export function DashboardPptExportModal({
     setPeriodFilter(initialPeriod);
     setScopeFilter(initialScope);
     setKpiTrendMode(initialKpiTrendMode);
+    setWatchlistMode(nextLevel === 'BOD' ? 'concise' : 'full');
     setIncludedSections(getDefaultSlideSelection(nextLevel));
     setExportError('');
     setExportedFile('');
@@ -210,6 +222,11 @@ export function DashboardPptExportModal({
     [hierarchyLevel]
   );
 
+  const keynoteOutline = useMemo(
+    () => getKeynoteStoryOutline(hierarchyLevel),
+    [hierarchyLevel]
+  );
+
   // Build live preview report (exact same payload that gets exported)
   const reportPreview = useMemo(() => {
     if (!isOpen) return null;
@@ -226,6 +243,9 @@ export function DashboardPptExportModal({
       periodFilter,
       scopeFilter,
       kpiTrendMode,
+      watchlistMode,
+      presentationStyle,
+      includeKeynoteAppendix,
       includedSections,
     });
   }, [
@@ -242,6 +262,9 @@ export function DashboardPptExportModal({
     periodFilter,
     scopeFilter,
     kpiTrendMode,
+    watchlistMode,
+    presentationStyle,
+    includeKeynoteAppendix,
     includedSections,
   ]);
 
@@ -249,6 +272,7 @@ export function DashboardPptExportModal({
 
   const handleHierarchyChange = (nextLevel: PptHierarchyLevel) => {
     setHierarchyLevel(nextLevel);
+    setWatchlistMode(nextLevel === 'BOD' ? 'concise' : 'full');
     setIncludedSections(getDefaultSlideSelection(nextLevel));
     setExportError('');
     setExportedFile('');
@@ -430,6 +454,68 @@ export function DashboardPptExportModal({
                 })}
               </div>
             )}
+          </div>
+
+          {/* 1B. Presentation Style Selector (Boardroom Detail vs Keynote TEDx) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-600">
+                Gaya Presentasi
+              </span>
+              <span className="text-[11px] text-slate-500">
+                {presentationStyle === 'keynote'
+                  ? 'Minimalis · 1 pesan utama per slide'
+                  : 'Laporan rapat kerja lengkap'}
+              </span>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-label="Pilih gaya presentasi PowerPoint"
+              data-testid="ppt-style-selector"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+            >
+              {(['boardroom', 'keynote'] as PptPresentationStyle[]).map((styleId) => {
+                const styleMeta = PPT_STYLE_META[styleId];
+                const active = presentationStyle === styleId;
+                return (
+                  <button
+                    key={styleId}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={`ppt-style-${styleId}`}
+                    onClick={() => {
+                      setPresentationStyle(styleId);
+                      setExportedFile('');
+                    }}
+                    className={cn(
+                      'p-3 rounded-lg border text-left transition-colors cursor-pointer',
+                      active
+                        ? 'border-[#D9232E] bg-[#FEF2F2]/60 ring-1 ring-[#D9232E]/20'
+                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={cn(
+                          'text-xs font-semibold',
+                          active ? 'text-[#B91C26]' : 'text-slate-900'
+                        )}
+                      >
+                        {styleMeta.label}
+                      </span>
+                      <span className="text-[10.5px] font-medium text-slate-500 whitespace-nowrap">
+                        {styleId === 'keynote' ? 'TEDx Rhythm' : 'Detail Tabel'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1 leading-snug">
+                      {styleMeta.description}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* 2. Target Scope & Filter Controls */}
@@ -651,49 +737,270 @@ export function DashboardPptExportModal({
                 {reportPreview.estimatedSlideCount} slide
               </div>
               <div className="text-[10px] text-slate-400">
-                Cover + {selectedOptionalCount} modul
+                {presentationStyle === 'keynote'
+                  ? reportPreview.keynoteAppendixSlideCount > 0
+                    ? `${reportPreview.keynoteStorySlideCount} inti + ${reportPreview.keynoteAppendixSlideCount} lampiran`
+                    : `${reportPreview.keynoteStorySlideCount} slide cerita inti`
+                  : `Cover + ${selectedOptionalCount} modul`}
               </div>
             </div>
           </div>
 
-          {/* 4. Slide Modules Checklist */}
-          <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="font-semibold text-slate-600">
-                Susunan Slide yang Disertakan (Slide Cover otomatis terpasang)
-              </span>
-              <span className="text-slate-400 tabular-nums">
-                {selectedOptionalCount}/{availableSlides.length} aktif
-              </span>
-            </div>
+          {/* 4. Slide Modules Checklist (Boardroom) or Story Outline + Appendix (Keynote) */}
+          {presentationStyle === 'keynote' ? (
+            <div className="space-y-2.5 pt-1" data-testid="ppt-keynote-outline">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-slate-600">
+                  Alur Cerita Keynote ({reportPreview.keynoteStorySlideCount} Slide Inti)
+                </span>
+                <span className="text-slate-400">
+                  Gelap &amp; terang bergantian · fokus visual
+                </span>
+              </div>
 
-            <div className="divide-y divide-slate-100 rounded-lg border border-slate-200/80 bg-white overflow-hidden">
-              {availableSlides.map((opt) => {
-                const checked = !!includedSections[opt.key];
-                return (
-                  <label
-                    key={opt.key}
-                    className="flex items-start gap-3 px-3.5 py-2.5 hover:bg-slate-50/80 transition-colors cursor-pointer"
+              <div className="divide-y divide-slate-100 rounded-lg border border-slate-200/80 bg-white overflow-hidden">
+                {keynoteOutline.map((item) => (
+                  <div
+                    key={item.index}
+                    className="px-3.5 py-2 flex items-start justify-between gap-3"
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => handleToggleSlide(opt.key)}
-                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E] cursor-pointer"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold text-slate-800 leading-snug">
-                        {opt.label}
-                      </div>
-                      <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
-                        {opt.description}
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <span className="font-mono text-[11px] font-semibold text-[#B91C26] tabular-nums mt-0.5 shrink-0">
+                        {item.index}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 leading-snug">
+                          {item.title}
+                        </div>
+                        <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                          {item.subtitle}
+                        </div>
                       </div>
                     </div>
-                  </label>
-                );
-              })}
+                    <span className="inline-flex items-center gap-1.5 text-[10.5px] text-slate-500 whitespace-nowrap shrink-0 mt-0.5">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'w-2 h-2 rounded-full shrink-0',
+                          item.tone === 'dark'
+                            ? 'bg-slate-900'
+                            : 'bg-white ring-1 ring-slate-300'
+                        )}
+                      />
+                      {item.tone === 'dark' ? 'Gelap' : 'Terang'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Optional Appendix Q&A Toggle */}
+              <div className="rounded-lg border border-slate-200/80 bg-[#FBFBFD] px-3.5 py-2.5">
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeKeynoteAppendix}
+                    data-testid="ppt-keynote-appendix-toggle"
+                    onChange={() => {
+                      setIncludeKeynoteAppendix((prev) => !prev);
+                      setExportedFile('');
+                    }}
+                    className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E] cursor-pointer"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800 leading-snug">
+                        Sertakan Lampiran Data (Appendix Q&amp;A)
+                      </span>
+                      <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                        {includeKeynoteAppendix && reportPreview.keynoteAppendixSlideCount > 0
+                          ? `+${reportPreview.keynoteAppendixSlideCount} slide`
+                          : 'Nonaktif'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                      {hierarchyLevel === 'BOD'
+                        ? 'Menambahkan pembatas Lampiran diikuti Scorecard Section, Watchlist Risiko, dan Beban Tim setelah slide penutup.'
+                        : hierarchyLevel === 'SECTION'
+                        ? 'Menambahkan pembatas Lampiran diikuti Watchlist Risiko dan Beban Tim Section setelah slide penutup.'
+                        : 'Menambahkan pembatas Lampiran diikuti Daftar Project PIC dan Watchlist Risiko setelah slide penutup.'}
+                    </div>
+                  </div>
+                </label>
+
+                {includeKeynoteAppendix &&
+                  reportPreview.watchlist.counts.all > MAX_CONCISE_WATCHLIST_ITEMS && (
+                    <div
+                      data-testid="ppt-watchlist-mode-control"
+                      className="mt-2.5 ml-6 flex flex-wrap items-center justify-between gap-2 rounded-md bg-white border border-slate-200/80 px-2.5 py-1.5"
+                    >
+                      <span className="text-[11px] text-slate-600 tabular-nums">
+                        Watchlist Lampiran:{' '}
+                        {reportPreview.watchlistOmittedCount > 0 ? (
+                          <>
+                            <strong className="text-slate-800">
+                              Top {reportPreview.watchlistDisplayedCount}
+                            </strong>{' '}
+                            ({reportPreview.watchlistPages.length} slide)
+                          </>
+                        ) : (
+                          <>
+                            semua{' '}
+                            <strong className="text-slate-800">
+                              {reportPreview.watchlistDisplayedCount}
+                            </strong>{' '}
+                            project ({reportPreview.watchlistPages.length} slide)
+                          </>
+                        )}
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Mode tampilan daftar Watchlist di Lampiran Keynote"
+                        className="inline-flex bg-slate-200/70 p-0.5 rounded-md shrink-0"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={watchlistMode === 'concise'}
+                          data-testid="ppt-watchlist-mode-concise"
+                          onClick={() => {
+                            setWatchlistMode('concise');
+                            setExportedFile('');
+                          }}
+                          className={cn(
+                            'px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                            watchlistMode === 'concise'
+                              ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          )}
+                        >
+                          Ringkas (Top {MAX_CONCISE_WATCHLIST_ITEMS})
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={watchlistMode === 'full'}
+                          data-testid="ppt-watchlist-mode-full"
+                          onClick={() => {
+                            setWatchlistMode('full');
+                            setExportedFile('');
+                          }}
+                          className={cn(
+                            'px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                            watchlistMode === 'full'
+                              ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          )}
+                        >
+                          Lengkap ({reportPreview.watchlist.counts.all})
+                        </button>
+                      </div>
+                    </div>
+                  )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-slate-600">
+                  Susunan Slide yang Disertakan (Slide Cover otomatis terpasang)
+                </span>
+                <span className="text-slate-400 tabular-nums">
+                  {selectedOptionalCount}/{availableSlides.length} aktif
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-100 rounded-lg border border-slate-200/80 bg-white overflow-hidden">
+                {availableSlides.map((opt) => {
+                  const checked = !!includedSections[opt.key];
+                  const showWatchlistModeToggle =
+                    opt.key === 'watchlistRisk' &&
+                    checked &&
+                    reportPreview.watchlist.counts.all > MAX_CONCISE_WATCHLIST_ITEMS;
+
+                  return (
+                    <div
+                      key={opt.key}
+                      className="px-3.5 py-2.5 hover:bg-slate-50/80 transition-colors"
+                    >
+                      <label className="flex items-start gap-3 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleSlide(opt.key)}
+                          className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E] cursor-pointer"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold text-slate-800 leading-snug">
+                            {opt.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                            {opt.description}
+                          </div>
+                        </div>
+                      </label>
+
+                      {showWatchlistModeToggle && (
+                        <div
+                          data-testid="ppt-watchlist-mode-control"
+                          className="mt-2 ml-6 flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 border border-slate-200/80 px-2.5 py-1.5"
+                        >
+                          <span className="text-[11px] text-slate-600 tabular-nums">
+                            {reportPreview.watchlistOmittedCount > 0 ? (
+                              <>
+                                Menampilkan <strong className="text-slate-800">Top {reportPreview.watchlistDisplayedCount}</strong> ({reportPreview.watchlistPages.length} slide) · {reportPreview.watchlistOmittedCount} lainnya di Projects Hub
+                              </>
+                            ) : (
+                              <>
+                                Menampilkan semua <strong className="text-slate-800">{reportPreview.watchlistDisplayedCount}</strong> project berisiko ({reportPreview.watchlistPages.length} slide)
+                              </>
+                            )}
+                          </span>
+                          <div
+                            role="group"
+                            aria-label="Mode tampilan daftar Watchlist di PPT"
+                            className="inline-flex bg-slate-200/70 p-0.5 rounded-md shrink-0"
+                          >
+                            <button
+                              type="button"
+                              aria-pressed={watchlistMode === 'concise'}
+                              data-testid="ppt-watchlist-mode-concise"
+                              onClick={() => {
+                                setWatchlistMode('concise');
+                                setExportedFile('');
+                              }}
+                              className={cn(
+                                'px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                                watchlistMode === 'concise'
+                                  ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              )}
+                            >
+                              Ringkas (Top {MAX_CONCISE_WATCHLIST_ITEMS})
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={watchlistMode === 'full'}
+                              data-testid="ppt-watchlist-mode-full"
+                              onClick={() => {
+                                setWatchlistMode('full');
+                                setExportedFile('');
+                              }}
+                              className={cn(
+                                'px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                                watchlistMode === 'full'
+                                  ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              )}
+                            >
+                              Lengkap ({reportPreview.watchlist.counts.all})
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Output filename preview */}
           <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-1 pt-0.5">

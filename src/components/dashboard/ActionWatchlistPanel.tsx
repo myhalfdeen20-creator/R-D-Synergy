@@ -146,7 +146,7 @@ export function ActionWatchlistPanel({
           <div
             role="tablist"
             aria-label="Filter kategori risiko proyek"
-            className="inline-flex items-center gap-0.5 bg-slate-100/90 p-0.5 pr-7 sm:pr-0.5 rounded-lg overflow-x-auto max-w-full"
+            className="flex sm:inline-flex flex-wrap sm:flex-nowrap items-center gap-1 sm:gap-0.5 bg-slate-100/90 p-1 sm:p-0.5 rounded-lg max-w-full"
           >
             {tabs.map((tab) => {
               const isSelected = activeTab === tab.id;
@@ -181,10 +181,6 @@ export function ActionWatchlistPanel({
               );
             })}
           </div>
-          <div
-            aria-hidden="true"
-            className="sm:hidden pointer-events-none absolute right-0 top-0 bottom-0 w-7 bg-gradient-to-l from-slate-100 via-slate-100/85 to-transparent rounded-r-lg"
-          />
         </div>
 
         {activeTab === 'overdue' && watchlist.counts.overdue > 0 && (
@@ -221,8 +217,8 @@ export function ActionWatchlistPanel({
           </p>
         </div>
       ) : !isDesktop ? (
-        /* Mobile Card List (< md) */
-        <div className="divide-y divide-slate-100 -mx-5">
+        /* Mobile & Tablet Card List (< lg) */
+        <div className="divide-y divide-slate-100 -mx-5 sm:-mx-6">
             {visibleItems.map((item) => {
               const { project, activeStage, extendCount } = item;
               const { riskText, riskTone, isOverdue, isExtended } =
@@ -234,7 +230,7 @@ export function ActionWatchlistPanel({
                   type="button"
                   onClick={() => onOpenProject(project)}
                   aria-label={`Buka detail ${project.kodeProject} ${project.namaProject}`}
-                  className="w-full px-5 py-3.5 text-left hover:bg-[#F8F9FC] active:bg-slate-100/70 transition-colors flex flex-col gap-1.5 cursor-pointer"
+                  className="w-full px-5 sm:px-6 py-3.5 text-left hover:bg-[#F8F9FC] active:bg-slate-100/70 transition-colors flex flex-col gap-1.5 cursor-pointer"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-[11px] font-medium text-slate-400 shrink-0">
@@ -326,7 +322,7 @@ export function ActionWatchlistPanel({
                           }}
                           className="text-left w-full focus:outline-none focus-visible:underline cursor-pointer"
                         >
-                          <div className="text-[13px] font-medium text-slate-900 group-hover:text-[#D9232E] transition-colors truncate">
+                          <div className="text-[13px] font-medium text-slate-900 group-hover:underline decoration-slate-300 underline-offset-2 transition-colors truncate">
                             {project.namaProject}
                           </div>
                           <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-1.5 truncate">

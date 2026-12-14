@@ -630,42 +630,48 @@ export function TeamManagement({
           </div>
 
           {/* Bottom Row: Clean Horizontal Section Filter Tabs */}
-          <div
-            role="tablist"
-            aria-label="Filter section tim"
-            className="flex items-center gap-4 sm:gap-5 overflow-x-auto border-t border-slate-100"
-          >
-            {sectionTabs.map((tab) => {
-              const isSelected = sectionFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  onClick={() => setSectionFilter(tab.id)}
-                  className={cn(
-                    'relative py-2.5 text-xs transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer',
-                    isSelected
-                      ? 'font-semibold text-slate-900'
-                      : 'font-medium text-slate-500 hover:text-slate-800'
-                  )}
-                >
-                  <span>{tab.label}</span>
-                  <span
-                    className={cn('ml-1', isSelected ? 'text-[#D9232E]' : 'text-slate-400')}
+          <div className="relative border-t border-slate-100">
+            <div
+              role="tablist"
+              aria-label="Filter section tim"
+              className="flex items-center gap-4 sm:gap-5 overflow-x-auto pr-7 lg:pr-0"
+            >
+              {sectionTabs.map((tab) => {
+                const isSelected = sectionFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => setSectionFilter(tab.id)}
+                    className={cn(
+                      'relative py-2.5 text-xs transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer',
+                      isSelected
+                        ? 'font-semibold text-slate-900'
+                        : 'font-medium text-slate-500 hover:text-slate-800'
+                    )}
                   >
-                    ({tab.count})
-                  </span>
-                  {isSelected && (
+                    <span>{tab.label}</span>
                     <span
-                      aria-hidden="true"
-                      className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D9232E] rounded-full"
-                    />
-                  )}
-                </button>
-              );
-            })}
+                      className={cn('ml-1', isSelected ? 'text-[#D9232E]' : 'text-slate-400')}
+                    >
+                      ({tab.count})
+                    </span>
+                    {isSelected && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D9232E] rounded-full"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              aria-hidden="true"
+              className="md:hidden pointer-events-none absolute right-0 top-0 bottom-0 w-7 bg-gradient-to-l from-white via-white/85 to-transparent"
+            />
           </div>
         </div>
       </div>
@@ -868,12 +874,12 @@ export function TeamManagement({
                               </td>
 
                               <td className="px-4 py-2.5 text-right">
-                                <div className="inline-flex items-center gap-1.5">
+                                <div className="inline-flex items-center justify-end gap-1">
                                   <button
                                     type="button"
                                     onClick={() => openEditModal(member)}
                                     aria-label={`Edit ${member.fullName}`}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 text-[11px] font-semibold transition-colors cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-[11px] font-medium transition-colors cursor-pointer"
                                   >
                                     <Pencil className="w-3 h-3" />
                                     Edit
@@ -905,7 +911,7 @@ export function TeamManagement({
                                         onClick={() => setConfirmResetUserId(member.id)}
                                         aria-label={`Reset kata sandi ${member.fullName}`}
                                         title="Reset kata sandi ke default"
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-200 bg-amber-50/80 hover:bg-amber-100 disabled:opacity-60 text-amber-800 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-amber-700 hover:text-amber-900 hover:bg-amber-50 disabled:opacity-60 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap"
                                       >
                                         <KeyRound className="w-3 h-3" />
                                         Reset Sandi
@@ -913,21 +919,31 @@ export function TeamManagement({
                                     )
                                   )}
                                   {active ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => openHandoverWizard(member)}
-                                      aria-label={`Nonaktifkan ${member.fullName}`}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold transition-colors cursor-pointer"
-                                    >
-                                      <UserMinus className="w-3 h-3" />
-                                      Nonaktifkan
-                                    </button>
+                                    isSelf ? (
+                                      <span
+                                        title="Akun yang sedang aktif login tidak dapat dinonaktifkan sendiri"
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-slate-300 text-[11px] font-medium select-none cursor-not-allowed"
+                                      >
+                                        <UserMinus className="w-3 h-3" />
+                                        Akun Anda
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => openHandoverWizard(member)}
+                                        aria-label={`Nonaktifkan ${member.fullName}`}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-rose-600 hover:text-rose-800 hover:bg-rose-50 text-[11px] font-medium transition-colors cursor-pointer"
+                                      >
+                                        <UserMinus className="w-3 h-3" />
+                                        Nonaktifkan
+                                      </button>
+                                    )
                                   ) : (
                                     <button
                                       type="button"
                                       onClick={() => handleReactivateUser(member)}
                                       aria-label={`Aktifkan kembali ${member.fullName}`}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 text-[11px] font-medium transition-colors cursor-pointer"
                                     >
                                       <RotateCcw className="w-3 h-3" />
                                       Aktifkan
@@ -945,7 +961,7 @@ export function TeamManagement({
               </div>
             </div>
           ) : (
-            /* Mobile Member Cards (< 768px) — zero horizontal overflow */
+            /* Mobile & Tablet Member Cards (< 1024px) — zero horizontal overflow */
             <div className="space-y-4">
               {groupedUsers.map((group) => (
                 <section
@@ -958,7 +974,7 @@ export function TeamManagement({
                       {group.members.length} orang
                     </span>
                   </div>
-                  <div className="divide-y divide-slate-100">
+                  <div className="divide-y divide-slate-100 md:divide-y-0 md:grid md:grid-cols-2 md:gap-3 md:p-3.5">
                     {group.members.map((member) => {
                       const active = isUserActive(member);
                       const counts = projectCountsByPic[member.picKey.toUpperCase()] || {
@@ -972,8 +988,8 @@ export function TeamManagement({
                           key={member.id}
                           data-testid={`team-row-${member.id}`}
                           className={cn(
-                            'p-4 space-y-3',
-                            !active && 'bg-slate-50/60 opacity-80'
+                            'p-4 space-y-3 md:border md:border-slate-200/80 md:rounded-xl md:bg-white',
+                            !active && 'bg-slate-50/60 md:bg-slate-50/60 opacity-80'
                           )}
                         >
                           <div className="flex items-start justify-between gap-2.5">
@@ -1107,14 +1123,16 @@ export function TeamManagement({
                               )
                             )}
                             {active ? (
-                              <button
-                                type="button"
-                                onClick={() => openHandoverWizard(member)}
-                                className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
-                              >
-                                <UserMinus className="w-3 h-3" />
-                                Nonaktifkan
-                              </button>
+                              !isSelf ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openHandoverWizard(member)}
+                                  className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200/80 bg-rose-50/60 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
+                                >
+                                  <UserMinus className="w-3 h-3" />
+                                  Nonaktifkan
+                                </button>
+                              ) : null
                             ) : (
                               <button
                                 type="button"

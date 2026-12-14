@@ -9,6 +9,7 @@ import {
 import {
   MONTHS,
   extractYearFromDate,
+  getEffectiveProjectStatus,
   getMonthSupportData,
   getQualitativeResultScore,
   isValidISODate,
@@ -141,15 +142,16 @@ export function buildComplianceStagesForProject(item: ResolvedIppProject): IppCo
     if (skipped[def.idx]) continue;
 
     if (def.idx === 5) {
-      const pt1Plan = plannedDatesMap[5];
-      if (pt1Plan && isValidISODate(pt1Plan)) {
-        const pt1Actual =
-          actualDatesMap[5] && isValidISODate(actualDatesMap[5]) ? actualDatesMap[5] : pt1Plan;
-        rawStages.push({
-          baseLabel: hasPt2 ? 'PT 1' : 'PT',
-          plannedDate: pt1Plan,
-          actualDate: pt1Actual,
-        });
+      if (project.steps[5]) {
+        const pt1Plan = plannedDatesMap[5];
+        const pt1Actual = actualDatesMap[5];
+        if (pt1Plan && isValidISODate(pt1Plan) && pt1Actual && isValidISODate(pt1Actual)) {
+          rawStages.push({
+            baseLabel: hasPt2 ? 'PT 1' : 'PT',
+            plannedDate: pt1Plan,
+            actualDate: pt1Actual,
+          });
+        }
       }
       if (hasPt2 && project.pt2TargetDate) {
         const pt2Plan = project.pt2TargetDate.slice(0, 10);
@@ -168,14 +170,11 @@ export function buildComplianceStagesForProject(item: ResolvedIppProject): IppCo
       continue;
     }
 
-    const plan = plannedDatesMap[def.idx];
-    if (!plan || !isValidISODate(plan)) continue;
+    if (!project.steps[def.idx]) continue;
 
-    // For S10/S13 or any stage with recorded actual date, use actualDatesMap; otherwise fallback to plan per Section 5.3
-    const act =
-      actualDatesMap[def.idx] && isValidISODate(actualDatesMap[def.idx])
-        ? actualDatesMap[def.idx]
-        : plan;
+    const plan = plannedDatesMap[def.idx];
+    const act = actualDatesMap[def.idx];
+    if (!plan || !isValidISODate(plan) || !act || !isValidISODate(act)) continue;
 
     rawStages.push({
       baseLabel: def.label,
@@ -489,14 +488,21 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
     views: [{ zoomScale: 85 }],
   });
 
-  // Select and group Closed projects from the app
+  // Select and group Closed projects from the app:
+  // - `projectsByMonth` (Completed + Hold/Cancel) -> Productivity (2A) & Cost Trial
+  // - `qualityProjectsByMonth` (Completed only, excluding Hold/Cancel) -> Quality (1A-1D) & System Standard (3A-3B)
   const ippProjects = selectIppProjects(projects, picKey, resolvedYear, upToMonth);
   const projectsByMonth = new Map<number, ResolvedIppProject[]>();
+  const qualityProjectsByMonth = new Map<number, ResolvedIppProject[]>();
   for (let m = 1; m <= upToMonth; m++) {
     projectsByMonth.set(m, []);
+    qualityProjectsByMonth.set(m, []);
   }
   for (const item of ippProjects) {
     projectsByMonth.get(item.completionMonth)?.push(item);
+    if (getEffectiveProjectStatus(item.project) === 'Completed') {
+      qualityProjectsByMonth.get(item.completionMonth)?.push(item);
+    }
   }
 
   // Track exact L-cell links per indicator & month (1..12)
@@ -552,7 +558,7 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
     let lastFilledLCell: ExcelJS.Cell | null = null;
 
     for (let m = 1; m <= upToMonth; m++) {
-      const mProjects = projectsByMonth.get(m) || [];
+      const mProjects = qualityProjectsByMonth.get(m) || [];
       const blockStart = r1;
       const monthName = IPP_MONTHS_ID[m - 1];
       const numericIndices: number[] = [];
@@ -877,7 +883,8 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
   for (let m = 1; m <= upToMonth; m++) {
     const count = (projectsByMonth.get(m) || []).length;
     const pct = count / 3;
-    const idx = count >= 3 ? 1 : 0;
+    // Progressive Productivity index synced 1:1 with in-app calculateEmployeeKPI (1/3 = 33%, 2/3 = 67%, >=3 = 100%)
+    const idx = Math.min(1, count / 3);
     prodJValues.push(idx);
     const cumAvg = prodJValues.reduce((a, b) => a + b, 0) / prodJValues.length;
 
@@ -890,7 +897,8 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
     sheet2.getCell(r2, 7).value = count;
     sheet2.getCell(r2, 8).value = { formula: `G${r2}/F${r2}`, result: pct };
     sheet2.getCell(r2, 8).numFmt = '0%';
-    sheet2.getCell(r2, 9).value = { formula: `IF(G${r2}>=F${r2},1,0)`, result: idx };
+    sheet2.getCell(r2, 9).value = { formula: `MIN(1,G${r2}/F${r2})`, result: idx };
+    sheet2.getCell(r2, 9).numFmt = '0.00';
     sheet2.getCell(r2, 10).value = { formula: `AVERAGE(I${r2})`, result: idx };
     sheet2.getCell(r2, 10).numFmt = '0%';
     sheet2.getCell(r2, 11).value = '';
@@ -899,7 +907,7 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
 
     for (let c = 2; c <= 12; c++) {
       const cell = sheet2.getCell(r2, c);
-      const isRed = idx === 0 && (c === 9 || c === 10);
+      const isRed = idx < 1 && (c === 9 || c === 10);
       cell.font = {
         name: 'Roboto Light',
         size: 11,
@@ -1224,7 +1232,7 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
   let lastFilled3AL: ExcelJS.Cell | null = null;
 
   for (let m = 1; m <= upToMonth; m++) {
-    const mProjects = projectsByMonth.get(m) || [];
+    const mProjects = qualityProjectsByMonth.get(m) || [];
     const monthName = IPP_MONTHS_ID[m - 1];
 
     if (mProjects.length === 0) {
@@ -1398,7 +1406,7 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
     sheet3.getRow(r3).height = 12;
     r3++;
 
-    const mProjects = projectsByMonth.get(m) || [];
+    const mProjects = qualityProjectsByMonth.get(m) || [];
     const monthName = IPP_MONTHS_ID[m - 1];
     const blockStart = r3;
     const indices: number[] = [];

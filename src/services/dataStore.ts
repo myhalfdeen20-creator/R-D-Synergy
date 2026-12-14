@@ -75,6 +75,14 @@ export interface StorageBackend {
   removeItem(key: string): void;
 }
 
+export interface SyncRevisions {
+  revision: string;
+  projectsRev: string;
+  kpisRev: string;
+  yearsRev: string;
+  usersRev: string;
+}
+
 export interface DataStoreAdapter {
   // Query methods (mirrors Firestore where() queries — scoped by year & user)
   listProjects(filter?: ProjectQueryFilter): Promise<Project[]>;
@@ -95,8 +103,10 @@ export interface DataStoreAdapter {
     excludeId?: string
   ): Promise<boolean>;
 
-  /** Quota-friendly 1-row revision watermark check (`GET /api/sync`) for auto-sync */
-  getSyncRevision?(): Promise<string>;
+  /** Quota-friendly revision watermark check (`GET /api/sync`) for auto-sync */
+  getSyncRevision?(year?: string): Promise<string>;
+  /** Granular year & domain-scoped sync watermarks (`GET /api/sync?year=...`) to avoid reloading untouched slices */
+  getSyncRevisions?(year?: string): Promise<SyncRevisions>;
   /** Consumes the sync revision piggybacked on the most recent mutation response (avoids extra GET /api/sync round-trip) */
   consumeLatestMutationRevision?(): string | null;
 
