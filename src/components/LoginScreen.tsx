@@ -91,7 +91,7 @@ export function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
           <HokBenCorporateEmblem size="md" />
           <div className="leading-tight">
             <p className="text-base font-bold tracking-tight text-white">
-              HokBen Corporate
+              SPECIFIC INNOVATION PLATFORM
             </p>
             <p className="text-xs text-stone-300">
               R&amp;D Synergy · Portal Internal

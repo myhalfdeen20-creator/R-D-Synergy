@@ -8,13 +8,17 @@ import {
   MAX_CONCISE_WATCHLIST_ITEMS,
   MAX_PIC_PROJECT_ROWS_PER_SLIDE,
   MAX_TEAM_ROWS_PER_SLIDE,
+  MAX_WATCHLIST_ROWS_NEXT_PAGE,
   MAX_WATCHLIST_ROWS_PER_SLIDE,
   buildDashboardPptReportData,
   buildKpiGapAnatomy,
   buildSlaFourPhaseSummary,
+  formatIdNumber,
+  formatPicDisplayLabel,
   getAllowedHierarchyLevels,
   getAvailableSlideSections,
   paginateRows,
+  paginateWatchlistRows,
 } from './dashboardPptData';
 import {
   PPTX_MIME_TYPE,
@@ -249,7 +253,12 @@ test('pagination splits large watchlist and PIC tables cleanly without dropping 
   });
 
   assert.equal(report.picProjectPages.length, Math.ceil(19 / MAX_PIC_PROJECT_ROWS_PER_SLIDE));
-  assert.equal(report.watchlistPages.length, Math.ceil(19 / MAX_WATCHLIST_ROWS_PER_SLIDE));
+  // Balanced Watchlist pagination: Page 1 holds 8 rows (with 4-card risk strip), Page 2 holds 11 rows => 2 pages, 0 orphans
+  assert.equal(report.watchlistPages.length, 2);
+  assert.deepEqual(
+    report.watchlistPages.map((p) => p.length),
+    [8, 11]
+  );
   assert.equal(
     report.picProjectPages.reduce((sum, page) => sum + page.length, 0),
     19
@@ -511,7 +520,13 @@ test('BOD concise mode caps large watchlist to Top 16 while full mode includes a
   assert.equal(full.watchlistMode, 'full');
   assert.equal(full.watchlistDisplayedCount, 30);
   assert.equal(full.watchlistOmittedCount, 0);
-  assert.equal(full.watchlistPages.length, Math.ceil(30 / MAX_WATCHLIST_ROWS_PER_SLIDE));
+  // 30 rows with balanced Watchlist pagination (8 on Page 1, 11 on Page 2, 11 on Page 3) => 3 pages
+  assert.equal(full.watchlistPages.length, 3);
+  assert.deepEqual(
+    full.watchlistPages.map((p) => p.length),
+    [8, 11, 11]
+  );
+  assert.equal(MAX_WATCHLIST_ROWS_NEXT_PAGE, 11);
   assert.equal(MAX_TEAM_ROWS_PER_SLIDE, 10);
 });
 
@@ -531,9 +546,9 @@ test('generated PPTX XML has HokBen branding, zero draft text, accurate overdue/
       progress: 78,
       steps: SLA_STEPS.map((_, i) => i < 10),
     }),
-    // Overdue past target with all steps completed (100% progress, stageNumber = 0)
+    // Incomplete past-target overdue with 20-char code (must stay in Watchlist untruncated)
     makeProject({
-      id: 'edge-done-steps-overdue',
+      id: 'edge-past-target-overdue',
       kodeProject: 'RTL-LABEXT-01-26-001',
       namaProject: 'Uji Lab Eksternal Tamago',
       section: 'RTL',
@@ -541,6 +556,19 @@ test('generated PPTX XML has HokBen branding, zero draft text, accurate overdue/
       targetPenyelesaian: '2026-03-01', // -40 days from REF_DATE
       status: 'Overdue',
       delayDays: 40,
+      progress: 93,
+      steps: SLA_STEPS.map((_, i) => i < 13),
+    }),
+    // 100%-complete project with stale Overdue status must auto-close to Completed and stay OUT of Watchlist
+    makeProject({
+      id: 'edge-auto-closed-100',
+      kodeProject: 'RTL26-AUTO-01',
+      namaProject: 'Auto Closed Complete Project',
+      section: 'RTL',
+      pic: 'RIFKY',
+      targetPenyelesaian: '2026-02-01',
+      status: 'Overdue',
+      delayDays: 68,
       progress: 100,
       steps: SLA_STEPS.map(() => true),
     }),
@@ -562,6 +590,14 @@ test('generated PPTX XML has HokBen branding, zero draft text, accurate overdue/
     referenceDate: REF_DATE,
   });
 
+  // 100%-complete stale Overdue project must auto-close and be excluded from Watchlist
+  assert.equal(report.stats.completedProjects, 1);
+  assert.equal(report.watchlist.counts.all, 2);
+  assert.equal(
+    report.watchlist.items.some((i) => i.project.kodeProject === 'RTL26-AUTO-01'),
+    false
+  );
+
   const buf = await generateDashboardPptArrayBuffer(report);
   const entries = readZipTextEntries(buf);
   const slideKeys = Array.from(entries.keys())
@@ -581,7 +617,7 @@ test('generated PPTX XML has HokBen branding, zero draft text, accurate overdue/
   // 1. Zero draft/meta wording on visible slides
   assert.doesNotMatch(allSlidesJoined, /editable|siap diedit|tambahkan catatan/i);
 
-  // 2. HokBen corporate branding & red accent present
+  // 2. SPECIFIC INNOVATION PLATFORM branding & red accent present
   assert.ok(allSlidesJoined.includes('PT EKA BOGAINTI (HOKBEN)'), 'Missing HokBen cover brand');
   assert.ok(allSlidesJoined.includes('PT Eka Bogainti (HokBen)'), 'Missing HokBen footer brand');
   assert.ok((entries.get('ppt/slides/slide1.xml') || '').includes('D9232E'), 'Missing HokBen red accent');
@@ -590,12 +626,11 @@ test('generated PPTX XML has HokBen branding, zero draft text, accurate overdue/
   assert.ok(allSlidesJoined.includes('MTPP26-PACKADD-33'), 'Expected untruncated 17-char code');
   assert.ok(allSlidesJoined.includes('RTL-LABEXT-01-26-001'), 'Expected untruncated 20-char code');
 
-  // 4. Accurate Overdue label for future target date & accurate stage label for 100% progress
-  assert.ok(allSlidesJoined.includes('Delay SLA (153h)'), 'Future-target overdue must show Delay SLA (153h)');
-  assert.ok(!allSlidesJoined.includes('Terlambat (18h)'), 'Must never label +18 future days as Terlambat (18h)');
-  assert.ok(allSlidesJoined.includes('Lewat Target (40h)'), 'Past-target overdue must show Lewat Target (40h)');
-  assert.ok(allSlidesJoined.includes('Semua Tahap Selesai'), '100% progress watchlist row must show Semua Tahap Selesai');
-  assert.ok(!allSlidesJoined.includes('Belum dimulai'), '100% progress watchlist row must not show Belum dimulai');
+  // 4. Accurate Overdue label with uniform "hari" units for future & past target dates
+  assert.ok(allSlidesJoined.includes('Delay SLA (153 hari)'), 'Future-target overdue must show Delay SLA (153 hari)');
+  assert.ok(!allSlidesJoined.includes('Terlambat (18 hari)'), 'Must never label +18 future days as Terlambat (18 hari)');
+  assert.ok(allSlidesJoined.includes('Lewat Target (40 hari)'), 'Past-target overdue must show Lewat Target (40 hari)');
+  assert.ok(!allSlidesJoined.includes('RTL26-AUTO-01'), 'Auto-closed 100% project must not leak into Watchlist slides');
 
   // 5. BOD slide order strictly follows getAvailableSlideSections('BOD') (Watchlist before Team Workload)
   const bodKeys = getAvailableSlideSections('BOD').map((s) => s.key);
@@ -959,6 +994,148 @@ test('buildSlaFourPhaseSummary and buildKpiGapAnatomy compute exact hotspot & re
   assert.equal(emptyAnatomy.readinessStatus, 'empty');
   assert.equal(emptyAnatomy.gapToTarget, 80);
 });
+
+test('BOD Executive Audit fixes: zero orphan Watchlist pages, zero Keynote Slide 6 truncation, uniform footer, partial KPI framing, queue vs delay hotspot split, and zero-section filtering', async () => {
+  const dyah = USER_ACCOUNTS.find((u) => u.role === 'Manager R&D')!;
+
+  // 1. Anti-orphan pagination on 57 rows (previously left a 1-row orphan page 8)
+  const items57 = Array.from({ length: 57 }, (_, i) => i + 1);
+  const pages57 = paginateWatchlistRows(items57);
+  assert.equal(pages57.reduce((s, p) => s + p.length, 0), 57);
+  assert.equal(pages57[0].length, 8);
+  assert.ok(
+    pages57[pages57.length - 1].length >= 3,
+    `Expected no <3-row orphan page, got [${pages57.map((p) => p.length).join(', ')}]`
+  );
+
+  // 2. Micro-formatters: thousand separators & uniform Nama (KODE)
+  assert.equal(formatIdNumber(2335), '2.335');
+  assert.equal(formatPicDisplayLabel('FINAN', 'FINAN'), 'Finan (FINAN)');
+  assert.equal(formatPicDisplayLabel('Yudi Pratama', 'YUDI'), 'Yudi Pratama (YUDI)');
+
+  // 3. Partial KPI (0% review completion) & Split Queue vs Delay Hotspot scenario
+  const auditProjects: Project[] = [
+    // Completed project with NO Benefit/Sensoric review -> 0% qualitative review completion
+    makeProject({
+      id: 'kpi-unreviewed',
+      kodeProject: 'MTPP26-01',
+      section: 'MTPP',
+      pic: 'YUDI',
+      status: 'Completed',
+      progress: 100,
+      targetPenyelesaian: '2026-03-10',
+      steps: SLA_STEPS.map(() => true),
+      actualDates: { 0: '2026-01-05', 13: '2026-03-08' },
+      benefitResult: '',
+      sensoricResult: '',
+    }),
+    // 1 active project stuck at Stage 7 (T7-9) with heavy 20-day delay -> Delay Hotspot = T7-9
+    makeProject({
+      id: 'delay-hot-t7',
+      kodeProject: 'NPL26-01',
+      section: 'NPL',
+      pic: 'JAFAR',
+      status: 'Overdue',
+      progress: 45,
+      delayDays: 20,
+      targetPenyelesaian: '2026-03-20',
+      steps: SLA_STEPS.map((_, i) => i < 6),
+      targetDates: { 5: '2026-02-02' },
+      actualDates: { 5: '2026-03-02' }, // 20 working days late on Stage 6 / Stage 7 area
+    }),
+    // 3 active projects queued in T10-14 with tiny delay -> Queue Hotspot = T10-14
+    ...Array.from({ length: 3 }, (_, idx) =>
+      makeProject({
+        id: `queue-hot-t10-${idx}`,
+        kodeProject: `IMP26-0${idx + 1}`,
+        section: 'IMP',
+        pic: 'FINAN',
+        status: 'On-Going',
+        progress: 75,
+        delayDays: 0,
+        targetPenyelesaian: '2026-04-20',
+        steps: SLA_STEPS.map((_, i) => i < 10),
+        targetDates: { 9: '2026-03-10' },
+        actualDates: { 9: '2026-03-11' }, // 1 working day delay
+      })
+    ),
+  ];
+
+  const keynoteWithAppendix = buildDashboardPptReportData({
+    currentUser: dyah,
+    accessibleSections: getAccessibleSections(dyah),
+    projects: auditProjects,
+    manualKPIs: {}, // 0% support data too
+    teamUsers: USER_ACCOUNTS,
+    selectedYear: '2026',
+    hierarchyLevel: 'BOD',
+    targetSection: 'All',
+    targetPic: 'All',
+    periodFilter: 'FULL_YEAR',
+    scopeFilter: 'ALL',
+    kpiTrendMode: 'cumulative',
+    presentationStyle: 'keynote',
+    includeKeynoteAppendix: true,
+    referenceDate: REF_DATE,
+  });
+
+  // Action Plan must NOT blame Benefit Result performance when review completion is 0%
+  const allActionCopy = keynoteWithAppendix.actionPlanBlocks
+    .map((b) => `${b.title} ${b.keynoteTitle || ''} ${b.keynoteTakeaway || ''} ${b.bullets.join(' ')}`)
+    .join(' ');
+  assert.ok(
+    allActionCopy.includes('Skor Parsial') || allActionCopy.includes('belum terinput') || allActionCopy.includes('review'),
+    'Expected incomplete-review KPI narrative to highlight missing review inputs'
+  );
+  assert.ok(
+    !allActionCopy.includes('capaian 0%'),
+    'Must not misframe 0% unreviewed KPI inputs as Benefit Result failure (capaian 0%)'
+  );
+
+  // Build PPTX and inspect XML
+  const buf = await generateDashboardPptArrayBuffer(keynoteWithAppendix);
+  const entries = readZipTextEntries(buf);
+  const slideKeys = Array.from(entries.keys())
+    .filter((k) => /^ppt\/slides\/slide\d+\.xml$/.test(k))
+    .sort((a, b) => Number(a.match(/\d+/)![0]) - Number(b.match(/\d+/)![0]));
+
+  const slide1Text = Array.from((entries.get('ppt/slides/slide1.xml') || '').matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g))
+    .map((m) => m[1])
+    .join(' ');
+  const slide5Text = Array.from((entries.get('ppt/slides/slide5.xml') || '').matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g))
+    .map((m) => m[1])
+    .join(' ');
+  const slide6Text = Array.from((entries.get('ppt/slides/slide6.xml') || '').matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g))
+    .map((m) => m[1])
+    .join(' ');
+  const allSlidesText = slideKeys
+    .map((k) =>
+      Array.from((entries.get(k) || '').matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g))
+        .map((m) => m[1])
+        .join(' ')
+    )
+    .join('\n');
+
+  // Cover includes cut-off date
+  assert.ok(slide1Text.includes('CUT-OFF DATA'), 'Keynote Cover must include CUT-OFF DATA label');
+  assert.ok(slide1Text.includes(keynoteWithAppendix.generatedDateLabel), 'Keynote Cover must include cut-off date');
+
+  // Keynote Slide 5 labels incomplete review score as SKOR PARSIAL
+  assert.ok(slide5Text.includes('SKOR PARSIAL'), 'Keynote Slide 5 must label unreviewed score as SKOR PARSIAL');
+
+  // Keynote Slide 6 has ZERO mid-word ellipsis truncation
+  assert.ok(!slide6Text.includes('…'), `Keynote Slide 6 must not truncate text with ellipsis: ${slide6Text}`);
+
+  // Uniform footer across Keynote + Appendix (never "R&D Synergy 2.0")
+  assert.ok(!allSlidesText.includes('R&amp;D Synergy 2.0') && !allSlidesText.includes('R&D Synergy 2.0'), 'Footer must be uniform R&D Synergy across all slides');
+
+  // Zero-project sections (LAB, ADM, RTL) noted in Scorecard footnote, and Scorecard hides 0-project table rows
+  assert.ok(allSlidesText.includes('Section tanpa project pada periode ini:'), 'Scorecard must summarize 0-project sections in footnote');
+
+  // Uniform Nama (KODE) for all-caps PIC like FINAN
+  assert.ok(allSlidesText.includes('Finan (FINAN)'), 'PIC display must normalize FINAN to Finan (FINAN)');
+});
+
 
 
 

@@ -231,7 +231,8 @@ export function Dashboard({
             selectedYear,
             accessibleSections,
             undefined,
-            periodFilter
+            periodFilter,
+            teamUsers
           )
         : [],
     [
@@ -242,6 +243,7 @@ export function Dashboard({
       selectedYear,
       accessibleSections,
       periodFilter,
+      teamUsers,
     ]
   );
 

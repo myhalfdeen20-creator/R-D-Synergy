@@ -89,7 +89,7 @@ export function Sidebar({
                 R&amp;D Synergy
               </span>
               <span className="block text-[10px] font-medium text-slate-500 truncate">
-                HokBen Corporate
+                SPECIFIC INNOVATION PLATFORM
               </span>
             </div>
           </div>

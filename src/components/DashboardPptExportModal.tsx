@@ -99,8 +99,9 @@ export function DashboardPptExportModal({
   const [watchlistMode, setWatchlistMode] = useState<PptWatchlistMode>(() =>
     getDefaultHierarchyLevel(currentUser.role) === 'BOD' ? 'concise' : 'full'
   );
-  const [presentationStyle, setPresentationStyle] =
-    useState<PptPresentationStyle>('boardroom');
+  const [presentationStyle, setPresentationStyle] = useState<PptPresentationStyle>(() =>
+    getDefaultHierarchyLevel(currentUser.role) === 'BOD' ? 'keynote' : 'boardroom'
+  );
   const [includeKeynoteAppendix, setIncludeKeynoteAppendix] = useState<boolean>(true);
   const [includedSections, setIncludedSections] = useState<Record<PptSlideSectionKey, boolean>>(
     () => getDefaultSlideSelection(getDefaultHierarchyLevel(currentUser.role))
@@ -165,6 +166,7 @@ export function DashboardPptExportModal({
     setScopeFilter(initialScope);
     setKpiTrendMode(initialKpiTrendMode);
     setWatchlistMode(nextLevel === 'BOD' ? 'concise' : 'full');
+    setPresentationStyle(nextLevel === 'BOD' ? 'keynote' : 'boardroom');
     setIncludedSections(getDefaultSlideSelection(nextLevel));
     setExportError('');
     setExportedFile('');
@@ -273,6 +275,7 @@ export function DashboardPptExportModal({
   const handleHierarchyChange = (nextLevel: PptHierarchyLevel) => {
     setHierarchyLevel(nextLevel);
     setWatchlistMode(nextLevel === 'BOD' ? 'concise' : 'full');
+    setPresentationStyle(nextLevel === 'BOD' ? 'keynote' : 'boardroom');
     setIncludedSections(getDefaultSlideSelection(nextLevel));
     setExportError('');
     setExportedFile('');

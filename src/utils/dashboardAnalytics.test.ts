@@ -407,3 +407,64 @@ test('buildExecutiveSummaryInsight produces plain-language Indonesian summary fo
   assert.match(healthySummary.detail, /1 dari 1 project selesai/);
 });
 
+test('BOD Audit: buildSectionHealthScorecard matches buildTeamWorkloadMatrix PIC count & avg KPI 1:1 and tracks overdueTargetDays', () => {
+  const refDate = new Date('2026-04-10T00:00:00Z');
+  const projects = [
+    // RTL project collaborated by RIFKY (RTL) + YUDI (MTPP primary) -> YUDI must NOT be double-counted into RTL PIC count
+    makeProject({
+      id: 'rtl-1',
+      section: 'RTL',
+      pic: 'RIFKY, YUDI',
+      status: 'Overdue',
+      progress: 60,
+      delayDays: 12,
+      targetPenyelesaian: '2026-03-01', // 40 calendar days past refDate
+      steps: SLA_STEPS.map((_, i) => i < 8),
+    }),
+    makeProject({
+      id: 'mtpp-1',
+      section: 'MTPP',
+      pic: 'YUDI',
+      status: 'Completed',
+      progress: 100,
+      delayDays: 0,
+      targetPenyelesaian: '2026-03-15',
+      steps: SLA_STEPS.map(() => true),
+      benefitResult: 'Accepted',
+      sensoricResult: 'Accepted',
+    }),
+  ];
+
+  const workload = buildTeamWorkloadMatrix(projects, {}, '2026', USER_ACCOUNTS, refDate);
+  const scorecard = buildSectionHealthScorecard(
+    projects,
+    {},
+    '2026',
+    ['All'],
+    refDate,
+    'FULL_YEAR',
+    USER_ACCOUNTS,
+    workload
+  );
+
+  const totalScorecardPics = scorecard.reduce((sum, s) => sum + s.activePicCount, 0);
+  assert.equal(totalScorecardPics, workload.length);
+
+  const rtlRow = scorecard.find((s) => s.section === 'RTL')!;
+  const rtlWorkloadPics = workload.filter((w) => w.section === 'RTL');
+  assert.equal(rtlRow.activePicCount, rtlWorkloadPics.length);
+  assert.equal(rtlRow.workingPicCount, 1);
+  assert.equal(rtlRow.activeDelayDays, 12);
+  assert.equal(rtlRow.overdueTargetDays, 40);
+  const expectedRtlAvgKpi =
+    rtlWorkloadPics.length > 0
+      ? Number(
+          (
+            rtlWorkloadPics.reduce((s, r) => s + r.kpiYtd, 0) / rtlWorkloadPics.length
+          ).toFixed(1)
+        )
+      : 0;
+  assert.equal(rtlRow.avgKpiYtd, expectedRtlAvgKpi);
+});
+
+

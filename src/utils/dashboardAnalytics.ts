@@ -717,8 +717,10 @@ export interface SectionHealthRow {
   completionRate: number;
   onTimeSlaRate: number;
   activeDelayDays: number;
+  overdueTargetDays: number;
   avgKpiYtd: number;
   activePicCount: number;
+  workingPicCount: number;
 }
 
 export function buildSectionHealthScorecard(
@@ -727,11 +729,31 @@ export function buildSectionHealthScorecard(
   selectedYear: string,
   accessibleSections: Section[],
   referenceDate: Date = new Date(),
-  period: DashboardPeriodFilter = 'FULL_YEAR'
+  period: DashboardPeriodFilter = 'FULL_YEAR',
+  teamUsers: UserAccount[] = [],
+  precomputedWorkload?: TeamWorkloadRow[]
 ): SectionHealthRow[] {
   const sectionsToInclude: WorkSection[] = accessibleSections.includes('All')
     ? WORK_SECTIONS
     : WORK_SECTIONS.filter((s) => accessibleSections.includes(s));
+
+  // Single source of truth for PIC ownership & YTD KPI per section (eliminates cross-section double counting)
+  const workloadRows =
+    precomputedWorkload ??
+    buildTeamWorkloadMatrix(
+      projects,
+      manualKPIs,
+      selectedYear,
+      teamUsers,
+      referenceDate,
+      period
+    );
+
+  const refUtc = Date.UTC(
+    referenceDate.getUTCFullYear(),
+    referenceDate.getUTCMonth(),
+    referenceDate.getUTCDate()
+  );
 
   return sectionsToInclude.map((section) => {
     const secProjects = projects.filter((p) => p.section === section);
@@ -740,8 +762,7 @@ export function buildSectionHealthScorecard(
     let overdueCount = 0;
     let holdCancelCount = 0;
     let activeDelayDays = 0;
-
-    const pics = new Set<string>();
+    let overdueTargetDays = 0;
 
     secProjects.forEach((p) => {
       const status = getEffectiveProjectStatus(p, referenceDate);
@@ -751,28 +772,29 @@ export function buildSectionHealthScorecard(
       else if (status === 'Overdue') {
         overdueCount += 1;
         activeDelayDays += delay;
+        if (p.targetPenyelesaian && isValidISODate(p.targetPenyelesaian)) {
+          const targetUtc = new Date(`${p.targetPenyelesaian.trim().slice(0, 10)}T00:00:00Z`).getTime();
+          if (targetUtc < refUtc) {
+            overdueTargetDays += Math.round((refUtc - targetUtc) / (1000 * 60 * 60 * 24));
+          }
+        }
       } else if (status === 'Hold/Cancel') {
         holdCancelCount += 1;
       }
-
-      extractPICs(p.pic).forEach((pic) => {
-        if (pic && pic !== 'TBD') pics.add(pic);
-      });
     });
 
-    const picArray = Array.from(pics);
-    const { latestScore } =
-      picArray.length > 0
-        ? buildKPITrendSeries(
-            secProjects,
-            manualKPIs,
-            selectedYear,
-            picArray,
-            'cumulative',
-            referenceDate,
-            period
+    const sectionWorkloadRows = workloadRows.filter((row) => row.section === section);
+    const activePicCount = sectionWorkloadRows.length;
+    const workingPicCount = sectionWorkloadRows.filter((row) => row.activeCount > 0).length;
+    const avgKpiYtd =
+      sectionWorkloadRows.length > 0
+        ? Number(
+            (
+              sectionWorkloadRows.reduce((sum, row) => sum + row.kpiYtd, 0) /
+              sectionWorkloadRows.length
+            ).toFixed(1)
           )
-        : { latestScore: 0 };
+        : 0;
 
     return {
       section,
@@ -787,8 +809,10 @@ export function buildSectionHealthScorecard(
           : 0,
       onTimeSlaRate: calculateOverallSLACompliance(secProjects, referenceDate),
       activeDelayDays,
-      avgKpiYtd: latestScore,
-      activePicCount: picArray.length,
+      overdueTargetDays,
+      avgKpiYtd,
+      activePicCount,
+      workingPicCount,
     };
   });
 }

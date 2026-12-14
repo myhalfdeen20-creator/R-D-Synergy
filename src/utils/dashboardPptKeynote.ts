@@ -59,18 +59,18 @@ function clipText(text: string, maxLen: number): string {
 function formatKeynoteOverdueTag(item: WatchlistItem): string {
   if (item.primaryCategory === 'overdue') {
     if (item.daysUntilTarget !== null && item.daysUntilTarget < 0) {
-      return `! Lewat ${Math.abs(item.daysUntilTarget)}h`;
+      return `! Lewat ${Math.abs(item.daysUntilTarget)} hari`;
     }
     const d =
       item.project.delayDays > 0
-        ? `${item.project.delayDays}h`
+        ? `${item.project.delayDays} hari`
         : item.shiftDays > 0
-        ? `+${item.shiftDays}h`
+        ? `+${item.shiftDays} hari`
         : 'SLA';
     return `! Delay ${d}`;
   }
   if (item.primaryCategory === 'dueSoon') {
-    return `◷ ${item.daysUntilTarget ?? 0}h lagi`;
+    return `◷ ${item.daysUntilTarget ?? 0} hari lagi`;
   }
   if (item.primaryCategory === 'extended') {
     return `↻ Extend ${item.extendCount || 1}x`;
@@ -79,16 +79,16 @@ function formatKeynoteOverdueTag(item: WatchlistItem): string {
 }
 
 /**
- * Condenses an action plan bullet into a punchy 1-line Keynote takeaway (<= 74 chars)
- * while full multi-bullet details are always preserved inside Speaker Notes.
+ * Fallback concise Keynote takeaway if a custom block omits `keynoteTakeaway`
+ * (never truncates mid-word with ellipsis).
  */
 function condenseKeynotePillarPoint(text: string): string {
   const clean = (text || '').replace(/\s+/g, ' ').trim();
   if (!clean) return 'Tindak lanjuti bersama tim terkait sesuai target jadwal.';
-  // Take first sentence / clause before semicolon or em-dash if long
-  const firstClause = clean.split(/[;—]/)[0].trim();
-  const candidate = firstClause.length >= 24 ? firstClause : clean;
-  return clipText(candidate, 74);
+  const firstSentence = clean.split(/[.]/)[0].trim();
+  const words = firstSentence.split(/\s+/);
+  if (words.length <= 15) return `${firstSentence}.`;
+  return `${words.slice(0, 14).join(' ')}.`;
 }
 
 function addKeynoteFooter(
@@ -155,19 +155,19 @@ function buildKeynoteCoverSlide(
   slide.background = { color: K_COLORS.stageDark };
   addTopBrandRibbon(pptx, slide, false);
 
-  // Official HokBen Logo + Brand Lockup
+  // Brand Logo + Brand Lockup
   slide.addImage({
     data: HOKBEN_LOGO_PNG_DATA_URI,
     x: MARGIN_X,
-    y: 0.84,
-    w: 0.58,
-    h: 0.58,
+    y: 0.86,
+    w: 1.12,
+    h: 0.5,
   });
 
   slide.addText('PT EKA BOGAINTI (HOKBEN)  ·  R&D SYNERGY', {
-    x: MARGIN_X + 0.74,
-    y: 0.98,
-    w: 9.0,
+    x: MARGIN_X + 1.3,
+    y: 0.96,
+    w: 8.5,
     h: 0.32,
     fontFace: FONT_DISPLAY,
     fontSize: 11.5,
@@ -224,9 +224,10 @@ function buildKeynoteCoverSlide(
   });
 
   const metaCols = [
-    { label: 'PERIODE', value: report.periodRangeText, x: MARGIN_X, w: 3.6 },
-    { label: 'DISUSUN OLEH', value: report.presenterName, x: MARGIN_X + 3.9, w: 3.8 },
-    { label: 'AUDIENS', value: report.meta.audienceLabel, x: MARGIN_X + 8.0, w: 3.63 },
+    { label: 'PERIODE', value: report.periodRangeText, x: MARGIN_X, w: 2.75 },
+    { label: 'CUT-OFF DATA', value: report.generatedDateLabel, x: MARGIN_X + 2.95, w: 2.75 },
+    { label: 'DISUSUN OLEH', value: report.presenterName, x: MARGIN_X + 5.9, w: 2.75 },
+    { label: 'AUDIENS', value: report.meta.audienceLabel, x: MARGIN_X + 8.85, w: 2.78 },
   ];
 
   metaCols.forEach((col) => {
@@ -242,13 +243,13 @@ function buildKeynoteCoverSlide(
       charSpacing: 0.8,
       margin: 0,
     });
-    slide.addText(clipText(col.value, 32), {
+    slide.addText(col.value, {
       x: col.x,
       y: 6.16,
       w: col.w,
-      h: 0.45,
+      h: 0.52,
       fontFace: FONT_BODY,
-      fontSize: 14.5,
+      fontSize: 14,
       bold: true,
       color: K_COLORS.inkOnDark,
       valign: 'top',
@@ -1032,7 +1033,7 @@ function buildKeynoteChallengeDarkSlide(
   const { counts, scheduleCreep } = report.watchlist;
   const topStage = report.topBottlenecks[0];
 
-  slide.addText('03. TANTANGAN  ·  RISIKO & BOTTLENECK', {
+  slide.addText('03. TANTANGAN  ·  RISIKO', {
     x: MARGIN_X,
     y: 0.46,
     w: CONTENT_W,
@@ -1105,7 +1106,7 @@ function buildKeynoteChallengeDarkSlide(
     }
   );
 
-  slide.addText(`≤14h: ${counts.dueSoon}  ·  Extend YTD: ${scheduleCreep.extendedProjectsCount}`, {
+  slide.addText(`≤14 hari: ${counts.dueSoon}  ·  Extend YTD: ${scheduleCreep.extendedProjectsCount}`, {
     x: MARGIN_X,
     y: 4.12,
     w: 4.25,
@@ -1131,7 +1132,7 @@ function buildKeynoteChallengeDarkSlide(
   const topRisks = report.watchlist.items.slice(0, 3);
 
   slide.addText(
-    topRisks.length > 0 ? 'TOP 3 ESKALASI KRITIS' : 'STATUS KENDALI JADWAL',
+    topRisks.length > 0 ? 'TOP 3 ESKALASI' : 'STATUS KENDALI JADWAL',
     {
       x: rightX,
       y: 1.76,
@@ -1241,11 +1242,20 @@ function buildKeynoteChallengeDarkSlide(
     })
     .join('\n');
 
+  const queueHotspotPhase = report.slaFourPhases.find((p) => p.isHotspot);
+  const delayHotspotPhase = report.slaFourPhases.find((p) => p.isDelayHotspot);
+
   slide.addNotes(
     `Slide 04 — Fokus Tantangan & Bottleneck:\n` +
-      `- Total ${counts.all} project aktif dalam watchlist (${counts.overdue} terlambat, ${counts.dueSoon} jatuh tempo ≤14 hari, ${counts.extended} extend aktif; Total Extend YTD ${scheduleCreep.extendedProjectsCount} project, rata-rata geser +${scheduleCreep.avgShiftDays}h).\n` +
+      `- Total ${counts.all} project aktif dalam watchlist (${counts.overdue} terlambat, ${counts.dueSoon} jatuh tempo ≤14 hari, ${counts.extended} extend aktif; Total Extend YTD ${scheduleCreep.extendedProjectsCount} project, rata-rata geser +${scheduleCreep.avgShiftDays} hari).\n` +
+      (queueHotspotPhase
+        ? `- Hotspot Volume Antrean: Fase ${queueHotspotPhase.stageRange} (${queueHotspotPhase.title}) — ${queueHotspotPhase.activeQueueCount} antrean aktif.\n`
+        : '') +
+      (delayHotspotPhase
+        ? `- Hotspot Durasi Delay: Fase ${delayHotspotPhase.stageRange} (${delayHotspotPhase.title}) — rata-rata delay +${delayHotspotPhase.avgDelayWorkingDays} hari kerja.\n`
+        : '') +
       (topStage
-        ? `- Bottleneck utama: Tahap ${topStage.stageNumber} (${topStage.stageName}) — ${topStage.activeWaitingCount} antrean aktif${topStage.avgDelayWorkingDays > 0 ? `, rata-rata delay ${topStage.avgDelayWorkingDays} hari kerja` : ''}.\n`
+        ? `- Detail tahap teratas: Tahap ${topStage.stageNumber} (${topStage.stageName}) — ${topStage.activeWaitingCount} antrean aktif${topStage.avgDelayWorkingDays > 0 ? `, rata-rata delay ${topStage.avgDelayWorkingDays} hari kerja` : ''}.\n`
         : '') +
       (riskNotes ? `\nRincian 3 Eskalasi Teratas:\n${riskNotes}\n` : '') +
       `\nDaftar lengkap tersedia pada slide Lampiran Data di belakang presentasi.`
@@ -1293,7 +1303,7 @@ function buildKeynoteKpiTrajectorySlide(
   const headline = isZeroProjectEmpty
     ? 'Belum ada data skor KPI pada periode ini.'
     : hasIncompleteKpiInputs
-    ? `KPI sementara ${report.trendSeries.latestScore.toFixed(1)} — kelengkapan data jadi kunci.`
+    ? `KPI parsial ${report.trendSeries.latestScore.toFixed(1)} — review KPI belum lengkap.`
     : scoreDelta >= 0
     ? `✓ Skor KPI ${report.trendSeries.latestScore.toFixed(1)}, melampaui target ideal 80.0.`
     : `Skor KPI ${report.trendSeries.latestScore.toFixed(1)}, terpaut ${Math.abs(scoreDelta)} poin dari 80.0.`;
@@ -1387,19 +1397,24 @@ function buildKeynoteKpiTrajectorySlide(
     });
   }
 
-  // Right Top: Bold KPI Numeral + Compact #1 Lever
-  slide.addText(`SKOR TERKINI (${refMonthId.toUpperCase()})`, {
-    x: sideX,
-    y: 1.82,
-    w: sideW,
-    h: 0.26,
-    fontFace: FONT_DISPLAY,
-    fontSize: 11,
-    bold: true,
-    color: K_COLORS.inkMuted,
-    charSpacing: 0.7,
-    margin: 0,
-  });
+  // Right Top: Bold KPI Numeral + Accurate Focus Lever
+  slide.addText(
+    hasIncompleteKpiInputs
+      ? `SKOR PARSIAL (${refMonthId.toUpperCase()})`
+      : `SKOR TERKINI (${refMonthId.toUpperCase()})`,
+    {
+      x: sideX,
+      y: 1.82,
+      w: sideW,
+      h: 0.26,
+      fontFace: FONT_DISPLAY,
+      fontSize: 11,
+      bold: true,
+      color: hasIncompleteKpiInputs ? K_COLORS.amber : K_COLORS.inkMuted,
+      charSpacing: 0.7,
+      margin: 0,
+    }
+  );
 
   slide.addText(report.trendSeries.latestScore.toFixed(1), {
     x: sideX,
@@ -1413,24 +1428,35 @@ function buildKeynoteKpiTrajectorySlide(
       ? K_COLORS.inkMuted
       : report.trendSeries.latestScore >= 80
       ? K_COLORS.emerald
+      : hasIncompleteKpiInputs
+      ? K_COLORS.amber
       : K_COLORS.brandRed,
     margin: 0,
   });
 
-  const leverLine =
-    !isZeroProjectEmpty && weakest
-      ? `Tuas #1: ${clipText(weakest.label.replace(`(${report.kpiAudit.referenceMonthName})`, `(${refMonthId})`), 18)} (${weakest.avgAch}%)`
-      : 'Menunggu evaluasi KPI';
+  const isWeakestMissingInput =
+    Boolean(weakest) &&
+    ((weakest.key === 'benefit' && report.kpiAudit.missingBenefitCount > 0) ||
+      (weakest.key === 'sensoric' && report.kpiAudit.missingSensoricCount > 0) ||
+      (weakest.category === 'Support' && report.kpiAudit.missingSupportEmployees.length > 0));
+
+  const leverLine = isZeroProjectEmpty
+    ? 'Menunggu evaluasi KPI'
+    : hasIncompleteKpiInputs && isWeakestMissingInput
+    ? 'Prioritas: Tutup Input Review KPI'
+    : weakest
+    ? `Fokus #1: ${clipText(weakest.label.replace(`(${report.kpiAudit.referenceMonthName})`, `(${refMonthId})`), 22)} (${weakest.avgAch}%)`
+    : 'Menunggu evaluasi KPI';
 
   slide.addText(leverLine, {
     x: sideX,
     y: 3.04,
     w: sideW,
-    h: 0.36,
+    h: 0.38,
     fontFace: FONT_BODY,
-    fontSize: 14,
+    fontSize: 13.5,
     bold: true,
-    color: K_COLORS.inkSecondary,
+    color: hasIncompleteKpiInputs && isWeakestMissingInput ? K_COLORS.amber : K_COLORS.inkSecondary,
     margin: 0,
   });
 
@@ -1512,7 +1538,7 @@ function buildKeynoteClosingSlide(
 
   report.actionPlanBlocks.slice(0, 3).forEach((block, idx) => {
     const cx = MARGIN_X + idx * (colW + colGap);
-    const cleanTitle = clipText(block.title.replace(/^\d+\.\s*/, ''), 28);
+    const cleanTitle = block.keynoteTitle || block.title.replace(/^\d+\.\s*/, '');
 
     if (idx > 0) {
       slide.addShape(pptx.ShapeType.line, {
@@ -1546,20 +1572,22 @@ function buildKeynoteClosingSlide(
       bold: true,
       color: K_COLORS.inkOnDark,
       valign: 'top',
+      wrap: true,
       margin: 0,
     });
 
-    // Single concise, projector-legible executive takeaway per pillar (full bullets in Speaker Notes)
-    const crispAction = condenseKeynotePillarPoint(block.bullets[0] || '');
+    // Dedicated whole-sentence Keynote takeaway (zero mid-word truncation; full bullets in Speaker Notes)
+    const crispAction = block.keynoteTakeaway || condenseKeynotePillarPoint(block.bullets[0] || '');
     slide.addText(crispAction, {
       x: cx,
       y: 3.68,
       w: colW,
-      h: 1.9,
+      h: 1.95,
       fontFace: FONT_BODY,
       fontSize: 14.5,
       color: K_COLORS.inkOnDarkBody,
       valign: 'top',
+      wrap: true,
       margin: 0,
     });
   });
@@ -1576,9 +1604,9 @@ function buildKeynoteClosingSlide(
   slide.addImage({
     data: HOKBEN_LOGO_PNG_DATA_URI,
     x: MARGIN_X,
-    y: 6.18,
-    w: 0.44,
-    h: 0.44,
+    y: 6.2,
+    w: 0.88,
+    h: 0.39,
   });
 
   const closingFooterMsg =
@@ -1587,9 +1615,9 @@ function buildKeynoteClosingSlide(
       : `Terima kasih  ·  ${report.presenterName}`;
 
   slide.addText(closingFooterMsg, {
-    x: MARGIN_X + 0.58,
-    y: 6.22,
-    w: CONTENT_W - 0.58,
+    x: MARGIN_X + 1.04,
+    y: 6.21,
+    w: CONTENT_W - 1.04,
     h: 0.38,
     fontFace: FONT_BODY,
     fontSize: 14.5,
@@ -1627,9 +1655,9 @@ function buildKeynoteAppendixDividerSlide(
   slide.addImage({
     data: HOKBEN_LOGO_PNG_DATA_URI,
     x: MARGIN_X,
-    y: 1.38,
-    w: 0.52,
-    h: 0.52,
+    y: 1.4,
+    w: 1.08,
+    h: 0.48,
   });
 
   slide.addText('LAMPIRAN DATA  ·  SESI TANYA-JAWAB', {

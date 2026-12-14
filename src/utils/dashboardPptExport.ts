@@ -2,6 +2,8 @@ import PptxGenJS from 'pptxgenjs';
 import {
   DashboardPptReportData,
   PicProjectDetailRow,
+  formatIdNumber,
+  formatPicDisplayLabel,
   getAvailableSlideSections,
   toIndonesianShortMonth,
 } from './dashboardPptData';
@@ -35,7 +37,7 @@ const COLORS = {
   textOnDark: 'F8FAFC',
   textOnDarkMuted: 'CBD5E1',
 
-  // HokBen Corporate Brand palette
+  // SPECIFIC INNOVATION PLATFORM Brand palette
   brandRed: 'D9232E',
   brandRedDark: 'B91C26',
   brandRedSoft: 'FEF2F2',
@@ -108,16 +110,16 @@ function watchlistCategoryLabel(item: WatchlistItem): { label: string; color: st
     case 'overdue': {
       if (item.daysUntilTarget !== null && item.daysUntilTarget < 0) {
         return {
-          label: `Lewat Target (${Math.abs(item.daysUntilTarget)}h)`,
+          label: `Lewat Target (${formatIdNumber(Math.abs(item.daysUntilTarget))} hari)`,
           color: COLORS.rose,
           fill: COLORS.roseBg,
         };
       }
       const delayInfo =
         item.project.delayDays > 0
-          ? `${item.project.delayDays}h`
+          ? `${formatIdNumber(item.project.delayDays)} hari`
           : item.shiftDays > 0
-          ? `+${item.shiftDays}h`
+          ? `+${formatIdNumber(item.shiftDays)} hari`
           : 'SLA';
       return {
         label: `Delay SLA (${delayInfo})`,
@@ -127,13 +129,13 @@ function watchlistCategoryLabel(item: WatchlistItem): { label: string; color: st
     }
     case 'dueSoon':
       return {
-        label: `Jatuh Tempo (${item.daysUntilTarget ?? 0}h lagi)`,
+        label: `Jatuh Tempo (${item.daysUntilTarget ?? 0} hari lagi)`,
         color: COLORS.amber,
         fill: COLORS.amberBg,
       };
     case 'extended':
       return {
-        label: `Extend (${item.extendCount || 1}x${item.shiftDays > 0 ? ` · +${item.shiftDays}h` : ''})`,
+        label: `Extend (${item.extendCount || 1}x${item.shiftDays > 0 ? ` · +${formatIdNumber(item.shiftDays)} hari` : ''})`,
         color: COLORS.brandGoldDark,
         fill: COLORS.brandGoldSoft,
       };
@@ -166,7 +168,7 @@ function addSlideChrome(
 ) {
   slide.background = { color: COLORS.bgCanvas };
 
-  // HokBen corporate twin top brand line (Red + Gold)
+  // SPECIFIC INNOVATION PLATFORM twin top brand line (Red + Gold)
   slide.addShape(pptx.ShapeType.rect, {
     x: 0,
     y: 0,
@@ -253,8 +255,13 @@ function addSlideChrome(
     line: { color: COLORS.border, width: 0.75 },
   });
 
+  const footerBrand =
+    report.presentationStyle === 'keynote'
+      ? 'PT Eka Bogainti (HokBen) · R&D Synergy'
+      : 'PT Eka Bogainti (HokBen) · R&D Synergy 2.0';
+
   slide.addText(
-    `PT Eka Bogainti (HokBen) · R&D Synergy 2.0  ·  ${report.scopeLabel}  ·  ${report.scopeFilterLabel}`,
+    `${footerBrand}  ·  ${report.scopeLabel}  ·  ${report.scopeFilterLabel}`,
     {
       x: MARGIN_X,
       y: 7.11,
@@ -395,19 +402,19 @@ function buildCoverSlide(
     line: { color: '333842', width: 1 },
   });
 
-  // Left Top: Official HokBen Logo + Brand Header
+  // Left Top: Brand Logo + Brand Header
   slide.addImage({
     data: HOKBEN_LOGO_PNG_DATA_URI,
     x: 0.65,
-    y: 0.72,
-    w: 0.54,
-    h: 0.54,
+    y: 0.74,
+    w: 1.05,
+    h: 0.47,
   });
 
   slide.addText('PT EKA BOGAINTI (HOKBEN)  ·  R&D SYNERGY 2.0', {
-    x: 1.32,
-    y: 0.85,
-    w: 6.8,
+    x: 1.85,
+    y: 0.84,
+    w: 6.25,
     h: 0.28,
     fontFace: FONT_BODY,
     fontSize: 10.5,
@@ -524,14 +531,14 @@ function buildCoverSlide(
   const coverMetrics = [
     {
       label: 'Total Project',
-      value: `${report.stats.totalProjects}`,
-      sub: `Main ${report.mainCount} · Additional ${report.additionalCount}`,
+      value: formatIdNumber(report.stats.totalProjects),
+      sub: `Main ${formatIdNumber(report.mainCount)} · Additional ${formatIdNumber(report.additionalCount)}`,
       accent: COLORS.textOnDark,
     },
     {
       label: 'Tingkat Penyelesaian',
       value: `${report.stats.completedPercentage}%`,
-      sub: `${report.stats.completedProjects} selesai · ${report.stats.ongoingProjects + report.stats.overdueProjects} aktif`,
+      sub: `${formatIdNumber(report.stats.completedProjects)} selesai · ${formatIdNumber(report.stats.ongoingProjects + report.stats.overdueProjects)} aktif`,
       accent: '34D399',
     },
     {
@@ -543,7 +550,7 @@ function buildCoverSlide(
     {
       label: 'Skor KPI & Risiko',
       value: `${report.trendSeries.latestScore.toFixed(1)}`,
-      sub: `Target 80.0 · ${report.watchlist.counts.overdue} terlambat · ${report.watchlist.counts.dueSoon} ≤14h`,
+      sub: `Target 80.0 · ${report.watchlist.counts.overdue} terlambat · ${report.watchlist.counts.dueSoon} ≤14 hari`,
       accent: report.trendSeries.latestScore >= 80 ? '34D399' : 'FBBF24',
     },
   ];
@@ -643,9 +650,9 @@ function buildExecutiveSummarySlide(
     w: cardW,
     h: cardH,
     label: 'TOTAL PROJECT',
-    value: `${report.stats.totalProjects}`,
-    subtext: `Main ${report.mainCount}  ·  Additional ${report.additionalCount}`,
-    badgeText: `Avg ${report.stats.averageProgress}%`,
+    value: formatIdNumber(report.stats.totalProjects),
+    subtext: `Main ${formatIdNumber(report.mainCount)}  ·  Additional ${formatIdNumber(report.additionalCount)}`,
+    badgeText: `Main ${report.portfolioMix.mainPct}%`,
     badgeColor: COLORS.brandRed,
   });
 
@@ -655,8 +662,8 @@ function buildExecutiveSummarySlide(
     w: cardW,
     h: cardH,
     label: 'PROJECT SELESAI',
-    value: `${report.stats.completedProjects}`,
-    subtext: `Aktif ${report.stats.ongoingProjects + report.stats.overdueProjects}  ·  Ditunda ${report.stats.holdCancelProjects}`,
+    value: formatIdNumber(report.stats.completedProjects),
+    subtext: `Aktif ${formatIdNumber(report.stats.ongoingProjects + report.stats.overdueProjects)}  ·  Ditunda ${formatIdNumber(report.stats.holdCancelProjects)}`,
     badgeText: `${report.stats.completedPercentage}%`,
     valueColor: COLORS.emerald,
     badgeColor: COLORS.emerald,
@@ -674,8 +681,8 @@ function buildExecutiveSummarySlide(
     w: cardW,
     h: cardH,
     label: 'PERLU PERHATIAN',
-    value: `${report.watchlist.counts.all}`,
-    subtext: `Telat ${report.watchlist.counts.overdue} · ≤14h ${report.watchlist.counts.dueSoon} · Ext Aktif ${report.watchlist.counts.extended}`,
+    value: formatIdNumber(report.watchlist.counts.all),
+    subtext: `Telat ${report.watchlist.counts.overdue} · ≤14 hari ${report.watchlist.counts.dueSoon} · Ext ${report.watchlist.counts.extended}`,
     badgeText: report.watchlist.counts.overdue > 0 ? 'Prioritas' : 'Terkendali',
     valueColor: report.watchlist.counts.overdue > 0 ? COLORS.rose : COLORS.textPrimary,
     badgeColor: report.watchlist.counts.overdue > 0 ? COLORS.rose : COLORS.emerald,
@@ -689,7 +696,7 @@ function buildExecutiveSummarySlide(
     label: 'ON-TIME SLA',
     value: `${report.onTimeSlaRate.toFixed(1)}%`,
     subtext: hasIncompleteKpiInputs
-      ? `Target 85% · KPI ${report.trendSeries.latestScore.toFixed(1)} (sementara)`
+      ? `Target 85% · KPI ${report.trendSeries.latestScore.toFixed(1)} (parsial)`
       : `Target 85%  ·  Skor KPI ${report.trendSeries.latestScore.toFixed(1)}`,
     badgeText: report.onTimeSlaRate >= 85 ? 'Tercapai' : 'Di Bawah',
     valueColor: slaColor,
@@ -876,20 +883,20 @@ function buildExecutiveSummarySlide(
   const miniStats = [
     {
       label: 'Total Delay Aktif',
-      val: `${report.stats.activeDelay} hari`,
-      sub: `Closed delay: ${report.stats.closedDelay} hari`,
+      val: `${formatIdNumber(report.stats.activeDelay)} hari`,
+      sub: `Closed delay: ${formatIdNumber(report.stats.closedDelay)} hari`,
       color: report.stats.activeDelay > 0 ? COLORS.rose : COLORS.emerald,
     },
     {
       label: `Total Extend (${report.periodFilter === 'FULL_YEAR' ? 'YTD' : report.periodFilter === 'CURRENT_MONTH' ? 'Bulan Ini' : report.periodFilter})`,
-      val: `${report.watchlist.scheduleCreep.extendedProjectsCount} proj`,
-      sub: `${report.watchlist.scheduleCreep.totalExtendEvents}x revisi (termasuk selesai)`,
+      val: `${formatIdNumber(report.watchlist.scheduleCreep.extendedProjectsCount)} proj`,
+      sub: `${formatIdNumber(report.watchlist.scheduleCreep.totalExtendEvents)}x revisi (termasuk selesai)`,
       color: report.watchlist.scheduleCreep.extendedProjectsCount > 0 ? COLORS.amber : COLORS.emerald,
     },
     {
       label: 'Rata-rata Geser',
-      val: `+${report.watchlist.scheduleCreep.avgShiftDays} hari`,
-      sub: `${report.watchlist.scheduleCreep.shiftedProjectsCount} project bergeser`,
+      val: `+${formatIdNumber(report.watchlist.scheduleCreep.avgShiftDays)} hari`,
+      sub: `${formatIdNumber(report.watchlist.scheduleCreep.shiftedProjectsCount)} project bergeser`,
       color: report.watchlist.scheduleCreep.avgShiftDays > 14 ? COLORS.rose : COLORS.brandRedDark,
     },
   ];
@@ -1043,11 +1050,14 @@ function buildSectionScorecardSlide(
     });
   }
 
-  // Bottom: Complete 6-Section Scorecard Table
+  // Bottom: Active-Section Scorecard Table (omits 0-project sections to avoid visual clutter; listed in footnote)
+  const displayRows = activeRows.length > 0 ? activeRows : rows;
+  const zeroSections = rows.filter((r) => r.totalProjects === 0).map((r) => r.section);
+
   const tableRows: PptxGenJS.TableRow[] = [
     [
       { text: 'Section', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader } } },
-      { text: 'PIC Aktif', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
+      { text: 'PIC', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
       { text: 'Total', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
       { text: 'Selesai', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
       { text: 'Berjalan', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
@@ -1055,10 +1065,10 @@ function buildSectionScorecardSlide(
       { text: 'Ditunda', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
       { text: 'Selesai %', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
       { text: 'On-Time SLA', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
-      { text: 'Delay Aktif', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
+      { text: 'Delay SLA / Lewat', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
       { text: 'Avg KPI', options: { bold: true, color: COLORS.white, fill: { color: COLORS.slateHeader }, align: 'center' } },
     ],
-    ...rows.map((r: SectionHealthRow, idx): PptxGenJS.TableRow => {
+    ...displayRows.map((r: SectionHealthRow, idx): PptxGenJS.TableRow => {
       const bg = idx % 2 === 1 ? COLORS.tableStripe : COLORS.white;
       const slaColor =
         r.totalProjects === 0
@@ -1076,14 +1086,19 @@ function buildSectionScorecardSlide(
           : r.avgKpiYtd >= 65
           ? COLORS.amber
           : COLORS.rose;
+      const delayCellText =
+        r.overdueTargetDays > 0
+          ? `${formatIdNumber(r.activeDelayDays)} / ${formatIdNumber(r.overdueTargetDays)} hari`
+          : `${formatIdNumber(r.activeDelayDays)} hari`;
+      const hasAnyDelay = r.activeDelayDays > 0 || r.overdueTargetDays > 0;
       return [
         { text: r.section, options: { bold: true, color: COLORS.textPrimary, fill: { color: bg } } },
         { text: `${r.activePicCount}`, options: { align: 'center', color: COLORS.textSecondary, fill: { color: bg } } },
-        { text: `${r.totalProjects}`, options: { align: 'center', bold: true, color: COLORS.textPrimary, fill: { color: bg } } },
-        { text: `${r.completedCount}`, options: { align: 'center', color: COLORS.emerald, fill: { color: bg } } },
-        { text: `${r.ongoingCount}`, options: { align: 'center', color: COLORS.amber, fill: { color: bg } } },
+        { text: formatIdNumber(r.totalProjects), options: { align: 'center', bold: true, color: COLORS.textPrimary, fill: { color: bg } } },
+        { text: formatIdNumber(r.completedCount), options: { align: 'center', color: COLORS.emerald, fill: { color: bg } } },
+        { text: formatIdNumber(r.ongoingCount), options: { align: 'center', color: COLORS.amber, fill: { color: bg } } },
         {
-          text: `${r.overdueCount}`,
+          text: formatIdNumber(r.overdueCount),
           options: {
             align: 'center',
             bold: r.overdueCount > 0,
@@ -1091,10 +1106,10 @@ function buildSectionScorecardSlide(
             fill: { color: r.overdueCount > 0 ? COLORS.roseBg : bg },
           },
         },
-        { text: `${r.holdCancelCount}`, options: { align: 'center', color: COLORS.textMuted, fill: { color: bg } } },
+        { text: formatIdNumber(r.holdCancelCount), options: { align: 'center', color: COLORS.textMuted, fill: { color: bg } } },
         { text: `${r.completionRate.toFixed(0)}%`, options: { align: 'center', bold: true, color: COLORS.textPrimary, fill: { color: bg } } },
         { text: `${r.onTimeSlaRate.toFixed(1)}%`, options: { align: 'center', bold: true, color: slaColor, fill: { color: bg } } },
-        { text: `${r.activeDelayDays}h`, options: { align: 'center', color: r.activeDelayDays > 0 ? COLORS.rose : COLORS.textMuted, fill: { color: bg } } },
+        { text: delayCellText, options: { align: 'center', color: hasAnyDelay ? COLORS.rose : COLORS.textMuted, fill: { color: bg } } },
         { text: `${r.avgKpiYtd.toFixed(1)}`, options: { align: 'center', bold: true, color: kpiColor, fill: { color: bg } } },
       ];
     }),
@@ -1102,22 +1117,40 @@ function buildSectionScorecardSlide(
 
   slide.addTable(tableRows, {
     x: MARGIN_X,
-    y: 4.06,
+    y: 4.08,
     w: CONTENT_W,
-    colW: [1.15, 0.9, 0.85, 0.9, 0.95, 1.05, 0.9, 1.15, 1.45, 1.33, 1.603],
+    colW: [1.05, 0.72, 0.82, 0.85, 0.9, 1.0, 0.85, 1.05, 1.38, 2.05, 1.563],
     fontFace: FONT_BODY,
     fontSize: 9,
     border: { type: 'solid', pt: 0.5, color: COLORS.border },
     valign: 'middle',
-    rowH: 0.37,
+    rowH: displayRows.length <= 4 ? 0.44 : 0.37,
   });
 
+  const zeroNote =
+    zeroSections.length > 0 && activeRows.length > 0
+      ? `Section tanpa project pada periode ini: ${zeroSections.join(', ')}  ·  `
+      : '';
+  slide.addText(
+    `${zeroNote}Delay SLA / Lewat = akumulasi hari kerja delay tahap SLA / hari kalender lewat target project aktif  ·  PIC dihitung per section utama.`,
+    {
+      x: MARGIN_X,
+      y: 6.66,
+      w: CONTENT_W,
+      h: 0.28,
+      fontFace: FONT_BODY,
+      fontSize: 8.2,
+      color: COLORS.textMuted,
+      margin: 0,
+    }
+  );
+
   slide.addNotes(
-    `Scorecard Antar Section untuk BOD (grafik menampilkan section yang memiliki data aktif; tabel menampilkan seluruh 6 section).\n` +
+    `Scorecard Antar Section untuk BOD (grafik & tabel menampilkan section aktif; section tanpa project dicatat di catatan kaki).\n` +
       rows
         .map(
           (r) =>
-            `- ${r.section}: ${r.totalProjects} project (${r.completedCount} selesai, ${r.overdueCount} terlambat), On-Time SLA ${r.onTimeSlaRate.toFixed(1)}%, Avg KPI ${r.avgKpiYtd.toFixed(1)}.`
+            `- ${r.section}: ${r.totalProjects} project (${r.completedCount} selesai, ${r.overdueCount} terlambat), PIC utama ${r.activePicCount}, Delay SLA ${r.activeDelayDays} hari / Lewat Target ${r.overdueTargetDays} hari, On-Time SLA ${r.onTimeSlaRate.toFixed(1)}%, Avg KPI ${r.avgKpiYtd.toFixed(1)}.`
         )
         .join('\n')
   );
@@ -1197,7 +1230,7 @@ function buildTeamWorkloadSlides(
             r.kpiYtd >= 80 ? COLORS.emerald : r.kpiYtd >= 65 ? COLORS.amber : COLORS.rose;
           return [
             {
-              text: truncateText(r.fullName === r.picKey ? r.picKey : `${r.fullName} (${r.picKey})`, 26),
+              text: truncateText(formatPicDisplayLabel(r.fullName, r.picKey), 26),
               options: { bold: true, color: COLORS.textPrimary, fill: { color: bg } },
             },
             { text: r.section, options: { align: 'center', color: COLORS.textSecondary, fill: { color: bg } } },
@@ -1244,16 +1277,16 @@ function buildTeamWorkloadSlides(
         rowH: 0.43,
       });
 
-      // Footnote legend
+      // Footnote legend (explains multi-PIC collaboration counting vs unique department totals)
       slide.addText(
-        'Keterangan: H/M/E = Heavy / Medium / Easy aktif · Beban Tinggi jika Bobot ≥ 10 atau Terlambat ≥ 2 · Target SLA ≥ 85% · Target KPI ≥ 80.0',
+        'Keterangan: Project kolaborasi multi-PIC dihitung pada setiap PIC terlibat · H/M/E = Heavy/Medium/Easy aktif · Beban Tinggi ≥ 10 atau Telat ≥ 2 · Target SLA ≥ 85% · KPI ≥ 80.0.',
         {
           x: MARGIN_X,
           y: 6.66,
           w: CONTENT_W,
           h: 0.28,
           fontFace: FONT_BODY,
-          fontSize: 8.5,
+          fontSize: 8.1,
           color: COLORS.textMuted,
           margin: 0,
         }
@@ -1423,7 +1456,7 @@ function buildWatchlistRiskSlides(
     const takeaway =
       counts.all === 0
         ? 'Tidak ada project aktif berisiko tinggi (0 terlambat, 0 jatuh tempo ≤14 hari, 0 extend aktif) pada periode ini.'
-        : `Total ${counts.all} project aktif perlu perhatian: ${counts.overdue} terlambat, ${counts.dueSoon} jatuh tempo ≤14 hari, ${counts.extended} extend aktif (rata-rata geser ${report.periodFilter === 'FULL_YEAR' ? 'YTD' : report.periodFilter === 'CURRENT_MONTH' ? 'Bulan Ini' : report.periodFilter} +${scheduleCreep.avgShiftDays}h).${capNote}`;
+        : `Total ${counts.all} project aktif perlu perhatian: ${counts.overdue} terlambat, ${counts.dueSoon} jatuh tempo ≤14 hari, ${counts.extended} extend aktif (rata-rata geser ${report.periodFilter === 'FULL_YEAR' ? 'YTD' : report.periodFilter === 'CURRENT_MONTH' ? 'Bulan Ini' : report.periodFilter} +${scheduleCreep.avgShiftDays} hari).${capNote}`;
 
     const titleMap = {
       BOD: `Eskalasi Risiko & Project Kritis Lintas R&D${pageSuffix}`,
@@ -1439,63 +1472,67 @@ function buildWatchlistRiskSlides(
       totalPages,
     });
 
-    // Top compact risk summary strip (4 active-project counters)
-    const stripGap = 0.2;
-    const stripW = (CONTENT_W - stripGap * 3) / 4;
-    const riskCards = [
-      { label: 'Terlambat (Overdue)', val: counts.overdue, color: counts.overdue > 0 ? COLORS.rose : COLORS.emerald, bg: counts.overdue > 0 ? COLORS.roseBg : COLORS.white },
-      { label: 'Jatuh Tempo ≤ 14 Hari', val: counts.dueSoon, color: counts.dueSoon > 0 ? COLORS.amber : COLORS.textPrimary, bg: counts.dueSoon > 0 ? COLORS.amberBg : COLORS.white },
-      { label: 'Extend Aktif', val: counts.extended, color: counts.extended > 0 ? COLORS.brandGoldDark : COLORS.textPrimary, bg: counts.extended > 0 ? COLORS.brandGoldSoft : COLORS.white },
-      { label: 'Tanpa Target / PIC', val: counts.unassignedOrNoTarget, color: COLORS.textSecondary, bg: COLORS.white },
-    ];
+    const isFirstPage = pageIdx === 0;
 
-    riskCards.forEach((rc, i) => {
-      const rx = MARGIN_X + i * (stripW + stripGap);
-      slide.addShape(pptx.ShapeType.roundRect, {
-        x: rx,
-        y: 1.44,
-        w: stripW,
-        h: 0.7,
-        rectRadius: 0.06,
-        fill: { color: rc.bg },
-        line: { color: COLORS.border, width: 0.75 },
+    // Top compact risk summary strip (shown ONLY on page 1 so continuation pages hold up to 11 rows cleanly)
+    if (isFirstPage) {
+      const stripGap = 0.2;
+      const stripW = (CONTENT_W - stripGap * 3) / 4;
+      const riskCards = [
+        { label: 'Terlambat (Overdue)', val: counts.overdue, color: counts.overdue > 0 ? COLORS.rose : COLORS.emerald, bg: counts.overdue > 0 ? COLORS.roseBg : COLORS.white },
+        { label: 'Jatuh Tempo ≤ 14 Hari', val: counts.dueSoon, color: counts.dueSoon > 0 ? COLORS.amber : COLORS.textPrimary, bg: counts.dueSoon > 0 ? COLORS.amberBg : COLORS.white },
+        { label: 'Extend Aktif', val: counts.extended, color: counts.extended > 0 ? COLORS.brandGoldDark : COLORS.textPrimary, bg: counts.extended > 0 ? COLORS.brandGoldSoft : COLORS.white },
+        { label: 'Tanpa Target / PIC', val: counts.unassignedOrNoTarget, color: COLORS.textSecondary, bg: COLORS.white },
+      ];
+
+      riskCards.forEach((rc, i) => {
+        const rx = MARGIN_X + i * (stripW + stripGap);
+        slide.addShape(pptx.ShapeType.roundRect, {
+          x: rx,
+          y: 1.44,
+          w: stripW,
+          h: 0.7,
+          rectRadius: 0.06,
+          fill: { color: rc.bg },
+          line: { color: COLORS.border, width: 0.75 },
+        });
+        slide.addText(rc.label, {
+          x: rx + 0.14,
+          y: 1.51,
+          w: stripW - 0.9,
+          h: 0.26,
+          fontFace: FONT_BODY,
+          fontSize: 8.5,
+          bold: true,
+          color: COLORS.textSecondary,
+          valign: 'middle',
+          margin: 0,
+        });
+        slide.addText(`${rc.val}`, {
+          x: rx + stripW - 0.95,
+          y: 1.49,
+          w: 0.8,
+          h: 0.56,
+          fontFace: FONT_HEADING,
+          fontSize: 20,
+          bold: true,
+          color: rc.color,
+          align: 'right',
+          valign: 'middle',
+          margin: 0,
+        });
+        slide.addText('project aktif', {
+          x: rx + 0.14,
+          y: 1.81,
+          w: stripW - 1.0,
+          h: 0.22,
+          fontFace: FONT_BODY,
+          fontSize: 8,
+          color: COLORS.textMuted,
+          margin: 0,
+        });
       });
-      slide.addText(rc.label, {
-        x: rx + 0.14,
-        y: 1.51,
-        w: stripW - 0.9,
-        h: 0.26,
-        fontFace: FONT_BODY,
-        fontSize: 8.5,
-        bold: true,
-        color: COLORS.textSecondary,
-        valign: 'middle',
-        margin: 0,
-      });
-      slide.addText(`${rc.val}`, {
-        x: rx + stripW - 0.95,
-        y: 1.49,
-        w: 0.8,
-        h: 0.56,
-        fontFace: FONT_HEADING,
-        fontSize: 20,
-        bold: true,
-        color: rc.color,
-        align: 'right',
-        valign: 'middle',
-        margin: 0,
-      });
-      slide.addText('project aktif', {
-        x: rx + 0.14,
-        y: 1.81,
-        w: stripW - 1.0,
-        h: 0.22,
-        fontFace: FONT_BODY,
-        fontSize: 8,
-        color: COLORS.textMuted,
-        margin: 0,
-      });
-    });
+    }
 
     if (items.length === 0) {
       slide.addShape(pptx.ShapeType.roundRect, {
@@ -1571,31 +1608,38 @@ function buildWatchlistRiskSlides(
 
       slide.addTable(tableRows, {
         x: MARGIN_X,
-        y: 2.3,
+        y: isFirstPage ? 2.3 : 1.48,
         w: CONTENT_W,
-        colW: [1.68, 2.75, 1.48, 1.72, 2.65, 1.15, 0.803],
+        colW: [1.68, 2.68, 1.45, 1.85, 2.62, 1.15, 0.803],
         fontFace: FONT_BODY,
-        fontSize: 8.3,
+        fontSize: 8.2,
         border: { type: 'solid', pt: 0.5, color: COLORS.border },
         valign: 'middle',
-        rowH: 0.47,
+        rowH: isFirstPage ? 0.45 : 0.41,
       });
 
-      if (report.watchlistOmittedCount > 0 && pageIdx === pages.length - 1) {
-        slide.addText(
-          `Catatan: Menampilkan ${report.watchlistDisplayedCount} project risiko teratas dari total ${counts.all} project berisiko (${report.watchlistOmittedCount} lainnya tersedia pada mode Lengkap atau halaman Projects Hub).`,
-          {
-            x: MARGIN_X,
-            y: 6.68,
-            w: CONTENT_W,
-            h: 0.26,
-            fontFace: FONT_BODY,
-            fontSize: 8.2,
-            italic: true,
-            color: COLORS.textMuted,
-            margin: 0,
-          }
-        );
+      const overlapNote =
+        counts.extended > 0
+          ? 'Irisan Extend: project Extend yang juga Terlambat/Jatuh Tempo dilabeli sesuai kategori prioritas tertingginya.'
+          : '';
+      const omittedNote =
+        report.watchlistOmittedCount > 0 && pageIdx === pages.length - 1
+          ? `Menampilkan Top ${report.watchlistDisplayedCount} dari ${counts.all} project berisiko (${report.watchlistOmittedCount} lainnya tersedia pada mode Lengkap / Projects Hub).`
+          : '';
+      const footnoteText = [omittedNote, overlapNote].filter(Boolean).join('  ·  ');
+
+      if (footnoteText) {
+        slide.addText(footnoteText, {
+          x: MARGIN_X,
+          y: 6.68,
+          w: CONTENT_W,
+          h: 0.26,
+          fontFace: FONT_BODY,
+          fontSize: 8,
+          italic: true,
+          color: COLORS.textMuted,
+          margin: 0,
+        });
       }
     }
 
@@ -1633,9 +1677,17 @@ function buildKpiTrendGovernanceSlide(
       report.kpiAudit.missingSensoricCount > 0 ||
       report.kpiAudit.missingSupportEmployees.length > 0);
 
+  const isWeakestDrivenByUnfilled =
+    Boolean(weakest) &&
+    ((weakest.key === 'benefit' && report.kpiAudit.missingBenefitCount > 0) ||
+      (weakest.key === 'sensoric' && report.kpiAudit.missingSensoricCount > 0) ||
+      (weakest.category === 'Support' && report.kpiAudit.missingSupportEmployees.length > 0));
+
   const takeaway = isZeroProjectEmpty
     ? 'Belum ada project maupun pencatatan skor KPI pada periode dan cakupan filter ini.'
-    : `Skor KPI ${modeText} terkini: ${report.trendSeries.latestScore.toFixed(1)}${hasIncompleteKpiInputs ? ' (sementara)' : ''} (${scoreDelta >= 0 ? `+${scoreDelta}` : scoreDelta} vs target 80.0).` +
+    : hasIncompleteKpiInputs && isWeakestDrivenByUnfilled
+    ? `Skor KPI ${modeText} terkini: ${report.trendSeries.latestScore.toFixed(1)} — Skor Parsial (belum termasuk review Benefit, Sensorik & Data Pendukung ${refMonthId}). Prioritas utama: percepatan penutupan input review KPI.`
+    : `Skor KPI ${modeText} terkini: ${report.trendSeries.latestScore.toFixed(1)}${hasIncompleteKpiInputs ? ' (parsial)' : ''} (${scoreDelta >= 0 ? `+${scoreDelta}` : scoreDelta} vs target 80.0).` +
       (weakest ? ` Fokus perbaikan utama: ${weakest.label} (${weakest.avgAch}%).` : '');
 
   addSlideChrome(pptx, slide, report, {
@@ -1674,7 +1726,7 @@ function buildKpiTrendGovernanceSlide(
   });
   slide.addText(
     `Rentang evaluasi: ${report.periodRangeText} · ${report.activePICs.length} PIC aktif` +
-      (hasIncompleteKpiInputs ? ' · Skor sementara (review/data pendukung belum lengkap)' : ''),
+      (hasIncompleteKpiInputs ? ' · Skor Parsial (belum termasuk review Benefit, Sensorik & Support)' : ''),
     {
       x: MARGIN_X + 0.18,
       y: panelY + 0.41,
@@ -1858,9 +1910,21 @@ function buildBottleneckPortfolioSlide(
 ) {
   const slide = pptx.addSlide();
   const topStage = report.topBottlenecks[0];
+  const topDelayStage = [...report.topBottlenecks]
+    .filter((b) => b.avgDelayWorkingDays > 0)
+    .sort((a, b) => b.avgDelayWorkingDays - a.avgDelayWorkingDays || b.delayedOccurrences - a.delayedOccurrences)[0];
+  const queueHotspotPhase = report.slaFourPhases.find((p) => p.isHotspot);
   const topReq = report.portfolioMix.topRequesters[0];
 
-  const takeaway = topStage
+  const queueAndDelaySplit =
+    queueHotspotPhase &&
+    topDelayStage &&
+    queueHotspotPhase.activeQueueCount > 0 &&
+    !queueHotspotPhase.stageNumbers.includes(topDelayStage.stageNumber);
+
+  const takeaway = queueAndDelaySplit
+    ? `Hotspot volume antrean di Fase ${queueHotspotPhase.stageRange} (${queueHotspotPhase.activeQueueCount} antrean), sedangkan delay tertinggi di Tahap ${topDelayStage.stageNumber} (${topDelayStage.stageName}, +${topDelayStage.avgDelayWorkingDays} hari). Portofolio: ${report.portfolioMix.mainPct}% Main vs ${report.portfolioMix.additionalPct}% Additional.`
+    : topStage
     ? topStage.avgDelayWorkingDays > 0
       ? `Hambatan terbesar ada di Tahap ${topStage.stageNumber} (${topStage.stageName}): ${topStage.activeWaitingCount} antrean aktif & rata-rata delay ${topStage.avgDelayWorkingDays} hari kerja. Portofolio: ${report.portfolioMix.mainPct}% Main vs ${report.portfolioMix.additionalPct}% Additional.`
       : `Antrean aktif terbanyak ada di Tahap ${topStage.stageNumber} (${topStage.stageName}) sebanyak ${topStage.activeWaitingCount} project (belum ada catatan delay tahap). Portofolio: ${report.portfolioMix.mainPct}% Main vs ${report.portfolioMix.additionalPct}% Additional.`
@@ -1903,7 +1967,7 @@ function buildBottleneckPortfolioSlide(
     color: COLORS.textPrimary,
     margin: 0,
   });
-  slide.addText('Infografis 4 fase (T1–14) menyorot hotspot antrean; tabel merinci 5 tahap tertinggi', {
+  slide.addText('Merah = Hotspot Volume Antrean · Kuning = Durasi Delay Tertinggi · Tabel merinci Top 5 tahap', {
     x: MARGIN_X + 0.18,
     y: panelY + 0.4,
     w: leftW - 0.36,
@@ -1956,7 +2020,7 @@ function buildBottleneckPortfolioSlide(
             options: { align: 'center', color: COLORS.textSecondary, fill: { color: bg } },
           },
           {
-            text: `${b.avgDelayWorkingDays} hr`,
+            text: `${b.avgDelayWorkingDays} hari`,
             options: {
               align: 'center',
               bold: b.avgDelayWorkingDays > 0,

@@ -207,11 +207,28 @@ export function toIndonesianShortMonth(monthName: string): string {
 }
 
 export const MAX_WATCHLIST_ROWS_PER_SLIDE = 8;
+export const MAX_WATCHLIST_ROWS_NEXT_PAGE = 11;
 export const MAX_CONCISE_WATCHLIST_PAGES = 2; // Top 16 highest-priority risks for executive BOD decks
 export const MAX_CONCISE_WATCHLIST_ITEMS =
   MAX_WATCHLIST_ROWS_PER_SLIDE * MAX_CONCISE_WATCHLIST_PAGES;
 export const MAX_PIC_PROJECT_ROWS_PER_SLIDE = 8;
 export const MAX_TEAM_ROWS_PER_SLIDE = 10;
+
+export function formatIdNumber(value: number): string {
+  return Math.round(value).toLocaleString('id-ID');
+}
+
+export function formatPicDisplayLabel(fullName: string, picKey: string): string {
+  const cleanKey = (picKey || '').trim().toUpperCase();
+  const cleanName = (fullName || '').trim();
+  if (!cleanName || cleanName.toUpperCase() === cleanKey) {
+    const titleCased = cleanKey
+      .toLowerCase()
+      .replace(/(^|\s|[-/])([a-z])/g, (_, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
+    return cleanKey ? `${titleCased} (${cleanKey})` : '-';
+  }
+  return cleanKey ? `${cleanName} (${cleanKey})` : cleanName;
+}
 
 export function getAllowedHierarchyLevels(role: Role): PptHierarchyLevel[] {
   if (hasAllSectionAccess(role)) {
@@ -417,6 +434,8 @@ export interface PicProjectDetailRow {
 
 export interface ActionPlanBlock {
   title: string;
+  keynoteTitle?: string;
+  keynoteTakeaway?: string;
   bullets: string[];
 }
 
@@ -433,6 +452,7 @@ export interface SlaPhaseSummary {
   peakStageName: string | null;
   queueSharePct: number;
   isHotspot: boolean;
+  isDelayHotspot: boolean;
 }
 
 export interface KpiReadinessBar {
@@ -528,6 +548,50 @@ export function paginateRows<T>(rows: T[], maxPerPage: number): T[][] {
   return pages;
 }
 
+/**
+ * Balanced Watchlist pagination:
+ * - Page 1 holds up to `firstPageMax` (8) rows beneath the 4 summary risk KPI cards.
+ * - Pages 2..N omit the repeated summary header cards and hold up to `nextPageMax` (11) rows.
+ * - Rebalances the trailing 2 pages whenever the last slide would contain < 3 orphan rows.
+ */
+export function paginateWatchlistRows<T>(
+  rows: T[],
+  firstPageMax: number = MAX_WATCHLIST_ROWS_PER_SLIDE,
+  nextPageMax: number = MAX_WATCHLIST_ROWS_NEXT_PAGE
+): T[][] {
+  if (rows.length === 0) return [];
+  const p1Max = Math.max(1, firstPageMax);
+  const pNMax = Math.max(1, nextPageMax);
+  if (rows.length <= p1Max) return [rows];
+
+  const pages: T[][] = [rows.slice(0, p1Max)];
+  const rest = rows.slice(p1Max);
+  for (let i = 0; i < rest.length; i += pNMax) {
+    pages.push(rest.slice(i, i + pNMax));
+  }
+
+  // Eliminate 1-row or 2-row trailing orphan slides by rebalancing the final two pages
+  if (pages.length >= 2) {
+    const lastIdx = pages.length - 1;
+    const prevIdx = pages.length - 2;
+    const lastPage = pages[lastIdx];
+    const prevPage = pages[prevIdx];
+    if (lastPage.length < 3) {
+      const combined = [...prevPage, ...lastPage];
+      const prevCap = prevIdx === 0 ? p1Max : pNMax;
+      if (combined.length <= prevCap) {
+        pages.splice(prevIdx, 2, combined);
+      } else {
+        const firstSplit = Math.min(prevCap, Math.ceil(combined.length / 2));
+        pages[prevIdx] = combined.slice(0, firstSplit);
+        pages[lastIdx] = combined.slice(firstSplit);
+      }
+    }
+  }
+
+  return pages;
+}
+
 const SLA_PHASE_DEFINITIONS: {
   phaseNumber: 1 | 2 | 3 | 4;
   stageRange: string;
@@ -616,6 +680,7 @@ export function buildSlaFourPhaseSummary(
       peakStageName: hasSignal ? peakStage.stageName : null,
       queueSharePct: 0,
       isHotspot: false,
+      isDelayHotspot: false,
     };
   });
 
@@ -636,6 +701,19 @@ export function buildSlaFourPhaseSummary(
   if (hotspotCandidate) {
     const found = rawPhases.find((p) => p.phaseNumber === hotspotCandidate.phaseNumber);
     if (found) found.isHotspot = true;
+  }
+
+  const delayCandidate = [...rawPhases]
+    .filter((p) => p.avgDelayWorkingDays > 0)
+    .sort(
+      (a, b) =>
+        b.avgDelayWorkingDays - a.avgDelayWorkingDays ||
+        b.delayedOccurrences - a.delayedOccurrences
+    )[0];
+
+  if (delayCandidate) {
+    const foundDelay = rawPhases.find((p) => p.phaseNumber === delayCandidate.phaseNumber);
+    if (foundDelay) foundDelay.isDelayHotspot = true;
   }
 
   return rawPhases;
@@ -882,6 +960,7 @@ function buildActionPlanBlocks(params: {
   sectionScorecard: SectionHealthRow[];
   teamWorkload: TeamWorkloadRow[];
   topBottlenecks: StageBottleneckRow[];
+  slaFourPhases: SlaPhaseSummary[];
   kpiAudit: KPIGovernanceAudit;
   latestKpiScore: number;
 }): ActionPlanBlock[] {
@@ -894,27 +973,61 @@ function buildActionPlanBlocks(params: {
     sectionScorecard,
     teamWorkload,
     topBottlenecks,
+    slaFourPhases,
     kpiAudit,
     latestKpiScore,
   } = params;
 
   const topStage = topBottlenecks[0];
+  const topDelayStage = [...topBottlenecks]
+    .filter((b) => b.avgDelayWorkingDays > 0)
+    .sort((a, b) => b.avgDelayWorkingDays - a.avgDelayWorkingDays || b.delayedOccurrences - a.delayedOccurrences)[0];
+  const queueHotspotPhase = slaFourPhases.find((p) => p.isHotspot);
   const overloadedPics = teamWorkload.filter((r) => r.loadLevel === 'Tinggi');
   const weakestComp = kpiAudit.weakestComponents[0];
   const refMonthId = toIndonesianShortMonth(kpiAudit.referenceMonthName);
 
-  const stageEscalationText =
-    topStage && (topStage.activeWaitingCount > 0 || topStage.delayedOccurrences > 0)
-      ? topStage.avgDelayWorkingDays > 0
-        ? `Hambatan terbesar terjadi di Tahap ${topStage.stageNumber} (${topStage.stageName}) — ${topStage.activeWaitingCount} project menunggu & rata-rata delay ${topStage.avgDelayWorkingDays} hari kerja.`
-        : `Antrean aktif terbanyak berada di Tahap ${topStage.stageNumber} (${topStage.stageName}) sebanyak ${topStage.activeWaitingCount} project aktif.`
-      : 'Alur 14 tahap SLA berjalan seimbang tanpa penumpukan antrean kritis.';
+  const hasIncompleteKpi =
+    stats.totalProjects > 0 &&
+    (kpiAudit.missingBenefitCount > 0 ||
+      kpiAudit.missingSensoricCount > 0 ||
+      kpiAudit.missingSupportEmployees.length > 0);
+  const isZeroReviewInput =
+    stats.completedProjects > 0 &&
+    (kpiAudit.missingBenefitCount >= stats.completedProjects ||
+      kpiAudit.missingSensoricCount >= stats.completedProjects);
+  const isWeakestDrivenByUnfilledInput =
+    Boolean(weakestComp) &&
+    ((weakestComp.key === 'benefit' && kpiAudit.missingBenefitCount > 0) ||
+      (weakestComp.key === 'sensoric' && kpiAudit.missingSensoricCount > 0) ||
+      (weakestComp.category === 'Support' && kpiAudit.missingSupportEmployees.length > 0));
+  const shouldFrameAsReviewClosure = hasIncompleteKpi && (isZeroReviewInput || isWeakestDrivenByUnfilledInput);
+
+  const stageEscalationText = (() => {
+    if (!topStage || (topStage.activeWaitingCount === 0 && topStage.delayedOccurrences === 0)) {
+      return 'Alur 14 tahap SLA berjalan seimbang tanpa penumpukan antrean kritis.';
+    }
+    const queueInDifferentPhase =
+      queueHotspotPhase &&
+      queueHotspotPhase.activeQueueCount > 0 &&
+      !queueHotspotPhase.stageNumbers.includes(topStage.stageNumber);
+
+    if (queueInDifferentPhase && topDelayStage) {
+      return `Hotspot volume antrean di Fase ${queueHotspotPhase.stageRange} (${queueHotspotPhase.activeQueueCount} antrean), sedangkan durasi delay tertinggi di Tahap ${topDelayStage.stageNumber} (${topDelayStage.stageName}, rata-rata ${topDelayStage.avgDelayWorkingDays} hari kerja).`;
+    }
+    if (topStage.avgDelayWorkingDays > 0) {
+      return `Hambatan utama di Tahap ${topStage.stageNumber} (${topStage.stageName}) — ${topStage.activeWaitingCount} antrean aktif & rata-rata delay ${topStage.avgDelayWorkingDays} hari kerja.`;
+    }
+    return `Antrean aktif terbanyak berada di Tahap ${topStage.stageNumber} (${topStage.stageName}) sebanyak ${topStage.activeWaitingCount} project aktif.`;
+  })();
 
   if (hierarchyLevel === 'BOD') {
     if (stats.totalProjects === 0) {
       return [
         {
           title: '1. Highlight Kinerja Strategis',
+          keynoteTitle: 'Kinerja Strategis',
+          keynoteTakeaway: 'Belum ada project tercatat; metrik SLA dan KPI terisi otomatis saat data masuk.',
           bullets: [
             'Belum ada project tercatat pada periode dan filter yang dipilih.',
             'Seluruh metrik penyelesaian, SLA, dan KPI akan terisi otomatis begitu data project masuk.',
@@ -923,6 +1036,8 @@ function buildActionPlanBlocks(params: {
         },
         {
           title: '2. Risiko & Bottleneck Lintas Section',
+          keynoteTitle: 'Risiko & Bottleneck',
+          keynoteTakeaway: 'Tidak ada antrean kritis; kapasitas seluruh section siap menerima penugasan baru.',
           bullets: [
             'Tidak terdapat project berisiko atau keterlambatan pada cakupan periode ini.',
             'Belum ada antrean aktif pada 14 tahap SLA departemen R&D.',
@@ -931,6 +1046,8 @@ function buildActionPlanBlocks(params: {
         },
         {
           title: '3. Usulan Keputusan & Dukungan BOD',
+          keynoteTitle: 'Usulan Dukungan BOD',
+          keynoteTakeaway: 'Tetapkan prioritas Main Project tahunan dan disiplin input review sejak awal.',
           bullets: [
             'Konfirmasi daftar prioritas Main Project tahunan dari manajemen dan unit requester.',
             'Penyelarasan target kapasitas per section sebelum gelombang permintaan baru dimulai.',
@@ -945,15 +1062,10 @@ function buildActionPlanBlocks(params: {
     );
     const highestOverdueSec = [...sectionScorecard]
       .filter((s) => s.overdueCount > 0)
-      .sort((a, b) => b.overdueCount - a.overdueCount || b.activeDelayDays - a.activeDelayDays)[0];
-
-    const hasIncompleteKpi =
-      kpiAudit.missingBenefitCount > 0 ||
-      kpiAudit.missingSensoricCount > 0 ||
-      kpiAudit.missingSupportEmployees.length > 0;
+      .sort((a, b) => b.overdueCount - a.overdueCount || b.overdueTargetDays - a.overdueTargetDays || b.activeDelayDays - a.activeDelayDays)[0];
 
     const highlights: string[] = [
-      `Realisasi penyelesaian mencapai ${stats.completedProjects}/${stats.totalProjects} project (${stats.completedPercentage}%) dengan On-Time SLA ${onTimeSlaRate.toFixed(1)}% (target 85%) dan skor KPI ${latestKpiScore.toFixed(1)}${hasIncompleteKpi ? ' (sementara)' : ''} (target 80.0).`,
+      `Realisasi penyelesaian mencapai ${formatIdNumber(stats.completedProjects)}/${formatIdNumber(stats.totalProjects)} project (${stats.completedPercentage}%) dengan On-Time SLA ${onTimeSlaRate.toFixed(1)}% (target 85%) dan skor KPI ${latestKpiScore.toFixed(1)}${hasIncompleteKpi ? ' — Skor Parsial (belum termasuk review Benefit, Sensorik & Support)' : ' (target 80.0)'}.`,
       watchlist.counts.overdue > 0
         ? `Terdapat ${watchlist.counts.overdue} project terlambat dan ${watchlist.counts.dueSoon} project jatuh tempo ≤14 hari yang menjadi fokus percepatan tim.`
         : `Tidak ada project berstatus terlambat; fokus diarahkan pada ${watchlist.counts.dueSoon} project yang akan jatuh tempo dalam 14 hari ke depan.`,
@@ -974,20 +1086,54 @@ function buildActionPlanBlocks(params: {
         : 'Distribusi beban kerja tim lintas section berada dalam kategori Normal/seimbang.',
     ];
 
+    const kpiDecisionBullet = shouldFrameAsReviewClosure
+      ? `Percepatan penutupan input review KPI (Benefit, Sensorik & Data Pendukung ${refMonthId}) agar skor parsial ${latestKpiScore.toFixed(1)} mencerminkan kinerja aktual secara utuh.`
+      : weakestComp
+      ? `Program penguatan KPI departemen difokuskan pada komponen ${weakestComp.label} (rata-rata capaian saat ini ${weakestComp.avgAch}%).`
+      : 'Pertahankan konsistensi pengisian review Benefit, Sensorik, dan Data Pendukung tiap akhir bulan.';
+
     const decisions: string[] = [
       'Penyelarasan prioritas project Additional vs Main bersama unit requester agar kapasitas R&D tetap fokus pada target strategis.',
       topStage && topStage.stageNumber <= 6
         ? `Dukungan koordinasi lintas departemen (Procurement/Produksi/PPIC) untuk mempercepat Tahap ${topStage.stageNumber} (${topStage.stageName}).`
         : 'Dukungan percepatan approval lintas departemen (Cost Control, Logistik, QA/QC) pada tahap finalisasi dokumen.',
-      weakestComp
-        ? `Program penguatan KPI departemen difokuskan pada komponen ${weakestComp.label} (rata-rata capaian saat ini ${weakestComp.avgAch}%).`
-        : 'Pertahankan konsistensi pengisian review Benefit, Sensorik, dan Data Pendukung tiap akhir bulan.',
+      kpiDecisionBullet,
     ];
 
+    const knHighlight = hasIncompleteKpi
+      ? `Selesai ${stats.completedPercentage}% dan SLA ${onTimeSlaRate.toFixed(1)}%; skor KPI ${latestKpiScore.toFixed(1)} masih parsial.`
+      : `Realisasi selesai ${stats.completedPercentage}% dengan On-Time SLA ${onTimeSlaRate.toFixed(1)}% dan KPI ${latestKpiScore.toFixed(1)}.`;
+
+    const knRisk =
+      queueHotspotPhase && topDelayStage && !queueHotspotPhase.stageNumbers.includes(topDelayStage.stageNumber)
+        ? `Antrean padat di ${queueHotspotPhase.stageRange} (${queueHotspotPhase.activeQueueCount}) dan delay tertinggi di Tahap ${topDelayStage.stageNumber}.`
+        : topStage
+        ? `Fokus percepatan pada Tahap ${topStage.stageNumber} dengan ${topStage.activeWaitingCount} project aktif.`
+        : 'Alur 14 tahap SLA terkendali tanpa penumpukan antrean kritis.';
+
+    const knDecision = shouldFrameAsReviewClosure
+      ? 'Selaraskan prioritas Main vs Additional dan percepat penutupan input review KPI.'
+      : 'Selaraskan prioritas Main vs Additional dan percepat approval lintas unit.';
+
     return [
-      { title: '1. Highlight Kinerja Strategis', bullets: highlights },
-      { title: '2. Risiko & Bottleneck Lintas Section', bullets: escalations },
-      { title: '3. Usulan Keputusan & Dukungan BOD', bullets: decisions },
+      {
+        title: '1. Highlight Kinerja Strategis',
+        keynoteTitle: 'Kinerja Strategis',
+        keynoteTakeaway: knHighlight,
+        bullets: highlights,
+      },
+      {
+        title: '2. Risiko & Bottleneck Lintas Section',
+        keynoteTitle: 'Risiko & Bottleneck',
+        keynoteTakeaway: knRisk,
+        bullets: escalations,
+      },
+      {
+        title: '3. Usulan Keputusan & Dukungan BOD',
+        keynoteTitle: 'Usulan Dukungan BOD',
+        keynoteTakeaway: knDecision,
+        bullets: decisions,
+      },
     ];
   }
 
@@ -996,6 +1142,8 @@ function buildActionPlanBlocks(params: {
       return [
         {
           title: '1. Status Penugasan & Kapasitas Section',
+          keynoteTitle: 'Status & Kapasitas',
+          keynoteTakeaway: `Belum ada penugasan pada Section ${params.sectionScope}; kapasitas tim siap dialokasikan.`,
           bullets: [
             `Belum ada project tercatat untuk Section ${params.sectionScope} pada periode dan cakupan filter ini.`,
             'Tidak terdapat keterlambatan jadwal ataupun antrean bottleneck pada 14 tahap SLA.',
@@ -1004,6 +1152,8 @@ function buildActionPlanBlocks(params: {
         },
         {
           title: '2. Tata Kelola Data & KPI Section',
+          keynoteTitle: 'Tata Kelola KPI',
+          keynoteTakeaway: `Lengkapi data pendukung ${refMonthId} dan pastikan project baru tercatat real-time.`,
           bullets: [
             `Pastikan data pendukung bulanan (${refMonthId}) tetap dilengkapi apabila terdapat aktivitas non-project (Kaizen, SLA, Dokumen).`,
             'Verifikasi pencatatan project baru di Projects Hub agar seluruh penugasan section termonitor secara real-time.',
@@ -1012,6 +1162,8 @@ function buildActionPlanBlocks(params: {
         },
         {
           title: '3. Dukungan yang Dibutuhkan dari Manager R&D',
+          keynoteTitle: 'Dukungan Manager R&D',
+          keynoteTakeaway: 'Konfirmasi pipeline penugasan baru dan target kapasitas periode berjalan.',
           bullets: [
             'Konfirmasi pipeline penugasan project baru untuk periode berjalan dari Manager R&D.',
             'Penyelarasan peran dukungan teknis section terhadap kebutuhan prioritas departemen R&D.',
@@ -1042,7 +1194,9 @@ function buildActionPlanBlocks(params: {
       kpiAudit.missingSupportEmployees.length > 0
         ? `Melengkapi input Data Pendukung (${refMonthId}) untuk ${kpiAudit.missingSupportEmployees.length} anggota tim.`
         : `Input Data Pendukung periode ${refMonthId} sudah lengkap untuk seluruh PIC.`,
-      weakestComp
+      shouldFrameAsReviewClosure
+        ? `Skor KPI ${latestKpiScore.toFixed(1)} bersifat parsial; prioritas utama menutup input review Benefit, Sensorik & Support ${refMonthId}.`
+        : weakestComp
         ? `Coaching rutin tim difokuskan pada komponen KPI ${weakestComp.label} (capaian rata-rata ${weakestComp.avgAch}%).`
         : 'Skor seluruh komponen KPI section berada pada tren positif.',
     ];
@@ -1058,9 +1212,29 @@ function buildActionPlanBlocks(params: {
     ];
 
     return [
-      { title: '1. Rencana Mitigasi Risiko & Beban Tim', bullets: mitigation },
-      { title: '2. Perbaikan KPI & Tata Kelola Section', bullets: governance },
-      { title: '3. Dukungan yang Dibutuhkan dari Manager R&D', bullets: managerSupport },
+      {
+        title: '1. Rencana Mitigasi Risiko & Beban Tim',
+        keynoteTitle: 'Mitigasi & Beban Tim',
+        keynoteTakeaway:
+          watchlist.counts.overdue > 0
+            ? `Jalankan recovery plan mingguan untuk ${watchlist.counts.overdue} project terlambat bersama PIC.`
+            : 'Pertahankan nol keterlambatan dengan pemantauan ketat project jatuh tempo dekat.',
+        bullets: mitigation,
+      },
+      {
+        title: '2. Perbaikan KPI & Tata Kelola Section',
+        keynoteTitle: 'Tata Kelola KPI',
+        keynoteTakeaway: shouldFrameAsReviewClosure
+          ? `Tutup kelengkapan review Benefit, Sensorik dan Data Pendukung ${refMonthId} untuk skor penuh.`
+          : 'Jaga disiplin review KPI bulanan dan coaching pada komponen terendah.',
+        bullets: governance,
+      },
+      {
+        title: '3. Dukungan yang Dibutuhkan dari Manager R&D',
+        keynoteTitle: 'Dukungan Manager R&D',
+        keynoteTakeaway: 'Konfirmasi urutan prioritas Additional dan eskalasi lintas unit pada bottleneck.',
+        bullets: managerSupport,
+      },
     ];
   }
 
@@ -1069,6 +1243,8 @@ function buildActionPlanBlocks(params: {
     return [
       {
         title: '1. Status Penugasan Project',
+        keynoteTitle: 'Status Penugasan',
+        keynoteTakeaway: 'Belum ada penugasan pada periode ini; siap menerima alokasi project baru.',
         bullets: [
           'Belum ada penugasan project yang tercatat pada periode dan filter yang dipilih.',
           'Tidak terdapat project terlambat maupun tenggat jatuh tempo pada rentang ini.',
@@ -1077,6 +1253,8 @@ function buildActionPlanBlocks(params: {
       },
       {
         title: '2. Dukungan yang Dibutuhkan dari Atasan',
+        keynoteTitle: 'Dukungan Atasan',
+        keynoteTakeaway: 'Konfirmasi alokasi penugasan baru dan jadwal kebutuhan pengujian bersama Section Head.',
         bullets: [
           'Konfirmasi alokasi penugasan project atau prioritas aktivitas pendukung bersama Section Head.',
           'Penyelarasan jadwal pengujian, persiapan dokumen, atau kebutuhan fasilitas kerja periode berjalan.',
@@ -1085,6 +1263,8 @@ function buildActionPlanBlocks(params: {
       },
       {
         title: '3. Fokus Kelengkapan Data & KPI',
+        keynoteTitle: 'Kelengkapan KPI',
+        keynoteTakeaway: `Lengkapi input data pendukung ${refMonthId} serta dokumentasi inisiatif Kaizen.`,
         bullets: [
           kpiAudit.missingSupportEmployees.length > 0
             ? `Melengkapi input Data Pendukung (Kaizen, SLA, Dokumen) untuk bulan ${refMonthId} bila ada kontribusi non-project.`
@@ -1103,7 +1283,7 @@ function buildActionPlanBlocks(params: {
       : watchlist.counts.dueSoon > 0
       ? `Mengawal ${watchlist.counts.dueSoon} project yang akan jatuh tempo dalam ≤14 hari agar selesai tepat waktu.`
       : `Menjaga progres ${stats.ongoingProjects} project aktif sesuai timeline 14 tahap SLA.`,
-    `Menjaga tingkat On-Time SLA pribadi (saat ini ${onTimeSlaRate.toFixed(1)}% vs target 85%) dan skor KPI (${latestKpiScore.toFixed(1)} vs target 80.0).`,
+    `Menjaga tingkat On-Time SLA pribadi (saat ini ${onTimeSlaRate.toFixed(1)}% vs target 85%) dan skor KPI ${latestKpiScore.toFixed(1)}${hasIncompleteKpi ? ' (parsial)' : ''} vs target 80.0.`,
     kpiAudit.missingQualitativeProjects.length > 0
       ? `Segera melengkapi review Benefit/Sensorik pada ${kpiAudit.missingQualitativeProjects.length} project yang sudah selesai.`
       : 'Memastikan dokumentasi LHP, Rancangan Mutu, dan data pendukung bulanan terisi tepat waktu.',
@@ -1120,7 +1300,9 @@ function buildActionPlanBlocks(params: {
   ];
 
   const kpiFocus: string[] = [
-    weakestComp
+    shouldFrameAsReviewClosure
+      ? `Percepatan pengisian review Benefit, Sensorik dan Data Pendukung (${refMonthId}) agar skor KPI mencerminkan hasil aktual.`
+      : weakestComp
       ? `Peningkatan skor komponen ${weakestComp.label} (saat ini ${weakestComp.avgAch}%) pada evaluasi bulan berikutnya.`
       : 'Mempertahankan konsistensi capaian di seluruh komponen KPI.',
     kpiAudit.missingSupportEmployees.length > 0
@@ -1130,9 +1312,31 @@ function buildActionPlanBlocks(params: {
   ];
 
   return [
-    { title: '1. Prioritas Penyelesaian Project', bullets: priorities },
-    { title: '2. Dukungan yang Dibutuhkan dari Atasan', bullets: supportNeeded },
-    { title: '3. Fokus Peningkatan KPI Pribadi', bullets: kpiFocus },
+    {
+      title: '1. Prioritas Penyelesaian Project',
+      keynoteTitle: 'Prioritas Project',
+      keynoteTakeaway:
+        watchlist.counts.overdue > 0
+          ? `Prioritaskan penyelesaian ${watchlist.counts.overdue} project terlambat mulai dari ${topWatch?.project.kodeProject || 'terdekat'}.`
+          : `Kawal ${stats.ongoingProjects} project aktif agar tuntas sesuai target jadwal.`,
+      bullets: priorities,
+    },
+    {
+      title: '2. Dukungan yang Dibutuhkan dari Atasan',
+      keynoteTitle: 'Dukungan Atasan',
+      keynoteTakeaway: topWatch
+        ? `Koordinasi eskalasi Tahap ${topWatch.activeStage.stageNumber} dan validasi jadwal bersama Section Head.`
+        : 'Review rutin prioritas dan validasi kebutuhan trial bersama Section Head.',
+      bullets: supportNeeded,
+    },
+    {
+      title: '3. Fokus Peningkatan KPI Pribadi',
+      keynoteTitle: 'Peningkatan KPI',
+      keynoteTakeaway: shouldFrameAsReviewClosure
+        ? `Lengkapi review Benefit, Sensorik dan Data Pendukung ${refMonthId} agar skor KPI penuh.`
+        : 'Jaga konsistensi seluruh komponen KPI dan dokumentasikan inisiatif Kaizen.',
+      bullets: kpiFocus,
+    },
   ];
 }
 
@@ -1246,7 +1450,9 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
           input.selectedYear,
           input.accessibleSections,
           referenceDate,
-          input.periodFilter
+          input.periodFilter,
+          input.teamUsers,
+          resolved.sectionScope === 'All' ? teamWorkload : undefined
         )
       : [];
 
@@ -1375,7 +1581,11 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
 
   const watchlistPages =
     cappedWatchlistItems.length > 0
-      ? paginateRows(cappedWatchlistItems, MAX_WATCHLIST_ROWS_PER_SLIDE)
+      ? paginateWatchlistRows(
+          cappedWatchlistItems,
+          MAX_WATCHLIST_ROWS_PER_SLIDE,
+          MAX_WATCHLIST_ROWS_NEXT_PAGE
+        )
       : [[]];
   const picProjectPages =
     picProjectRows.length > 0
@@ -1422,6 +1632,8 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     year: 'numeric',
   });
 
+  const slaFourPhases = buildSlaFourPhaseSummary(bottleneckRows);
+
   const actionPlanBlocks = buildActionPlanBlocks({
     hierarchyLevel: resolved.hierarchyLevel,
     sectionScope: resolved.sectionScope,
@@ -1433,6 +1645,7 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     sectionScorecard,
     teamWorkload,
     topBottlenecks,
+    slaFourPhases,
     kpiAudit,
     latestKpiScore: trendSeries.latestScore,
   });
@@ -1495,7 +1708,6 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     presentationStyle,
   });
 
-  const slaFourPhases = buildSlaFourPhaseSummary(bottleneckRows);
   const kpiGapAnatomy = buildKpiGapAnatomy(
     trendSeries.latestScore,
     kpiAudit,

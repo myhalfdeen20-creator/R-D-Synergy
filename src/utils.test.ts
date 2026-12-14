@@ -1019,5 +1019,49 @@ test('Quota Optimization: dataStore single-year meta update on deleteYear & impo
   assert.deepEqual(afterDelete.years, ['2026', '2027']);
 });
 
+test('BOD Audit: projects at 100% progress auto-close to Completed across getEffectiveProjectStatus and normalizeProject, while preserving Hold/Cancel and partial active projects', () => {
+  const refDate = new Date('2026-12-14T00:00:00Z');
+  const stale100 = makeProject({
+    id: 'AUTO-CLOSE-1',
+    kodeProject: 'RTL26-AUTO-01',
+    section: 'RTL',
+    status: 'Overdue',
+    progress: 100,
+    delayDays: 223,
+    targetPenyelesaian: '2026-05-01',
+    steps: Array(SLA_STEPS.length).fill(true),
+  });
+  assert.equal(getEffectiveProjectStatus(stale100, refDate), 'Completed');
+  assert.equal(normalizeProject(stale100).status, 'Completed');
+
+  const flat100 = makeProject({
+    id: 'AUTO-CLOSE-2',
+    status: 'On-Going',
+    progress: 100,
+    steps: Array(SLA_STEPS.length).fill(false),
+  });
+  assert.equal(getEffectiveProjectStatus(flat100, refDate), 'Completed');
+  assert.equal(normalizeProject(flat100).status, 'Completed');
+
+  const held100 = makeProject({
+    id: 'HELD-100',
+    status: 'Hold/Cancel',
+    progress: 100,
+    steps: Array(SLA_STEPS.length).fill(true),
+  });
+  assert.equal(getEffectiveProjectStatus(held100, refDate), 'Hold/Cancel');
+  assert.equal(normalizeProject(held100).status, 'Hold/Cancel');
+
+  const partialActive = makeProject({
+    id: 'PARTIAL-1',
+    status: 'On-Going',
+    progress: 75,
+    targetPenyelesaian: '2026-12-30',
+    steps: [true, true, false, ...Array(11).fill(false)],
+  });
+  assert.equal(getEffectiveProjectStatus(partialActive, refDate), 'On-Going');
+});
+
+
 
 

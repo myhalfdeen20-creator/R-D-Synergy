@@ -153,9 +153,37 @@ export function isProjectPastTargetDate(
  * Active projects past their targetPenyelesaian date or with delayDays > 0 resolve to 'Overdue'.
  */
 export function getEffectiveProjectStatus(
-  project: Pick<Project, 'status' | 'delayDays' | 'targetPenyelesaian'>,
+  project: Pick<Project, 'status' | 'delayDays' | 'targetPenyelesaian'> &
+    Partial<Pick<Project, 'progress' | 'steps' | 'skippedSteps'>>,
   referenceDate: Date = new Date()
 ): Project['status'] {
+  if (project.status === 'Hold/Cancel') {
+    return 'Hold/Cancel';
+  }
+  if (project.status === 'Completed') {
+    return 'Completed';
+  }
+
+  // Auto-close projects at 100% progress once all active SLA stages are completed (or flat 100% summary)
+  const progressIsFull = typeof project.progress !== 'number' || project.progress >= 100;
+  if (progressIsFull) {
+    const hasStepsArray = Array.isArray(project.steps) && project.steps.length > 0;
+    if (hasStepsArray) {
+      const { active, completed } = getActiveStepCounts({
+        steps: project.steps!,
+        skippedSteps: project.skippedSteps,
+      });
+      if (
+        (active > 0 && completed >= active) ||
+        (typeof project.progress === 'number' && project.progress >= 100 && completed === 0)
+      ) {
+        return 'Completed';
+      }
+    } else if (typeof project.progress === 'number' && project.progress >= 100) {
+      return 'Completed';
+    }
+  }
+
   const delay = Math.max(0, Math.round(project.delayDays || 0));
   const byDelay = resolveProjectStatusForActiveDelay(project.status, delay);
   if (byDelay === 'On-Going' && isProjectPastTargetDate(project, referenceDate)) {
@@ -211,14 +239,29 @@ export function normalizeProject(project: Project): Project {
 
   const actualDates = normalizeActualDates(project.actualDates);
   const delayDays = Math.max(0, Math.round(project.delayDays || 0));
-  const resolvedStatus = resolveProjectStatusForActiveDelay(project.status, delayDays);
+  let resolvedStatus = resolveProjectStatusForActiveDelay(project.status, delayDays);
   const rawProgress = typeof project.progress === 'number' && !Number.isNaN(project.progress)
     ? project.progress
     : 0;
-  const clampedProgress =
+  let clampedProgress =
     resolvedStatus === 'Hold/Cancel'
       ? 100
       : Math.max(0, Math.min(100, Math.round(rawProgress)));
+
+  if (
+    resolvedStatus !== 'Hold/Cancel' &&
+    resolvedStatus !== 'Completed' &&
+    clampedProgress >= 100
+  ) {
+    const { active, completed } = getActiveStepCounts({
+      steps,
+      skippedSteps: project.skippedSteps,
+    });
+    if ((active > 0 && completed >= active) || completed === 0) {
+      resolvedStatus = 'Completed';
+      clampedProgress = 100;
+    }
+  }
 
   const year = extractYearFromDate(project.targetPenyelesaian) || project.year || '';
   const picKeys = extractPICs(project.pic);

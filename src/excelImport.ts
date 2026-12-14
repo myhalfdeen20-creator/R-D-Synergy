@@ -1612,6 +1612,10 @@ function parseMappedSheet(
         ? 100
         : progressPctFromCol;
 
+    if (status !== 'Hold/Cancel' && progress >= 100) {
+      status = 'Completed';
+    }
+
     const resolvedYear = extractYearFromDate(resolvedTargetY) || options.defaultYear;
     const inferredSheetGroup: 'MAIN' | 'ADDITIONAL' =
       sheetNameUpper.includes('ADDITIONAL') || (!hasStages && kodeProject.toUpperCase().includes('ADD'))
@@ -1748,7 +1752,13 @@ export async function parseExcelWorkbook(
     };
   }
 
-  // Deduplicate within file by kodeProject (keep latest)
+  // Deduplicate within file by kodeProject (keep latest) and prevent -AUTO- rows from duplicating explicit-coded projects
+  const normalizeNameFingerprint = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
   const seen = new Map<string, Project>();
   allProjects.forEach((p) => {
     const key = p.kodeProject.toUpperCase();
@@ -1757,7 +1767,42 @@ export async function parseExcelWorkbook(
     }
     seen.set(key, p);
   });
-  const deduped = Array.from(seen.values());
+
+  const explicitNameMap = new Map<string, Project>();
+  seen.forEach((p) => {
+    if (!p.kodeProject.toUpperCase().includes('-AUTO-')) {
+      const fp = normalizeNameFingerprint(p.namaProject);
+      if (fp.length >= 3) {
+        explicitNameMap.set(`${p.section}|${p.year || ''}|${fp}`, p);
+      }
+    }
+  });
+
+  const seenAutoFingerprints = new Set<string>();
+  const deduped: Project[] = [];
+  seen.forEach((p) => {
+    if (p.kodeProject.toUpperCase().includes('-AUTO-')) {
+      const fp = normalizeNameFingerprint(p.namaProject);
+      if (fp.length >= 3) {
+        const lookupKey = `${p.section}|${p.year || ''}|${fp}`;
+        const existingExplicit = explicitNameMap.get(lookupKey);
+        if (existingExplicit) {
+          warnings.push(
+            `Kode otomatis ${p.kodeProject} ("${p.namaProject.slice(0, 45)}") dilewati karena duplikat dengan ${existingExplicit.kodeProject}.`
+          );
+          return;
+        }
+        if (seenAutoFingerprints.has(lookupKey)) {
+          warnings.push(
+            `Kode otomatis ${p.kodeProject} ("${p.namaProject.slice(0, 45)}") dilewati karena duplikat dengan baris tanpa kode sebelumnya.`
+          );
+          return;
+        }
+        seenAutoFingerprints.add(lookupKey);
+      }
+    }
+    deduped.push(p);
+  });
 
   const summary: ExcelImportSummary = {
     total: deduped.length,

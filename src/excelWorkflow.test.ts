@@ -735,3 +735,80 @@ test('buildSimpleTemplateWorkbook creates a 1-row-header 14-stage workbook that 
   assert.equal(parsed.projects[1].progress, 100);
 });
 
+test('BOD Audit: parseExcelWorkbook skips duplicate -AUTO- rows matching an explicit code in the same section & year', async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('NPL 2026');
+  ws.addRow([
+    'No',
+    'Kode Project',
+    'Nama Project',
+    'Kategori',
+    'Request By',
+    'PIC',
+    'Target Penyelesaian',
+    'Progress',
+    'Status',
+    'Keterangan',
+  ]);
+  // Explicit-coded project
+  ws.addRow([
+    1,
+    'NPL26-ADD047',
+    'Nampan HokBen Baru',
+    'Medium',
+    'OPS',
+    'JAFAR',
+    '2026-08-20',
+    '50%',
+    'On-Going',
+    'Sedang berjalan',
+  ]);
+  // Missing code row with identical project name -> generates NPL26-AUTO-01 -> must be deduplicated!
+  ws.addRow([
+    2,
+    '',
+    'Nampan   HokBen  Baru',
+    'Medium',
+    'OPS',
+    'JAFAR',
+    '2026-08-20',
+    '50%',
+    'On-Going',
+    'Baris duplikat tanpa kode',
+  ]);
+  // Unique missing-code row at 100% progress -> kept & auto-closed to Completed
+  ws.addRow([
+    3,
+    '',
+    'Bento Tray Eco Friendly',
+    'Easy',
+    'OPS',
+    'ESA',
+    '2026-05-01',
+    '100%',
+    'Overdue',
+    'Sudah selesai semua tahap',
+  ]);
+
+  const buf = await wb.xlsx.writeBuffer();
+  const parsed = await parseExcelWorkbook(buf as ArrayBuffer, {
+    targetSection: 'NPL',
+    defaultYear: '2026',
+    normalizeCodePrefix: true,
+    treatHoldNotesAsHold: true,
+    fillCompletedActualDates: true,
+    fixObviousYearTypos: true,
+  });
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  assert.equal(parsed.projects.length, 2);
+  assert.ok(parsed.projects.some((p) => p.kodeProject === 'NPL26-ADD047'));
+  const keptAuto = parsed.projects.find((p) => p.namaProject.includes('Bento Tray'))!;
+  assert.ok(keptAuto);
+  assert.equal(keptAuto.status, 'Completed');
+  assert.ok(parsed.warnings.some((w) => w.includes('duplikat') && w.includes('NPL26-ADD047')));
+});
+
+

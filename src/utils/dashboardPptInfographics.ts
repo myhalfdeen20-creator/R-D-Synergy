@@ -71,6 +71,7 @@ export function renderSlaFourPhaseInfographic(
   phases.forEach((phase, idx) => {
     const cx = x + idx * (cardW + arrowW);
     const isHot = phase.isHotspot;
+    const isDelayOnlyHot = !isHot && Boolean(phase.isDelayHotspot);
 
     // 1. Native rounded card body (100% editable shape)
     slide.addShape(pptx.ShapeType.roundRect, {
@@ -84,6 +85,10 @@ export function renderSlaFourPhaseInfographic(
           ? isDark
             ? INFO_COLORS.brandRedDarkFill
             : INFO_COLORS.brandRedSoft
+          : isDelayOnlyHot
+          ? isDark
+            ? '2A2315'
+            : INFO_COLORS.amberSoft
           : isDark
           ? INFO_COLORS.darkNode
           : INFO_COLORS.lightNode,
@@ -91,10 +96,12 @@ export function renderSlaFourPhaseInfographic(
       line: {
         color: isHot
           ? INFO_COLORS.brandRed
+          : isDelayOnlyHot
+          ? INFO_COLORS.brandGold
           : isDark
           ? INFO_COLORS.darkBorder
           : INFO_COLORS.lightBorder,
-        width: isHot ? 1.75 : 0.85,
+        width: isHot ? 1.75 : isDelayOnlyHot ? 1.35 : 0.85,
       },
     });
 
@@ -107,7 +114,7 @@ export function renderSlaFourPhaseInfographic(
       fill: {
         color: isHot
           ? INFO_COLORS.brandRed
-          : phase.activeQueueCount > 0
+          : isDelayOnlyHot || phase.activeQueueCount > 0
           ? INFO_COLORS.brandGold
           : isDark
           ? INFO_COLORS.darkBorder
@@ -119,7 +126,15 @@ export function renderSlaFourPhaseInfographic(
     // 3. Top row: Stage Range (left) + Hotspot/Status symbol (right)
     const rangeTag = `${phase.stageRange}`;
     const statusBadge = isHot
-      ? '! HOTSPOT'
+      ? phase.isDelayHotspot
+        ? '! HOTSPOT'
+        : isKeynote
+        ? '! HOTSPOT ANTREAN'
+        : '! HOTSPOT'
+      : isDelayOnlyHot
+      ? isKeynote
+        ? '◷ DELAY TERTINGGI'
+        : '◷ DELAY MAX'
       : phase.activeQueueCount === 0
       ? '✓ Lancar'
       : `${phase.queueSharePct}%`;
@@ -127,7 +142,7 @@ export function renderSlaFourPhaseInfographic(
     slide.addText(rangeTag, {
       x: cx + 0.12,
       y: y + (isKeynote ? 0.15 : 0.13),
-      w: cardW * 0.45,
+      w: cardW * 0.36,
       h: isKeynote ? 0.24 : 0.2,
       fontFace: FONT_DISPLAY,
       fontSize: isKeynote ? 11 : 8.5,
@@ -136,6 +151,10 @@ export function renderSlaFourPhaseInfographic(
         ? isDark
           ? INFO_COLORS.brandGold
           : INFO_COLORS.brandRed
+        : isDelayOnlyHot
+        ? isDark
+          ? INFO_COLORS.amberBright
+          : INFO_COLORS.amber
         : isDark
         ? INFO_COLORS.darkMuted
         : INFO_COLORS.lightMuted,
@@ -143,17 +162,21 @@ export function renderSlaFourPhaseInfographic(
     });
 
     slide.addText(statusBadge, {
-      x: cx + cardW * 0.42,
+      x: cx + cardW * 0.34,
       y: y + (isKeynote ? 0.15 : 0.13),
-      w: cardW * 0.58 - 0.12,
+      w: cardW * 0.66 - 0.12,
       h: isKeynote ? 0.24 : 0.2,
       fontFace: FONT_DISPLAY,
-      fontSize: isKeynote ? 11 : 8,
+      fontSize: isKeynote ? 11 : 7.8,
       bold: true,
       color: isHot
         ? isDark
           ? INFO_COLORS.brandRedBright
           : INFO_COLORS.brandRed
+        : isDelayOnlyHot
+        ? isDark
+          ? INFO_COLORS.amberBright
+          : INFO_COLORS.amber
         : phase.activeQueueCount === 0
         ? isDark
           ? INFO_COLORS.emeraldBright
@@ -178,14 +201,14 @@ export function renderSlaFourPhaseInfographic(
       margin: 0,
     });
 
-    // 5. Queue & Delay Metric Line
+    // 5. Queue & Delay Metric Line (uniform 'hari' unit)
     const metricText =
       phase.activeQueueCount > 0
         ? phase.avgDelayWorkingDays > 0
-          ? `${phase.activeQueueCount} antrean · +${phase.avgDelayWorkingDays}h`
+          ? `${phase.activeQueueCount} antrean · +${phase.avgDelayWorkingDays} hari`
           : `${phase.activeQueueCount} antrean aktif`
         : phase.delayedOccurrences > 0
-        ? `0 aktif · +${phase.avgDelayWorkingDays}h riw.`
+        ? `0 aktif · +${phase.avgDelayWorkingDays} hari riw.`
         : '0 antrean';
 
     slide.addText(metricText, {
@@ -194,12 +217,16 @@ export function renderSlaFourPhaseInfographic(
       w: cardW - 0.24,
       h: isKeynote ? 0.3 : 0.24,
       fontFace: FONT_BODY,
-      fontSize: isKeynote ? 13 : 8.5,
-      bold: isHot,
+      fontSize: isKeynote ? 12.5 : 8.3,
+      bold: isHot || isDelayOnlyHot,
       color: isHot
         ? isDark
           ? INFO_COLORS.darkPrimary
           : INFO_COLORS.brandRed
+        : isDelayOnlyHot
+        ? isDark
+          ? INFO_COLORS.amberBright
+          : INFO_COLORS.amber
         : isDark
         ? INFO_COLORS.darkBody
         : INFO_COLORS.lightBody,
