@@ -24,6 +24,7 @@ import {
   getWorkspaceSyncRevision,
   getWorkspaceYearsMetadata,
   handoverWorkspaceActiveProjects,
+  importWorkspaceIPP,
   importWorkspaceProjects,
   listWorkspaceActivityLogs,
   listWorkspaceKPIs,
@@ -46,9 +47,30 @@ function initLocalDatabase() {
   const dataDir = path.resolve(__dirname, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const dbPath = path.join(dataDir, 'hokben_rnd.sqlite');
-  const sqlite = new DatabaseSync(dbPath);
-  sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
-  return createNodeSqliteD1Adapter(sqlite);
+  const openDb = () => {
+    const sqlite = new DatabaseSync(dbPath);
+    sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    const check = sqlite.prepare('PRAGMA quick_check(1)').get() as { quick_check?: string } | undefined;
+    if (check?.quick_check && check.quick_check !== 'ok') {
+      sqlite.close();
+      throw new Error(`SQLite quick_check failed: ${check.quick_check}`);
+    }
+    return createNodeSqliteD1Adapter(sqlite);
+  };
+
+  try {
+    return openDb();
+  } catch (err) {
+    console.warn('[server] Local SQLite database corrupted/mismatched WAL; rebuilding clean local preview DB:', err);
+    for (const suffix of ['', '-wal', '-shm']) {
+      try {
+        fs.rmSync(`${dbPath}${suffix}`, { force: true });
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    return openDb();
+  }
 }
 
 const SESSION_COOKIE_NAME = 'rd_synergy_session';
@@ -521,6 +543,30 @@ async function startServer() {
       res.status(200).json(result.data);
     } catch {
       res.status(500).json({ error: 'Terjadi kesalahan saat menyimpan data KPI.' });
+    }
+  });
+
+  app.post('/api/kpis/import-ipp', async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const result = await importWorkspaceIPP(db, {
+        bearerToken: extractBearerToken(req),
+        picKey: body.picKey,
+        year: body.year,
+        section: body.section,
+        projects: body.projects,
+        months: body.months,
+        preserveExistingBehavior: body.preserveExistingBehavior,
+        sourceFileName: body.sourceFileName,
+        envDefaultPassword,
+      });
+      if (!result.ok || !result.data) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.status(200).json(result.data);
+    } catch {
+      res.status(500).json({ error: 'Terjadi kesalahan saat mengimpor data IPP.' });
     }
   });
 

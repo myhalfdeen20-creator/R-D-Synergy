@@ -16,6 +16,7 @@ import {
   getWorkspaceSyncRevision,
   getWorkspaceYearsMetadata,
   handoverWorkspaceActiveProjects,
+  importWorkspaceIPP,
   importWorkspaceProjects,
   listWorkspaceActivityLogs,
   listWorkspaceKPIs,
@@ -312,6 +313,40 @@ async function handleWorkspaceRoute(
     }
 
     return jsonResponse(request, env, { error: 'Metode HTTP tidak didukung.' }, 405);
+  }
+
+  // /api/kpis/import-ipp
+  if (pathname === '/api/kpis/import-ipp') {
+    if (!env.DB) return dbMissingResponse(request, env);
+    if (method !== 'POST') {
+      return jsonResponse(request, env, { error: 'Metode HTTP tidak didukung.' }, 405);
+    }
+    const body = await readJsonBody<{
+      picKey?: unknown;
+      year?: unknown;
+      section?: unknown;
+      projects?: unknown;
+      months?: unknown;
+      preserveExistingBehavior?: unknown;
+      sourceFileName?: unknown;
+    }>(request);
+    if (!body) {
+      return jsonResponse(request, env, { error: 'Format payload import IPP tidak valid.' }, 400);
+    }
+    const result = await importWorkspaceIPP(env.DB, {
+      bearerToken,
+      picKey: body.picKey,
+      year: body.year,
+      section: body.section,
+      projects: body.projects,
+      months: body.months,
+      preserveExistingBehavior: body.preserveExistingBehavior,
+      sourceFileName: body.sourceFileName,
+      envDefaultPassword,
+    });
+    return result.ok && result.data
+      ? jsonResponse(request, env, result.data, 200)
+      : jsonResponse(request, env, { error: result.error }, result.status);
   }
 
   // /api/years

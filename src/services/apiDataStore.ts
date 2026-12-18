@@ -2,6 +2,8 @@ import {
   EmployeeSupportData,
   EmployeeYearKPIDoc,
   HandoverResult,
+  IPPImportPayload,
+  IPPImportResultSummary,
   MonthData,
   PicProjectCounts,
   Project,
@@ -331,6 +333,18 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       });
       recordMutationRevision(res);
       return { added: res.added, updated: res.updated, total: res.total };
+    },
+
+    async importIPPData(payload: IPPImportPayload): Promise<IPPImportResultSummary> {
+      const res = await workspaceApiRequest<{
+        summary: IPPImportResultSummary;
+        revision?: string;
+      }>('/api/kpis/import-ipp', {
+        method: 'POST',
+        body: payload,
+      });
+      recordMutationRevision(res);
+      return res.summary;
     },
 
     async handoverActiveProjects(

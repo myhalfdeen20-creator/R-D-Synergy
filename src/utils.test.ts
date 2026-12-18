@@ -145,7 +145,67 @@ test('Hold/Cancel preserves actual stages, sets overall progress to 100%, restor
   // Unified rule: Completed + Hold/Cancel grouped by targetPenyelesaian month (2025 excluded)
   assert.equal(closedInMonth.length, 2);
   assert.equal(kpi.prod.act, 2);
-  assert.equal(Math.round(kpi.prod.ach), 67);
+  // IPP 2A binary rule IF(G>=F, 1, 0): <3 closed projects scores 0%
+  assert.equal(Math.round(kpi.prod.ach), 0);
+});
+
+test('IPP parity: <=2 revisions pass 3B, empty Q4 doc stays 0, and partial Dec scores only populated indicators (8.00)', () => {
+  const janProjects: Project[] = [1, 2, 3].map((n) =>
+    makeProject({
+      id: `y-jan-${n}`,
+      pic: 'YUDI',
+      targetPenyelesaian: '2026-01-20',
+      initialTargetDate: '2026-01-20',
+      ippMonth: '2026-01',
+      ippSpeedStdDays: 10,
+      ippSpeedActualDays: 8,
+      status: 'Completed',
+      benefitResult: 'Sesuai',
+      sensoricResult: '-',
+      reportDocuments: [{ id: `doc-${n}`, name: 'LHP', revisions: 2 }], // 2 revisions = 100% per IF(G<=2,1,0)
+      steps: Object.assign(Array(14).fill(false), { 0: true, 13: true }),
+      skippedSteps: { 1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, 9: true, 10: true, 11: true, 12: true },
+      targetDates: { 0: '2026-01-05', 13: '2026-01-20' },
+      initialTargetDates: { 0: '2026-01-05', 13: '2026-01-20' },
+      actualDates: { 0: '2026-01-05', 13: '2026-01-19' },
+    })
+  );
+
+  const manualKPIs = {
+    YUDI: {
+      [getSupportMonthKey('2026', 'Jan')]: {
+        kaizenEntries: [{ id: 'k1', desc: 'Kaizen Jan', impact: '' }],
+        slaEntries: [{ id: 's1', desc: 'SLA Jan' }],
+        docScore: 100,
+        behavior: { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 },
+      },
+      [getSupportMonthKey('2026', 'Oct')]: {
+        kaizenEntries: [{ id: 'k10', desc: 'Kaizen Oct', impact: '' }],
+        slaEntries: [{ id: 's10', desc: 'SLA Oct' }],
+        docScore: 0, // Q4 empty — must NOT carry forward Jan's 100%
+        behavior: { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 },
+      },
+      [getSupportMonthKey('2026', 'Dec')]: {
+        kaizenEntries: [{ id: 'k12', desc: 'Kaizen Dec', impact: '' }],
+        slaEntries: [
+          { id: 's12a', desc: 'SLA Dec 1' },
+          { id: 's12b', desc: 'SLA Dec 2' },
+        ],
+        docScore: 0,
+        behavior: { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 },
+      },
+    },
+  };
+
+  const cum = buildCumulativeMonthlyKPI(janProjects, 'YUDI', manualKPIs, '2026');
+  assert.equal(cum.Jan.basic.ach, '100%');
+  assert.equal(cum.Jan.totalScoreExact, 80);
+  // Oct has no completed projects and docScore=0 -> only imp (4.0) + sla (4.0) = 8.00
+  assert.equal(cum.Oct.doc.val, '0,0');
+  assert.equal(cum.Dec.totalScoreExact, 8);
+  assert.equal(cum.Dec.imp.val, '4,0');
+  assert.equal(cum.Dec.sla.val, '4,0');
+  assert.equal(cum.Dec.timeline.val, '0,0');
 });
 
 test('calculateEmployeeKPI incorporates Behavior Review (20%) to allow full 100 score', () => {

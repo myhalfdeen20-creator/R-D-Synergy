@@ -253,7 +253,7 @@ test('buildIPPWorkbook generates exact 5-sheet IPP workbook with live formulas, 
   // 2. Identity & weight check on Sr Staff
   assert.equal(s0.getCell('A1').value, 'PT. EKA BOGAINTI');
   assert.equal(s0.getCell('B3').value, 'ACHIEVEMENT PERFORMANCE');
-  assert.equal(s0.getCell('E5').value, ': YUDI');
+  assert.equal(s0.getCell('E5').value, ': YUDI TRI WICAKSONO');
   assert.equal(s0.getCell('E6').value, ': Machine, Tools, Plant, Packaging Sr Staff');
   assert.equal(s0.getCell('E7').value, ': 2140670');
   assert.equal(formulaOf(s0.getCell('G7')), 'SUM(G12:G25)');
@@ -287,11 +287,11 @@ test('buildIPPWorkbook generates exact 5-sheet IPP workbook with live formulas, 
   assert.equal(resultOf(s0.getCell('I25')), 1);
   assert.equal(resultOf(s0.getCell('R25')), 1);
 
-  // 8. Sheet 2 (2A Productivity): Jan..Nov rows (rows 7..17), target 3, progressive formula synced 1:1 with app
+  // 8. Sheet 2 (2A Productivity): Jan..Nov rows (rows 7..17), target 3, binary formula synced 1:1 with official IPP
   assert.equal(s2.getCell('F7').value, 3);
-  assert.equal(formulaOf(s2.getCell('H7')), 'G7/F7');
-  assert.equal(formulaOf(s2.getCell('I7')), 'MIN(1,G7/F7)');
-  assert.equal(formulaOf(s2.getCell('L17')), 'AVERAGE(J$7:J17)');
+  assert.equal(formulaOf(s2.getCell('H7')), 'IF(G7="","",G7/F7)');
+  assert.equal(formulaOf(s2.getCell('I7')), 'IF(G7="","",IF(G7>=F7,1,0))');
+  assert.equal(formulaOf(s2.getCell('L17')), 'IF(J17="","",AVERAGE(J$7:J17))');
   // 2B Kaizen Jan populated with actual=1, Feb waiting -> blank
   assert.ok(s2.rowCount > 25);
 
@@ -365,8 +365,8 @@ test('P0 KPI & IPP parity: Hold/Cancel counts in Productivity only, multi-doc 3B
     sensoricResult: 'Pass',
     documentRevisions: 0,
     reportDocuments: [
-      { id: 'd1', name: 'Report A', revisions: 0 },
-      { id: 'd2', name: 'Report B', revisions: 2 },
+      { id: 'd1', name: 'Report A', revisions: 2 }, // <=2 revisions passes (100%)
+      { id: 'd2', name: 'Report B', revisions: 3 }, // >=3 revisions fails (0%)
     ],
     steps: SLA_STEPS.map((_, i) => i < 2), // Only S1 and S2 completed
     targetDates: { 0: '2026-01-05', 1: '2026-01-10', 2: '2026-01-15' },
@@ -393,30 +393,30 @@ test('P0 KPI & IPP parity: Hold/Cancel counts in Productivity only, multi-doc 3B
     steps: Array(SLA_STEPS.length).fill(false),
   };
 
-  // Multi-doc 3B Basic Principle in app matches IPP: average of (rev=0 => 100%, rev=2 => 0%) = 50%
+  // Multi-doc 3B Basic Principle in app matches IPP IF(G<=2,1,0): average of (rev=2 => 100%, rev=3 => 0%) = 50%
   const pKpi = getProjectKPI(completedProj);
   assert.equal(pKpi.basic, 50);
   // 3A Sistem Compliance: only S1 (on-time) and S2 (late) evaluated => 1/2 = 50% (no fake auto-100% for S3..S15!)
   assert.equal(pKpi.comp, 50);
 
-  // Employee KPI for Jan: Productivity counts BOTH completed + hold/cancel (2/3 => 67%),
+  // Employee KPI for Jan: Productivity counts BOTH completed + hold/cancel (2 < 3 => binary 0%),
   // while Quality (1A–1D) & System Standard (3A–3B) evaluate ONLY completedProj!
   const janKpi = calculateEmployeeKPI([completedProj, holdProj], 'YUDI', undefined, 'Jan', '2026');
   assert.equal(janKpi.prod.act, 2);
-  assert.equal(Math.round(janKpi.prod.ach), 67);
+  assert.equal(Math.round(janKpi.prod.ach), 0);
   assert.equal(janKpi.timeline.ach, 100);
   assert.equal(janKpi.benefit.ach, 100);
   assert.equal(janKpi.sensoric.ach, 100);
   assert.equal(janKpi.basic.ach, 50);
   assert.equal(janKpi.comp.ach, 50);
 
-  // Cumulative KPI across Jan..Feb (Feb has 0 projects):
-  // Quality/System metrics ignore empty Feb (stay 100% / 50% / 50%), while 2A Productivity averages Jan & Feb!
+  // Cumulative KPI across Jan..Feb (Feb has 0 projects and 0 support data):
+  // Empty Feb stays 0 (does not falsely carry forward Jan into unfilled months)
   const cum = buildCumulativeMonthlyKPI([completedProj, holdProj], 'YUDI', {}, '2026', ['Jan', 'Feb']);
-  assert.equal(cum.Feb.timeline.ach, '100%');
-  assert.equal(cum.Feb.basic.ach, '50%');
-  assert.equal(cum.Feb.comp.ach, '50%');
-  assert.equal(cum.Feb.prod.ach, '33%'); // avg(66.67%, 0%) = 33%
+  assert.equal(cum.Jan.timeline.ach, '100%');
+  assert.equal(cum.Jan.basic.ach, '50%');
+  assert.equal(cum.Jan.comp.ach, '50%');
+  assert.equal(cum.Feb.totalScoreExact, 0);
 
   // Verify IPP Excel Sheet 1 excludes Hold/Cancel project from 1A Timeline rows while Sheet 2 counts it in 2A Productivity
   const yudiUser = USER_ACCOUNTS.find((u) => u.picKey === 'YUDI')!;

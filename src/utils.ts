@@ -445,10 +445,25 @@ export function resolveProjectBriefingDate(project: Project): string {
  * falling back to actual completion date only when `targetPenyelesaian` is missing.
  */
 export function resolveProjectKpiDate(project: Project): string {
+  if (project.ippMonth && /^\d{4}-\d{2}$/.test(project.ippMonth.trim())) {
+    return `${project.ippMonth.trim()}-01`;
+  }
   if (project.targetPenyelesaian && isValidISODate(project.targetPenyelesaian)) {
     return project.targetPenyelesaian.slice(0, 10);
   }
   return resolveProjectCompletionDate(project);
+}
+
+export function isProjectIncludedInPicKPI(project: Project, normalizedEmp: string): boolean {
+  const pics = project.picKeys && project.picKeys.length > 0 ? project.picKeys : extractPICs(project.pic);
+  if (!pics.includes(normalizedEmp)) return false;
+  if (
+    Array.isArray(project.ippExcludedPics) &&
+    project.ippExcludedPics.some((p) => p.trim().toUpperCase() === normalizedEmp)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -468,8 +483,7 @@ export function getCompletedKpiProjectsForMonth(
   const mStr = mIdx > 0 ? mIdx.toString().padStart(2, '0') : '';
 
   return projects.filter((p) => {
-    const pics = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
-    if (!pics.includes(normalizedEmp)) return false;
+    if (!isProjectIncludedInPicKPI(p, normalizedEmp)) return false;
     const effectiveStatus = getEffectiveProjectStatus(p);
     if (effectiveStatus !== 'Completed' && effectiveStatus !== 'Hold/Cancel') return false;
 
@@ -548,11 +562,20 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
   // 3. Sensoric Test level (IPP rule: any non-empty result = 100%)
   const sensoricScore = getQualitativeResultScore(project.sensoricResult);
 
-  // 4. Speed (IPP rule: calendar-day actualDuration <= stdDuration)
+  // 4. Speed (IPP 1D rule: explicit std/actual days when imported from IPP, else calendar-day actualDuration <= stdDuration)
+  const hasExplicitSpeed =
+    typeof project.ippSpeedStdDays === 'number' &&
+    Number.isFinite(project.ippSpeedStdDays) &&
+    typeof project.ippSpeedActualDays === 'number' &&
+    Number.isFinite(project.ippSpeedActualDays);
   const briefingDate = resolveProjectBriefingDate(project);
   const completionDate = resolveProjectCompletionDate(project);
-  const stdDurationDays = diffCalendarDays(briefingDate, referenceTarget);
-  const actualDurationDays = diffCalendarDays(briefingDate, completionDate);
+  const stdDurationDays = hasExplicitSpeed
+    ? project.ippSpeedStdDays!
+    : diffCalendarDays(briefingDate, referenceTarget);
+  const actualDurationDays = hasExplicitSpeed
+    ? project.ippSpeedActualDays!
+    : diffCalendarDays(briefingDate, completionDate);
   const speedScore =
     stdDurationDays !== null && actualDurationDays !== null
       ? actualDurationDays <= stdDurationDays
@@ -616,27 +639,27 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
   }
   const complianceScore =
     complianceCount > 0
-      ? Math.round(complianceSum / complianceCount)
+      ? Number((complianceSum / complianceCount).toFixed(6))
       : project.status === 'Completed'
       ? (project.delayDays || 0) <= 0
         ? 100
         : 0
       : 0;
 
-  // 6. Basic Principle (synced 1:1 with IPP 3B: supports multi-document reportDocuments or documentRevisions fallback)
+  // 6. Basic Principle (synced 1:1 with IPP 3B Excel formula IF(G<=2, 1, 0): <=2 revisions = 100%, >=3 revisions = 0%)
   let basicScore: number;
   if (Array.isArray(project.reportDocuments) && project.reportDocuments.length > 0) {
     const validDocs = project.reportDocuments.filter(
       (d) => typeof d.revisions === 'number' && !Number.isNaN(d.revisions)
     );
     if (validDocs.length > 0) {
-      const docSum = validDocs.reduce((acc, d) => acc + (d.revisions < 2 ? 100 : 0), 0);
-      basicScore = Math.round(docSum / validDocs.length);
+      const docSum = validDocs.reduce((acc, d) => acc + (d.revisions <= 2 ? 100 : 0), 0);
+      basicScore = Number((docSum / validDocs.length).toFixed(6));
     } else {
-      basicScore = (project.documentRevisions || 0) < 2 ? 100 : 0;
+      basicScore = (project.documentRevisions || 0) <= 2 ? 100 : 0;
     }
   } else {
-    basicScore = (project.documentRevisions || 0) < 2 ? 100 : 0;
+    basicScore = (project.documentRevisions || 0) <= 2 ? 100 : 0;
   }
 
   const result: ProjectKPIBreakdown = {
@@ -862,10 +885,7 @@ export function calculateEmployeeKPI(
   targetYear?: string
 ): EmployeeKPIResult {
   const normalizedEmp = empName.trim().toUpperCase();
-  let empProjects = projects.filter((p) => {
-    const pics = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
-    return pics.includes(normalizedEmp);
-  });
+  let empProjects = projects.filter((p) => isProjectIncludedInPicKPI(p, normalizedEmp));
 
   // Canonical date attribution: group projects by `targetPenyelesaian` month
   // (1:1 with SupportDataForm Productivity counter & IPP Excel).
@@ -928,12 +948,12 @@ export function calculateEmployeeKPI(
     };
   }
 
-  // Compute project KPIs once per project instead of repeating per metric
+  // Compute project KPIs once per project instead of repeating per metric (keep exact float precision to match IPP Excel)
   const projectKpis = evaluableProjects.map((p) => getProjectKPI(p));
   const avg = (key: keyof ReturnType<typeof getProjectKPI>) => {
     if (projectKpis.length === 0) return 0;
     const sum = projectKpis.reduce((acc, k) => acc + k[key], 0);
-    return Math.round(sum / projectKpis.length);
+    return sum / projectKpis.length;
   };
 
   const getMetric = (
@@ -960,12 +980,12 @@ export function calculateEmployeeKPI(
   const sensoric = getMetric(avg('sensoric'), 0.1);
   const speed = getMetric(avg('speed'), 0.1);
 
-  // 1. Productivity: target 3 Closed (Completed + Hold/Cancel) projects per month grouped by targetPenyelesaian
+  // 1. Productivity (synced 1:1 with IPP 2A Excel formula IF(G>=F, 1, 0): >=3 closed projects = 100%, <3 = 0%)
   const closedProjects = empProjects.filter((p) => {
     const status = getEffectiveProjectStatus(p);
     return status === 'Completed' || status === 'Hold/Cancel';
   }).length;
-  const prodAct = closedProjects >= 3 ? 100 : (closedProjects / 3) * 100;
+  const prodAct = closedProjects >= 3 ? 100 : 0;
   const prod = getMetric(prodAct, 0.1, false, closedProjects, true);
 
   // 2. Improvement: kaizen individu (only entries with non-empty description count)
@@ -1054,6 +1074,7 @@ export interface FormattedMonthlyKPI {
   team: FormattedMetric;
   totalScore: string;
   totalScoreNum: number;
+  totalScoreExact: number;
 }
 
 const METRIC_KEYS = [
@@ -1113,8 +1134,7 @@ export function buildCumulativeMonthlyKPI(
 
   const normTarget = empName.trim().toUpperCase();
   const empYearProjects = projects.filter((p) => {
-    const pics = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
-    if (!pics.includes(normTarget)) return false;
+    if (!isProjectIncludedInPicKPI(p, normTarget)) return false;
     if (targetYear && targetYear !== 'All') {
       const kpiDate = resolveProjectKpiDate(p);
       const yr = extractYearFromDate(kpiDate) || p.year || '';
@@ -1123,14 +1143,25 @@ export function buildCumulativeMonthlyKPI(
     return true;
   });
 
-  const completedByMonth = new Array<number>(12).fill(0);
+  const completedByMonth: Project[][] = Array.from({ length: 12 }, () => []);
+  const closedByMonth = new Array<number>(12).fill(0);
   empYearProjects.forEach((p) => {
-    if (getEffectiveProjectStatus(p) !== 'Completed') return;
+    const status = getEffectiveProjectStatus(p);
+    if (status !== 'Completed' && status !== 'Hold/Cancel') return;
     const kpiDate = resolveProjectKpiDate(p);
     if (!kpiDate || !kpiDate.includes('-')) return;
     const mIdx = Number(kpiDate.split('-')[1]) - 1;
-    if (mIdx >= 0 && mIdx < 12) completedByMonth[mIdx] += 1;
+    if (mIdx >= 0 && mIdx < 12) {
+      closedByMonth[mIdx] += 1;
+      if (status === 'Completed') {
+        completedByMonth[mIdx].push(p);
+      }
+    }
   });
+
+  // 3A Sistem Compliance in IPP Excel is cumulative across ALL completed projects Jan..Month (AVERAGE(J$start:J_end))
+  let runningCompProjectSum = 0;
+  let runningCompProjectCount = 0;
 
   const PROJECT_QUALITY_KEYS = new Set<string>([
     'timeline',
@@ -1147,7 +1178,9 @@ export function buildCumulativeMonthlyKPI(
     const monthSupport = getMonthSupportData(manualKPIs, empName, targetYear, month);
     const current = calculateEmployeeKPI(projects, empName, monthSupport, month, targetYear);
 
-    const hasCompletedProjects = idx >= 0 && completedByMonth[idx] > 0;
+    const monthCompletedProjects = idx >= 0 ? completedByMonth[idx] : [];
+    const hasCompletedProjects = monthCompletedProjects.length > 0;
+    const hasClosedProjects = idx >= 0 && closedByMonth[idx] > 0;
     const hasKaizen = (monthSupport?.kaizenEntries || []).some(
       (e) => e && typeof e.desc === 'string' && e.desc.trim().length > 0
     );
@@ -1155,6 +1188,39 @@ export function buildCumulativeMonthlyKPI(
       (e) => e && typeof e.desc === 'string' && e.desc.trim().length > 0
     );
     const hasDoc = (monthSupport?.docScore || 0) > 0;
+
+    if (hasCompletedProjects) {
+      monthCompletedProjects.forEach((proj) => {
+        runningCompProjectSum += getProjectKPI(proj).comp;
+        runningCompProjectCount += 1;
+      });
+    }
+
+    // Document-weighted monthly 3B Basic Principle matching IPP Excel 3B AVERAGE(I_block)
+    let monthBasicAch = current.basic.ach;
+    if (hasCompletedProjects) {
+      let docPassSum = 0;
+      let docCount = 0;
+      monthCompletedProjects.forEach((proj) => {
+        if (Array.isArray(proj.reportDocuments) && proj.reportDocuments.length > 0) {
+          const validDocs = proj.reportDocuments.filter(
+            (d) => typeof d.revisions === 'number' && !Number.isNaN(d.revisions)
+          );
+          if (validDocs.length > 0) {
+            validDocs.forEach((d) => {
+              docPassSum += d.revisions <= 2 ? 100 : 0;
+              docCount += 1;
+            });
+            return;
+          }
+        }
+        docPassSum += (proj.documentRevisions || 0) <= 2 ? 100 : 0;
+        docCount += 1;
+      });
+      if (docCount > 0) {
+        monthBasicAch = docPassSum / docCount;
+      }
+    }
 
     const formatted: Partial<FormattedMonthlyKPI> = {};
     let totalVal = 0;
@@ -1167,11 +1233,13 @@ export function buildCumulativeMonthlyKPI(
       }
       if (metric.isRawAct) runningSums[key].isRawAct = true;
 
-      // Sync with IPP Excel AVERAGE(): ignore empty months for quality, kaizen, sla, doc, and behavior;
-      // Productivity (2A) evaluates every elapsed month against the monthly target of 3 closed projects.
+      // Sync 1:1 with IPP Excel Scorecard:
+      // - Each indicator only displays & contributes to a month's Total when populated in that month
+      // - Empty/unfilled indicators (e.g., Okt-Nov Documentation, partial Dec project metrics) stay 0
+      //   instead of carrying forward prior months' scores.
       let isActiveMonth = false;
       if (key === 'prod') {
-        isActiveMonth = true;
+        isActiveMonth = hasClosedProjects;
       } else if (PROJECT_QUALITY_KEYS.has(key)) {
         isActiveMonth = hasCompletedProjects;
       } else if (key === 'imp') {
@@ -1184,17 +1252,43 @@ export function buildCumulativeMonthlyKPI(
         isActiveMonth = Number(monthSupport?.behavior?.[key as keyof BehaviorScores] || 0) > 0;
       }
 
-      if (isActiveMonth) {
-        runningSums[key].act += metric.act;
-        runningSums[key].ach += metric.ach;
-        runningSums[key].val += metric.val;
-        activeCounts[key] += 1;
+      if (!isActiveMonth) {
+        formatted[key] = {
+          act: runningSums[key].isRawAct ? '0' : '0%',
+          ach: '0%',
+          val: '0,0',
+        };
+        return;
       }
 
-      const denom = activeCounts[key];
-      const avgAct = denom > 0 ? runningSums[key].act / denom : 0;
-      const avgAch = denom > 0 ? runningSums[key].ach / denom : 0;
-      const avgVal = denom > 0 ? runningSums[key].val / denom : 0;
+      let avgAct: number;
+      let avgAch: number;
+      let avgVal: number;
+
+      if (key === 'comp') {
+        avgAch =
+          runningCompProjectCount > 0
+            ? runningCompProjectSum / runningCompProjectCount
+            : 0;
+        avgAct = avgAch;
+        avgVal = (avgAch / 100) * 0.1 * 0.8 * 100;
+      } else {
+        const entryAct = key === 'basic' ? monthBasicAch : metric.act;
+        const entryAch = key === 'basic' ? monthBasicAch : metric.ach;
+        const entryVal =
+          key === 'basic' ? (monthBasicAch / 100) * 0.1 * 0.8 * 100 : metric.val;
+
+        runningSums[key].act += entryAct;
+        runningSums[key].ach += entryAch;
+        runningSums[key].val += entryVal;
+        activeCounts[key] += 1;
+
+        const denom = activeCounts[key];
+        avgAct = denom > 0 ? runningSums[key].act / denom : 0;
+        avgAch = denom > 0 ? runningSums[key].ach / denom : 0;
+        avgVal = denom > 0 ? runningSums[key].val / denom : 0;
+      }
+
       totalVal += avgVal;
 
       formatted[key] = {
@@ -1206,6 +1300,7 @@ export function buildCumulativeMonthlyKPI(
 
     formatted.totalScore = totalVal.toFixed(1).replace('.', ',');
     formatted.totalScoreNum = Number(totalVal.toFixed(1));
+    formatted.totalScoreExact = Number(totalVal.toFixed(2));
     cumulativeRecord[month] = formatted as FormattedMonthlyKPI;
   });
 

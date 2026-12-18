@@ -2,6 +2,8 @@ import {
   EmployeeSupportData,
   EmployeeYearKPIDoc,
   HandoverResult,
+  IPPImportPayload,
+  IPPImportResultSummary,
   MonthData,
   PicProjectCounts,
   Project,
@@ -13,6 +15,7 @@ import {
   YearsMetadataDoc,
   YearStatSummary,
 } from '../types';
+import { mergeIPPProjectsWithExisting } from '../ippMerge';
 import {
   applyExcelImport,
   applyYearlyBackup,
@@ -135,6 +138,7 @@ export interface DataStoreAdapter {
     importedProjects: Project[],
     options: { mode: ExcelImportMode; section: WorkSection; year: string }
   ): Promise<{ added: number; updated: number; total: number }>;
+  importIPPData(payload: IPPImportPayload): Promise<IPPImportResultSummary>;
   /** Persists yearly JSON backup timestamps in shared backend metadata so backup status syncs across devices */
   recordBackupHistory?(year: string, availableYears?: string[]): Promise<Record<string, string>>;
 
@@ -808,6 +812,10 @@ export function createLocalDataStore(
               didMigrate = true;
               base.title = seed.title;
             }
+            if (base.id === 'yudi' && base.fullName === 'Yudi' && seed?.fullName) {
+              didMigrate = true;
+              base.fullName = seed.fullName;
+            }
             // Safe one-time migration: move Radit (Admin R&D) from legacy section 'All' to dedicated Section 'ADM'
             if (base.id === 'radit' && base.role === 'Admin R&D' && base.section === 'All') {
               didMigrate = true;
@@ -1186,6 +1194,77 @@ export function createLocalDataStore(
         added: result.added,
         updated: result.updated,
         total: importedProjects.length,
+      };
+    },
+
+    async importIPPData(payload: IPPImportPayload): Promise<IPPImportResultSummary> {
+      const cleanPic = payload.picKey.trim().toUpperCase();
+      const cleanYear = payload.year.trim();
+      const currentProjects = Object.values(await readAllProjectsMapAsync());
+      const mergeResult = mergeIPPProjectsWithExisting(currentProjects, payload.projects, {
+        picKey: cleanPic,
+        section: payload.section,
+        year: cleanYear,
+      });
+
+      const nextProjectsMap: Record<string, Project> = {};
+      mergeResult.mergedAllProjects.forEach((p) => {
+        const normalized = normalizeProject(p);
+        nextProjectsMap[normalized.id] = normalized;
+      });
+      writeAllProjectsMap(nextProjectsMap);
+
+      const kpiMap = readAllKPIDocsMap();
+      const docId = buildKPIDocId(cleanPic, cleanYear);
+      const existingDoc = kpiMap[docId];
+      const nextMonths: Record<string, MonthData> = {};
+      let kaizenCount = 0;
+      let slaCount = 0;
+      let costTrialTotal = 0;
+
+      Object.entries(payload.months || {}).forEach(([monthName, mData]) => {
+        const existingMonth = existingDoc?.months?.[monthName];
+        const finalBehavior = payload.preserveExistingBehavior
+          ? existingMonth?.behavior || { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 }
+          : mData.behavior || { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 };
+        nextMonths[monthName] = {
+          ...mData,
+          behavior: finalBehavior,
+        };
+        kaizenCount += (mData.kaizenEntries || []).length;
+        slaCount += (mData.slaEntries || []).length;
+        (mData.costTrials || []).forEach((ct) => {
+          (ct.materials || []).forEach((m) => {
+            costTrialTotal += Number(m.totalPrice || 0);
+          });
+        });
+      });
+
+      const nowIso = new Date().toISOString();
+      kpiMap[docId] = {
+        id: docId,
+        picKey: cleanPic,
+        year: cleanYear,
+        section: payload.section,
+        months: nextMonths,
+        updatedAt: nowIso,
+      };
+      writeAllKPIDocsMap(kpiMap);
+      await recomputeYearStatsForYears([cleanYear]);
+
+      return {
+        picKey: cleanPic,
+        year: cleanYear,
+        section: payload.section,
+        projectsAdded: mergeResult.addedCount,
+        projectsUpdated: mergeResult.updatedCount,
+        projectsExcludedLegacy: mergeResult.excludedLegacyCount,
+        totalImportedProjects: payload.projects.length,
+        monthsUpdated: Object.keys(nextMonths).length,
+        kaizenCount,
+        slaCount,
+        costTrialTotal: Math.round(costTrialTotal),
+        behaviorPreserved: Boolean(payload.preserveExistingBehavior),
       };
     },
 

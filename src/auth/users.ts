@@ -159,7 +159,7 @@ export const USER_ACCOUNTS: UserAccount[] = [
   {
     id: 'yudi',
     username: 'yudi',
-    fullName: 'Yudi',
+    fullName: 'Yudi Tri Wicaksono',
     picKey: 'YUDI',
     role: 'PIC / Staff',
     section: 'MTPP',

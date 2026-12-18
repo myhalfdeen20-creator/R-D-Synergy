@@ -1,5 +1,5 @@
 import React, { useMemo, useEffect, useRef, useState, useCallback } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Upload } from 'lucide-react';
 import { Project, EmployeeSupportData, UserAccount } from '../types';
 import { buildCumulativeMonthlyKPI, cn, getMasterPICs, MONTHS } from '../utils';
 import { formatEmployeeLabel } from '../auth/users';
@@ -22,6 +22,7 @@ interface PerformanceKPIProps {
   allowedEmployees?: string[];
   teamUsers?: UserAccount[];
   onOpenIPPExport?: () => void;
+  onOpenIPPImport?: () => void;
   onExport?: (format: 'excel' | 'pdf') => void;
   isExporting?: boolean;
 }
@@ -152,6 +153,7 @@ export function PerformanceKPI({
   allowedEmployees,
   teamUsers,
   onOpenIPPExport,
+  onOpenIPPImport,
   onExport,
   isExporting = false,
 }: PerformanceKPIProps) {
@@ -320,6 +322,18 @@ export function PerformanceKPI({
                     </option>
                   ))}
                 </select>
+              )}
+              {onOpenIPPImport && (
+                <button
+                  type="button"
+                  onClick={onOpenIPPImport}
+                  data-testid="kpi-toolbar-import-ipp"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:border-slate-300 text-xs font-semibold text-slate-700 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#D9232E]" />
+                  <span className="hidden sm:inline">Import IPP</span>
+                  <span className="sm:hidden">Import</span>
+                </button>
               )}
               {(onOpenIPPExport || onExport) && (
                 <ExportDropdown

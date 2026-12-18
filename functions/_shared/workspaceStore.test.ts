@@ -14,6 +14,7 @@ import {
   getWorkspaceSyncRevision,
   getWorkspaceYearsMetadata,
   handoverWorkspaceActiveProjects,
+  importWorkspaceIPP,
   importWorkspaceProjects,
   listWorkspaceActivityLogs,
   listWorkspaceKPIs,
@@ -547,5 +548,121 @@ test('P1 Scoped Sync: mutating 2025 projects does not bump 2026 projectsRev, and
   assert.equal(afterKpi.data?.projectsRev, after2025.data?.projectsRev);
   assert.equal(afterKpi.data?.usersRev, after2025.data?.usersRev);
 });
+
+test('importWorkspaceIPP enforces RBAC, protects Behavior scores for PIC/Staff, and atomically persists projects + kpi_yearly', async () => {
+  const db = createTestDb();
+  const managerLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const yudiLogin = await loginWithPassword(db, { username: 'yudi', password: DEFAULT_PASS });
+  const managerToken = managerLogin.data!.token;
+  const yudiToken = yudiLogin.data!.token;
+
+  // Manager sets an existing Behavior score for Yudi in Jan
+  await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: managerToken,
+    picKey: 'YUDI',
+    year: '2026',
+    month: 'Jan',
+    section: 'MTPP',
+    data: {
+      kaizenEntries: [],
+      slaEntries: [],
+      docScore: 0,
+      behavior: { resp: 85, pos: 85, exc: 85, compas: 85, team: 85 },
+    },
+  });
+
+  // 1. PIC / Staff (Yudi) is blocked from importing another PIC's IPP
+  const forbiddenOtherPic = await importWorkspaceIPP(db, {
+    bearerToken: yudiToken,
+    picKey: 'NAUFAL',
+    year: '2026',
+    section: 'MTPP',
+    projects: [],
+    months: {},
+  });
+  assert.equal(forbiddenOtherPic.ok, false);
+  assert.equal(forbiddenOtherPic.status, 403);
+
+  // 2. PIC / Staff (Yudi) imports own IPP trying to alter Behavior -> server preserves existing Behavior (85)!
+  const yudiSelfImport = await importWorkspaceIPP(db, {
+    bearerToken: yudiToken,
+    picKey: 'YUDI',
+    year: '2026',
+    section: 'MTPP',
+    projects: [
+      makeSampleProject({
+        id: 'ipp-2026-mtpp-yudi-01-01',
+        kodeProject: 'MTPP26-IPP-01-01',
+        namaProject: 'Yudi IPP Project 1',
+        pic: 'YUDI',
+        picKeys: ['YUDI'],
+        status: 'Completed',
+        progress: 100,
+        targetPenyelesaian: '2026-01-20',
+      }),
+    ],
+    months: {
+      Jan: {
+        kaizenEntries: [{ id: 'k1', desc: 'Kaizen Jan', impact: 'Good' }],
+        slaEntries: [{ id: 's1', desc: 'SLA Jan' }],
+        docScore: 100,
+        behavior: { resp: 100, pos: 100, exc: 100, compas: 100, team: 100 }, // Attempted escalation
+        costTrials: [],
+      },
+      Oct: {
+        kaizenEntries: [{ id: 'k10', desc: 'Kaizen Oct', impact: '' }],
+        slaEntries: [],
+        docScore: 0,
+        behavior: { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 },
+        costTrials: [],
+      },
+    },
+    preserveExistingBehavior: false,
+    sourceFileName: 'IPP_YUDI_2026.xlsx',
+  });
+  assert.equal(yudiSelfImport.ok, true);
+  assert.equal(yudiSelfImport.data?.summary.behaviorPreserved, true);
+  assert.equal(yudiSelfImport.data?.doc.months['Jan'].behavior?.resp, 85); // Preserved!
+  assert.equal(yudiSelfImport.data?.doc.months['Jan'].docScore, 100);
+  assert.equal(yudiSelfImport.data?.doc.months['Oct'].docScore, 0);
+
+  // 3. Manager imports Yudi's final IPP with preserveExistingBehavior=false -> Behavior resets cleanly to 0 per IPP final
+  const managerImport = await importWorkspaceIPP(db, {
+    bearerToken: managerToken,
+    picKey: 'YUDI',
+    year: '2026',
+    section: 'MTPP',
+    projects: [
+      makeSampleProject({
+        id: 'ipp-2026-mtpp-yudi-01-01',
+        kodeProject: 'MTPP26-IPP-01-01',
+        namaProject: 'Yudi IPP Project 1',
+        pic: 'YUDI',
+        picKeys: ['YUDI'],
+        status: 'Completed',
+        progress: 100,
+        targetPenyelesaian: '2026-01-20',
+      }),
+    ],
+    months: {
+      Jan: {
+        kaizenEntries: [{ id: 'k1', desc: 'Kaizen Jan', impact: 'Good' }],
+        slaEntries: [{ id: 's1', desc: 'SLA Jan' }],
+        docScore: 100,
+        behavior: { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 },
+        costTrials: [],
+      },
+    },
+    preserveExistingBehavior: false,
+  });
+  assert.equal(managerImport.ok, true);
+  assert.equal(managerImport.data?.doc.months['Jan'].behavior?.resp, 0);
+  assert.equal(managerImport.data?.summary.projectsUpdated, 1);
+
+  const logs = await listWorkspaceActivityLogs(db, { bearerToken: managerToken, limit: 10 });
+  assert.equal(logs.ok, true);
+  assert.ok(logs.data?.logs.some((l) => l.actionType === 'ipp_import'));
+});
+
 
 

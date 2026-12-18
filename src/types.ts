@@ -117,6 +117,14 @@ export interface Project {
   documentRevisions?: number;
   /** Detailed list of quality documents (LHP, IK, Rancangan Mutu, etc.) for IPP 3B Report Accuracy */
   reportDocuments?: ReportDocumentEntry[];
+  /** Optional explicit IPP reporting month (YYYY-MM) when IPP workbook groups a cross-month project in a specific month */
+  ippMonth?: string;
+  /** Optional explicit IPP 1D Speed standard target days imported from IPP workbook */
+  ippSpeedStdDays?: number;
+  /** Optional explicit IPP 1D Speed actual duration days imported from IPP workbook */
+  ippSpeedActualDays?: number;
+  /** Optional list of uppercase PIC keys for which this legacy/Tracker project is excluded from KPI scoring after IPP final sync */
+  ippExcludedPics?: string[];
   updatedAt?: string;
 }
 
@@ -242,6 +250,32 @@ export interface StorageEstimate {
   kpiDocuments: number;
   status: 'safe' | 'warning' | 'critical';
 }
+
+export interface IPPImportPayload {
+  picKey: string;
+  year: string;
+  section: WorkSection;
+  projects: Project[];
+  months: Record<string, MonthData>;
+  preserveExistingBehavior?: boolean;
+  sourceFileName?: string;
+}
+
+export interface IPPImportResultSummary {
+  picKey: string;
+  year: string;
+  section: WorkSection;
+  projectsAdded: number;
+  projectsUpdated: number;
+  projectsExcludedLegacy?: number;
+  totalImportedProjects: number;
+  monthsUpdated: number;
+  kaizenCount: number;
+  slaCount: number;
+  costTrialTotal: number;
+  behaviorPreserved: boolean;
+}
+
 
 
 

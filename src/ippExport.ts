@@ -880,13 +880,18 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
 
   const start2A = r2;
   const prodJValues: number[] = [];
+  let lastFilled2AL: ExcelJS.Cell | null = null;
   for (let m = 1; m <= upToMonth; m++) {
     const count = (projectsByMonth.get(m) || []).length;
-    const pct = count / 3;
-    // Progressive Productivity index synced 1:1 with in-app calculateEmployeeKPI (1/3 = 33%, 2/3 = 67%, >=3 = 100%)
-    const idx = Math.min(1, count / 3);
-    prodJValues.push(idx);
-    const cumAvg = prodJValues.reduce((a, b) => a + b, 0) / prodJValues.length;
+    const hasClosed = count > 0;
+    const pct = hasClosed ? count / 3 : null;
+    // Binary Productivity index synced 1:1 with official IPP Excel formula IF(G>=F, 1, 0)
+    const idx = hasClosed ? (count >= 3 ? 1 : 0) : null;
+    if (idx !== null) prodJValues.push(idx);
+    const cumAvg =
+      idx !== null && prodJValues.length > 0
+        ? prodJValues.reduce((a, b) => a + b, 0) / prodJValues.length
+        : null;
 
     sheet2.getRow(r2).height = 20;
     sheet2.getCell(r2, 2).value = m;
@@ -894,32 +899,44 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
     sheet2.getCell(r2, 4).value = picKey;
     sheet2.getCell(r2, 5).value = IPP_MONTHS_ID[m - 1];
     sheet2.getCell(r2, 6).value = 3;
-    sheet2.getCell(r2, 7).value = count;
-    sheet2.getCell(r2, 8).value = { formula: `G${r2}/F${r2}`, result: pct };
+    sheet2.getCell(r2, 7).value = hasClosed ? count : '';
+    sheet2.getCell(r2, 8).value = {
+      formula: `IF(G${r2}="","",G${r2}/F${r2})`,
+      result: pct !== null ? pct : '',
+    };
     sheet2.getCell(r2, 8).numFmt = '0%';
-    sheet2.getCell(r2, 9).value = { formula: `MIN(1,G${r2}/F${r2})`, result: idx };
+    sheet2.getCell(r2, 9).value = {
+      formula: `IF(G${r2}="","",IF(G${r2}>=F${r2},1,0))`,
+      result: idx !== null ? idx : '',
+    };
     sheet2.getCell(r2, 9).numFmt = '0.00';
-    sheet2.getCell(r2, 10).value = { formula: `AVERAGE(I${r2})`, result: idx };
+    sheet2.getCell(r2, 10).value = {
+      formula: `IF(I${r2}="","",AVERAGE(I${r2}))`,
+      result: idx !== null ? idx : '',
+    };
     sheet2.getCell(r2, 10).numFmt = '0%';
     sheet2.getCell(r2, 11).value = '';
-    sheet2.getCell(r2, 12).value = { formula: `AVERAGE(J$${start2A}:J${r2})`, result: cumAvg };
-    sheet2.getCell(r2, 12).numFmt = '0%';
+    const cell2AL = sheet2.getCell(r2, 12);
+    cell2AL.value = {
+      formula: `IF(J${r2}="","",AVERAGE(J$${start2A}:J${r2}))`,
+      result: cumAvg !== null ? cumAvg : '',
+    };
+    cell2AL.numFmt = '0%';
 
     for (let c = 2; c <= 12; c++) {
       const cell = sheet2.getCell(r2, c);
-      const isRed = idx < 1 && (c === 9 || c === 10);
+      const isRed = idx !== null && idx < 1 && (c === 9 || c === 10);
       cell.font = {
         name: 'Roboto Light',
         size: 11,
-        bold: m === upToMonth && c === 12,
         color: { argb: isRed ? 'FFFF0000' : 'FF000000' },
       };
       cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
       cell.border = THIN_BORDER;
     }
 
-    if (m === upToMonth) {
-      sheet2.getCell(r2, 12).fill = solidFill('FF00FF00');
+    if (cumAvg !== null) {
+      lastFilled2AL = cell2AL;
     }
 
     links['2A'][m] = {
@@ -928,6 +945,10 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
       cachedValue: cumAvg,
     };
     r2++;
+  }
+  if (lastFilled2AL) {
+    lastFilled2AL.fill = solidFill('FF00FF00');
+    lastFilled2AL.font = { name: 'Roboto Light', size: 11, bold: true };
   }
   const end2A = r2 - 1;
   if (end2A > start2A) {
@@ -1454,16 +1475,16 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
 
           let isFail = false;
           if (doc.revisions !== null) {
-            const idx = doc.revisions < 2 ? 1 : 0;
+            const idx = doc.revisions <= 2 ? 1 : 0;
             gCell.value = doc.revisions;
-            hCell.value = { formula: `IF(G${r3}="","",IF(G${r3}<2,1,0))`, result: idx };
+            hCell.value = { formula: `IF(G${r3}="","",IF(G${r3}<=2,1,0))`, result: idx };
             hCell.numFmt = '0%';
             iCell.value = { formula: `IF(H${r3}="","",H${r3})`, result: idx };
             indices.push(idx);
             isFail = idx === 0;
           } else {
             gCell.value = '';
-            hCell.value = { formula: `IF(G${r3}="","",IF(G${r3}<2,1,0))`, result: '' };
+            hCell.value = { formula: `IF(G${r3}="","",IF(G${r3}<=2,1,0))`, result: '' };
             hCell.numFmt = '0%';
             iCell.value = { formula: `IF(H${r3}="","",H${r3})`, result: '' };
           }

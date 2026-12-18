@@ -14,6 +14,8 @@ import {
   WorkSection,
   Project,
   EmployeeSupportData,
+  IPPImportPayload,
+  IPPImportResultSummary,
   MonthData,
   PicProjectCounts,
   RestoreMode,
@@ -93,6 +95,9 @@ const YearDataModal = lazy(() =>
 const KPIExportModal = lazy(() =>
   import('./components/KPIExportModal').then((m) => ({ default: m.KPIExportModal }))
 );
+const ImportIPPModal = lazy(() =>
+  import('./components/ImportIPPModal').then((m) => ({ default: m.ImportIPPModal }))
+);
 const ChangePasswordModal = lazy(() =>
   import('./components/ChangePasswordModal').then((m) => ({ default: m.ChangePasswordModal }))
 );
@@ -155,6 +160,7 @@ export default function App() {
   );
   const [isYearModalOpen, setIsYearModalOpen] = useState(false);
   const [isKPIExportModalOpen, setIsKPIExportModalOpen] = useState(false);
+  const [isImportIPPModalOpen, setIsImportIPPModalOpen] = useState(false);
   const [dashboardFilter, setDashboardFilter] = useState<string | null>(null);
   const [trackerPicFilter, setTrackerPicFilter] = useState<string>('');
   const [initialProjectIdToOpen, setInitialProjectIdToOpen] = useState<string | null>(null);
@@ -1212,6 +1218,45 @@ export default function App() {
     }
   };
 
+  const handleImportIPP = async (
+    payload: IPPImportPayload
+  ): Promise<IPPImportResultSummary> => {
+    if (!currentUser) {
+      throw new Error('Sesi pengguna tidak aktif.');
+    }
+    try {
+      setOperationError(null);
+      const summary = await dataStore.importIPPData(payload);
+      const nextYear = /^\d{4}$/.test(payload.year) ? payload.year : selectedYear;
+      invalidateYearCacheEntry(nextYear);
+      setPicCountsCache({});
+
+      if (nextYear !== selectedYear) {
+        setSelectedYear(nextYear);
+      }
+
+      const { scopedProjects, scopedKPIs, yearsMeta } = await loadScopedYearData(
+        currentUser,
+        nextYear
+      );
+      syncYearCache(nextYear, scopedProjects, scopedKPIs);
+      setProjects(scopedProjects);
+      setManualKPIs(scopedKPIs);
+      applyYearsMetadata(yearsMeta);
+
+      if (summary.picKey) {
+        handleManualSelectKPIEmployee(summary.picKey);
+      }
+      notifyWorkspaceMutated(['projects', 'kpis', 'years']);
+      return summary;
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal mengimpor data IPP Excel ke database.';
+      setOperationError(msg);
+      throw err;
+    }
+  };
+
   // Dynamic lazy import keeps exceljs & jspdf out of the initial bundle
   const handleExport = async (format: 'excel' | 'pdf') => {
     if (!currentUser) return;
@@ -1575,6 +1620,7 @@ export default function App() {
               onConsumeInitialTarget={() => setSupportTarget(null)}
               onActiveEmployeeChange={handleManualSelectKPIEmployee}
               teamUsers={teamUsers}
+              onOpenIPPImport={() => setIsImportIPPModalOpen(true)}
               onExport={handleExport}
               isExporting={isExporting}
             />
@@ -1600,6 +1646,7 @@ export default function App() {
               allowedEmployees={visibleKPIEmployees}
               teamUsers={teamUsers}
               onOpenIPPExport={() => setIsKPIExportModalOpen(true)}
+              onOpenIPPImport={() => setIsImportIPPModalOpen(true)}
               onExport={handleExport}
               isExporting={isExporting}
             />
@@ -1659,6 +1706,21 @@ export default function App() {
             allowedEmployees={visibleKPIEmployees}
             initialEmployee={selectedKPIEmployee || visibleKPIEmployees[0] || ''}
             teamUsers={teamUsers}
+          />
+        )}
+        {isImportIPPModalOpen && (
+          <ImportIPPModal
+            isOpen={isImportIPPModalOpen}
+            onClose={() => setIsImportIPPModalOpen(false)}
+            existingProjects={baseProjects}
+            existingManualKPIs={manualKPIs}
+            selectedYear={selectedYear}
+            allowedEmployees={visibleKPIEmployees}
+            initialEmployee={selectedKPIEmployee || visibleKPIEmployees[0] || ''}
+            currentUser={currentUser}
+            canEditBehavior={permissions.canEditBehaviorScore}
+            teamUsers={teamUsers}
+            onConfirmImport={handleImportIPP}
           />
         )}
       </Suspense>

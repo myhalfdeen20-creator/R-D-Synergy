@@ -148,6 +148,17 @@ test('buildKPITrendSeries truncates future months and supports monthly vs cumula
       sensoricResult: 'Accepted',
       steps: Array(SLA_STEPS.length).fill(true),
     }),
+    makeProject({
+      id: 'feb-delayed',
+      pic: 'NAUFAL',
+      status: 'Completed',
+      progress: 100,
+      delayDays: 5,
+      targetPenyelesaian: '2026-02-20',
+      benefitResult: 'Accepted',
+      sensoricResult: 'Accepted',
+      steps: Array(SLA_STEPS.length).fill(true),
+    }),
   ];
   const manualKPIs: Record<string, EmployeeSupportData> = {
     NAUFAL: {
@@ -156,6 +167,12 @@ test('buildKPITrendSeries truncates future months and supports monthly vs cumula
         slaEntries: [{ id: 's1', desc: 'SLA A' }],
         docScore: 100,
         behavior: { resp: 100, pos: 100, exc: 100, compas: 100, team: 100 },
+      },
+      '2026-Feb': {
+        kaizenEntries: [],
+        slaEntries: [],
+        docScore: 50,
+        behavior: { resp: 60, pos: 60, exc: 60, compas: 60, team: 60 },
       },
     },
   };
@@ -167,11 +184,12 @@ test('buildKPITrendSeries truncates future months and supports monthly vs cumula
   assert.equal(cum.points[3].isFuture, false);
   assert.equal(cum.points[4].isFuture, true);
   assert.equal(cum.points[4].score, null);
-  // January monthly score should be higher than February monthly score (which has 0 activity)
-  assert.ok((mon.points[0].score || 0) > 0);
-  assert.equal(mon.points[1].score, 0);
-  // Cumulative February score stays > 0 because it averages Jan + Feb
-  assert.ok((cum.points[1].score || 0) > 0);
+  // January score should be higher than February monthly score; cumulative February averages Jan + Feb
+  assert.ok((mon.points[0].score || 0) > (mon.points[1].score || 0));
+  assert.ok((cum.points[1].score || 0) > (mon.points[1].score || 0));
+  // Completely empty March stays 0 without carrying forward stale prior-month indicators
+  assert.equal(mon.points[2].score, 0);
+  assert.equal(cum.points[2].score, 0);
 });
 
 test('buildTeamWorkloadMatrix calculates weighted load by complexity and sorts highest load first', () => {

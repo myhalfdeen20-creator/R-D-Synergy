@@ -29,6 +29,7 @@ import {
   ChevronDown,
   ChevronRight,
   RefreshCw,
+  Upload,
 } from 'lucide-react';
 import { formatEmployeeLabel } from '../auth/users';
 import { ExportDropdown } from './ExportDropdown';
@@ -46,6 +47,7 @@ interface SupportDataFormProps {
   onConsumeInitialTarget?: () => void;
   onActiveEmployeeChange?: (emp: string) => void;
   teamUsers?: UserAccount[];
+  onOpenIPPImport?: () => void;
   onExport?: (format: 'excel' | 'pdf') => void;
   isExporting?: boolean;
 }
@@ -124,6 +126,7 @@ export function SupportDataForm({
   onConsumeInitialTarget,
   onActiveEmployeeChange,
   teamUsers,
+  onOpenIPPImport,
   onExport,
   isExporting = false,
 }: SupportDataFormProps) {
@@ -537,8 +540,20 @@ export function SupportDataForm({
                 ({filledMonthsCount}/12 bulan terisi)
               </span>
 
-              {onExport && (
-                <div className="sm:hidden shrink-0">
+              {(onOpenIPPImport || onExport) && (
+                <div className="sm:hidden flex items-center gap-1.5 shrink-0">
+                  {onOpenIPPImport && (
+                    <button
+                      type="button"
+                      onClick={onOpenIPPImport}
+                      data-testid="support-toolbar-import-ipp-mobile"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200/80 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#D9232E]" />
+                      <span>Import</span>
+                    </button>
+                  )}
+                  {onExport && (
                   <ExportDropdown
                     label="Export KPI"
                     mobileLabel="Export"
@@ -561,6 +576,7 @@ export function SupportDataForm({
                       },
                     ]}
                   />
+                  )}
                 </div>
               )}
             </div>
@@ -588,6 +604,17 @@ export function SupportDataForm({
                   </strong>
                 </span>
               </div>
+              {onOpenIPPImport && (
+                <button
+                  type="button"
+                  onClick={onOpenIPPImport}
+                  data-testid="support-toolbar-import-ipp"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:border-slate-300 text-xs font-semibold text-slate-700 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#D9232E]" />
+                  <span>Import IPP</span>
+                </button>
+              )}
               {onExport && (
                 <ExportDropdown
                   label="Export KPI"

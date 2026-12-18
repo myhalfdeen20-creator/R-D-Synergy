@@ -13,6 +13,7 @@ import {
   getDefaultTargetDates,
   getEffectiveProjectStatus,
   getMonthSupportData,
+  isProjectIncludedInPicKPI,
   isValidISODate,
   normalizeActualDates,
   resolveProjectBriefingDate,
@@ -133,8 +134,7 @@ export function selectIppProjects(
   for (const p of projects) {
     const effectiveStatus = getEffectiveProjectStatus(p);
     if (effectiveStatus !== 'Completed' && effectiveStatus !== 'Hold/Cancel') continue;
-    const pics = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
-    if (!pics.includes(normPic)) continue;
+    if (!isProjectIncludedInPicKPI(p, normPic)) continue;
 
     const kpiDate = resolveProjectKpiDate(p);
     if (!kpiDate) continue;
@@ -155,8 +155,17 @@ export function selectIppProjects(
         : completionDate;
 
     const briefingDate = resolveProjectBriefingDate(p);
-    const stdDurationDays = diffCalendarDays(briefingDate, initialTargetDate);
-    const actualDurationDays = diffCalendarDays(briefingDate, completionDate);
+    const hasExplicitSpeed =
+      typeof p.ippSpeedStdDays === 'number' &&
+      Number.isFinite(p.ippSpeedStdDays) &&
+      typeof p.ippSpeedActualDays === 'number' &&
+      Number.isFinite(p.ippSpeedActualDays);
+    const stdDurationDays = hasExplicitSpeed
+      ? p.ippSpeedStdDays!
+      : diffCalendarDays(briefingDate, initialTargetDate);
+    const actualDurationDays = hasExplicitSpeed
+      ? p.ippSpeedActualDays!
+      : diffCalendarDays(briefingDate, completionDate);
 
     const timelineDiff = diffCalendarDays(initialTargetDate, completionDate);
     const timelineIndex: 0 | 1 = timelineDiff !== null && timelineDiff > 0 ? 0 : 1;

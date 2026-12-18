@@ -9,13 +9,18 @@ import {
   hasAllSectionAccess,
 } from '../../src/auth/users';
 import {
+  BehaviorScores,
+  CostTrialEntry,
   EmployeeSupportData,
   EmployeeYearKPIDoc,
   HandoverResult,
+  IPPImportResultSummary,
+  KaizenEntry,
   MonthData,
   PicProjectCounts,
   Project,
   RestoreMode,
+  SLAEntry,
   Section,
   UserAccount,
   WorkSection,
@@ -23,6 +28,7 @@ import {
   YearsMetadataDoc,
   YearStatSummary,
 } from '../../src/types';
+import { mergeIPPProjectsWithExisting } from '../../src/ippMerge';
 import {
   CLOUDFLARE_D1_FREE_LIMIT_BYTES,
   CLOUDFLARE_D1_OVERHEAD_MULTIPLIER,
@@ -1659,6 +1665,361 @@ export async function saveWorkspaceEmployeeMonthKPI(
   await runChunkedBatch(db, kpiBatch);
 
   return { ok: true, status: 200, data: { doc: nextDoc, revision: rev } };
+}
+
+function sanitizeBoundedText(raw: unknown, maxLen = 2000): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, maxLen);
+}
+
+function sanitizeBehaviorScores(raw: unknown): BehaviorScores {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const clamp = (v: unknown) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  };
+  return {
+    resp: clamp(obj.resp),
+    pos: clamp(obj.pos),
+    exc: clamp(obj.exc),
+    compas: clamp(obj.compas),
+    team: clamp(obj.team),
+  };
+}
+
+function sanitizeIncomingMonthData(raw: unknown): MonthData {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+
+  const kaizenRaw = Array.isArray(obj.kaizenEntries) ? obj.kaizenEntries.slice(0, 100) : [];
+  const kaizenEntries: KaizenEntry[] = kaizenRaw
+    .map((item, idx) => {
+      if (!item || typeof item !== 'object') return null;
+      const rec = item as Record<string, unknown>;
+      const desc = sanitizeBoundedText(rec.desc, 1500);
+      if (!desc) return null;
+      return {
+        id: sanitizeBoundedText(rec.id, 80) || `kz-${idx + 1}`,
+        desc,
+        impact: sanitizeBoundedText(rec.impact, 1500),
+      };
+    })
+    .filter((x): x is KaizenEntry => Boolean(x));
+
+  const slaRaw = Array.isArray(obj.slaEntries) ? obj.slaEntries.slice(0, 100) : [];
+  const slaEntries: SLAEntry[] = slaRaw
+    .map((item, idx) => {
+      if (!item || typeof item !== 'object') return null;
+      const rec = item as Record<string, unknown>;
+      const desc = sanitizeBoundedText(rec.desc, 1500);
+      if (!desc) return null;
+      return {
+        id: sanitizeBoundedText(rec.id, 80) || `sla-${idx + 1}`,
+        desc,
+      };
+    })
+    .filter((x): x is SLAEntry => Boolean(x));
+
+  const rawDocScore = Number(obj.docScore);
+  const docScore = Number.isFinite(rawDocScore)
+    ? Math.max(0, Math.min(100, Math.round(rawDocScore)))
+    : 0;
+
+  const costRaw = Array.isArray(obj.costTrials) ? obj.costTrials.slice(0, 100) : [];
+  const costTrials: CostTrialEntry[] = costRaw
+    .map((item, idx) => {
+      if (!item || typeof item !== 'object') return null;
+      const rec = item as Record<string, unknown>;
+      const projectName = sanitizeBoundedText(rec.projectName, 500);
+      if (!projectName) return null;
+      const matsRaw = Array.isArray(rec.materials) ? rec.materials.slice(0, 100) : [];
+      const materials = matsRaw
+        .map((mItem, mIdx) => {
+          if (!mItem || typeof mItem !== 'object') return null;
+          const mRec = mItem as Record<string, unknown>;
+          const totalPriceNum = Number(mRec.totalPrice);
+          const unitPriceNum = Number(mRec.unitPrice);
+          return {
+            id: sanitizeBoundedText(mRec.id, 80) || `ctm-${idx + 1}-${mIdx + 1}`,
+            name: sanitizeBoundedText(mRec.name, 300),
+            qty: sanitizeBoundedText(String(mRec.qty ?? ''), 80),
+            unit: sanitizeBoundedText(mRec.unit, 60),
+            ...(Number.isFinite(unitPriceNum) && unitPriceNum > 0
+              ? { unitPrice: Math.round(unitPriceNum) }
+              : {}),
+            totalPrice: Number.isFinite(totalPriceNum) && totalPriceNum >= 0
+              ? Math.round(totalPriceNum)
+              : 0,
+            ...(sanitizeBoundedText(mRec.note, 400)
+              ? { note: sanitizeBoundedText(mRec.note, 400) }
+              : {}),
+          };
+        })
+        .filter((m): m is NonNullable<typeof m> => Boolean(m));
+
+      const projectCode = sanitizeBoundedText(rec.projectCode, 80);
+      return {
+        id: sanitizeBoundedText(rec.id, 80) || `ct-${idx + 1}`,
+        ...(projectCode ? { projectCode } : {}),
+        projectName,
+        materials,
+      };
+    })
+    .filter((x): x is CostTrialEntry => Boolean(x));
+
+  return {
+    kaizenEntries,
+    slaEntries,
+    docScore,
+    behavior: sanitizeBehaviorScores(obj.behavior),
+    costTrials,
+  };
+}
+
+export async function importWorkspaceIPP(
+  db: D1Database,
+  params: {
+    bearerToken: string | null;
+    picKey: unknown;
+    year: unknown;
+    section: unknown;
+    projects: unknown;
+    months: unknown;
+    preserveExistingBehavior?: unknown;
+    sourceFileName?: unknown;
+    envDefaultPassword?: string;
+    seedProjects?: Project[];
+  }
+): Promise<
+  AuthActionResult<{
+    summary: IPPImportResultSummary;
+    doc: EmployeeYearKPIDoc;
+    revision: string;
+  }>
+> {
+  const auth = await requireAuthenticatedUser(
+    db,
+    params.bearerToken,
+    params.envDefaultPassword,
+    { seedProjects: params.seedProjects }
+  );
+  if (!auth.ok || !auth.data) return { ok: false, status: auth.status, error: auth.error };
+
+  const user = auth.data;
+  const perms = getUserPermissions(user);
+
+  const cleanPic = typeof params.picKey === 'string' ? params.picKey.trim().toUpperCase() : '';
+  const cleanYear = typeof params.year === 'string' ? params.year.trim() : '';
+  const section =
+    typeof params.section === 'string' ? (params.section.trim().toUpperCase() as WorkSection) : ('' as WorkSection);
+
+  if (!cleanPic || cleanPic.length > 40 || !/^[A-Z0-9._\-\s]+$/.test(cleanPic)) {
+    return { ok: false, status: 400, error: 'PIC target import IPP tidak valid.' };
+  }
+  if (!/^\d{4}$/.test(cleanYear)) {
+    return { ok: false, status: 400, error: 'Tahun target import IPP harus berupa 4 digit (YYYY).' };
+  }
+  if (!VALID_WORK_SECTIONS.has(section)) {
+    return { ok: false, status: 400, error: 'Section target import IPP tidak valid.' };
+  }
+
+  // Server-side RBAC enforcement
+  let targetUser: UserAccount | undefined;
+  if (user.role === 'PIC / Staff') {
+    if (cleanPic !== user.picKey.trim().toUpperCase() || section !== user.section) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'PIC / Staff hanya dapat mengimpor data IPP untuk profil dan section sendiri.',
+      };
+    }
+    targetUser = user;
+  } else {
+    const teamUsers = await loadAllUsersFromDb(db);
+    targetUser = getUserByPicKey(cleanPic, teamUsers);
+    if (user.role === 'Section Head') {
+      if (section !== user.section) {
+        return {
+          ok: false,
+          status: 403,
+          error: `Section Head hanya dapat mengimpor IPP untuk section ${user.section}.`,
+        };
+      }
+      const scopedProjects = await fetchScopedProjectsFromDb(db, user, cleanYear);
+      const allowed = new Set(
+        getVisibleKPIEmployees(user, scopedProjects, teamUsers).map((k) => k.trim().toUpperCase())
+      );
+      if (!allowed.has(cleanPic) && targetUser?.section !== user.section) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Anda hanya dapat mengimpor data IPP anggota di section Anda.',
+        };
+      }
+    }
+  }
+
+  if (!Array.isArray(params.projects) || params.projects.length > 500) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Daftar proyek IPP tidak valid atau melebihi batas (500 proyek).',
+    };
+  }
+  if (!params.months || typeof params.months !== 'object' || Array.isArray(params.months)) {
+    return { ok: false, status: 400, error: 'Data bulanan Support Data KPI tidak valid.' };
+  }
+
+  const validatedProjects: Project[] = [];
+  for (let i = 0; i < params.projects.length; i++) {
+    const item = params.projects[i];
+    const validated = validateProjectPayloadWithReason(item);
+    if ('reason' in validated) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Proyek IPP #${i + 1} tidak valid: ${validated.reason}`,
+      };
+    }
+    validatedProjects.push({ ...validated.project, section, year: cleanYear });
+  }
+
+  const rawMonths = params.months as Record<string, unknown>;
+  const existingProjects = await fetchAllProjectsFromDb(db, cleanYear);
+  const mergeResult = mergeIPPProjectsWithExisting(existingProjects, validatedProjects, {
+    picKey: cleanPic,
+    section,
+    year: cleanYear,
+  });
+
+  const docId = `${cleanPic}__${cleanYear}`;
+  const existingKpiRow = await db
+    .prepare(`SELECT * FROM kpi_yearly WHERE id = ? LIMIT 1`)
+    .bind(docId)
+    .first<KpiDbRow>();
+  const existingKpiDoc = existingKpiRow ? parseKpiRow(existingKpiRow) : null;
+
+  // Behavior protection:
+  // - PIC / Staff can NEVER overwrite existing Behavior Review scores (always preserved from DB or 0).
+  // - Manager / Admin / Section Head honor `preserveExistingBehavior` (default false = matches final IPP file).
+  const preserveBehavior = !perms.canEditBehaviorScore || Boolean(params.preserveExistingBehavior);
+
+  const nextMonths: Record<string, MonthData> = {};
+  let kaizenCount = 0;
+  let slaCount = 0;
+  let costTrialTotal = 0;
+  let monthsUpdated = 0;
+
+  for (const monthName of VALID_MONTHS) {
+    const incomingRaw = rawMonths[monthName];
+    const sanitized = sanitizeIncomingMonthData(incomingRaw);
+    const existingMonth = existingKpiDoc?.months?.[monthName];
+
+    const finalBehavior: BehaviorScores = preserveBehavior
+      ? existingMonth?.behavior
+        ? sanitizeBehaviorScores(existingMonth.behavior)
+        : { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 }
+      : sanitized.behavior || { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 };
+
+    const finalMonth: MonthData = {
+      kaizenEntries: sanitized.kaizenEntries,
+      slaEntries: sanitized.slaEntries,
+      docScore: sanitized.docScore,
+      behavior: finalBehavior,
+      costTrials: sanitized.costTrials,
+    };
+
+    nextMonths[monthName] = finalMonth;
+    monthsUpdated += 1;
+    kaizenCount += finalMonth.kaizenEntries.length;
+    slaCount += finalMonth.slaEntries.length;
+    (finalMonth.costTrials || []).forEach((ct) => {
+      (ct.materials || []).forEach((m) => {
+        costTrialTotal += Number(m.totalPrice || 0);
+      });
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  const rev = `${nowIso}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const nextDoc: EmployeeYearKPIDoc = {
+    id: docId,
+    picKey: cleanPic,
+    year: cleanYear,
+    section,
+    months: nextMonths,
+    updatedAt: nowIso,
+  };
+
+  const batchStmts: D1PreparedStatement[] = [];
+  for (const staleId of mergeResult.removedStaleIds) {
+    batchStmts.push(db.prepare(`DELETE FROM projects WHERE id = ?`).bind(staleId));
+  }
+  for (const proj of mergeResult.upsertedProjects) {
+    batchStmts.push(buildProjectUpsertStatement(db, proj, user.id, nowIso));
+  }
+  batchStmts.push(
+    db
+      .prepare(
+        `INSERT INTO kpi_yearly (id, pic_key, year, section, months_json, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           section = excluded.section,
+           months_json = excluded.months_json,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`
+      )
+      .bind(docId, cleanPic, cleanYear, section, JSON.stringify(nextMonths), user.id, nowIso)
+  );
+  const yearStmt = buildEnsureYearStatement(db, cleanYear, nowIso);
+  if (yearStmt) batchStmts.push(yearStmt);
+  batchStmts.push(
+    ...buildRevisionUpsertStatements(db, rev, nowIso, {
+      domain: 'all',
+      year: cleanYear,
+      alsoYears: true,
+    })
+  );
+
+  await runChunkedBatch(db, batchStmts);
+
+  const summary: IPPImportResultSummary = {
+    picKey: cleanPic,
+    year: cleanYear,
+    section,
+    projectsAdded: mergeResult.addedCount,
+    projectsUpdated: mergeResult.updatedCount,
+    projectsExcludedLegacy: mergeResult.excludedLegacyCount,
+    totalImportedProjects: validatedProjects.length,
+    monthsUpdated,
+    kaizenCount,
+    slaCount,
+    costTrialTotal: Math.round(costTrialTotal),
+    behaviorPreserved: preserveBehavior,
+  };
+
+  await recordActivityLog(db, {
+    actionType: 'ipp_import',
+    actor: user,
+    year: cleanYear,
+    section,
+    summary: {
+      picKey: cleanPic,
+      sourceFileName: sanitizeBoundedText(params.sourceFileName, 200),
+      ...summary,
+    },
+  });
+
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      summary,
+      doc: nextDoc,
+      revision: rev,
+    },
+  };
 }
 
 export async function getWorkspaceYearsMetadata(

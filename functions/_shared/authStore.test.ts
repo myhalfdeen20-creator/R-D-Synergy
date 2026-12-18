@@ -261,3 +261,29 @@ test('Manager R&D can add staff, deactivate accounts, and reset passwords while 
   assert.equal(selfDeactivateRes.status, 400);
 });
 
+test('Yudi profile fullName seeds as Yudi Tri Wicaksono and idempotently upgrades legacy Yudi rows', async () => {
+  const { db } = createTestDb();
+  const yudiLogin = await loginWithPassword(db, { username: 'yudi', password: DEFAULT_PASS });
+  assert.equal(yudiLogin.ok, true);
+  assert.equal(yudiLogin.data?.user.fullName, 'Yudi Tri Wicaksono');
+  assert.equal(yudiLogin.data?.user.nik, '2140670');
+
+  // Simulate an existing Cloudflare D1 database that still had legacy full_name = 'Yudi'
+  const { db: db2, sqlite: sqlite2 } = createTestDb();
+  await ensureSeeded(db2);
+  await db2.prepare(`UPDATE users SET full_name = 'Yudi' WHERE id = 'yudi'`).run();
+  const beforeUpgrade = await db2
+    .prepare(`SELECT full_name FROM users WHERE id = 'yudi'`)
+    .first<{ full_name: string }>();
+  assert.equal(beforeUpgrade?.full_name, 'Yudi');
+
+  // New adapter wrapping the same SQLite simulates a fresh Cloudflare Worker cold start
+  const db2FreshWrapper = createNodeSqliteD1Adapter(sqlite2);
+  await ensureSeeded(db2FreshWrapper);
+  const afterUpgrade = await db2FreshWrapper
+    .prepare(`SELECT full_name FROM users WHERE id = 'yudi'`)
+    .first<{ full_name: string }>();
+  assert.equal(afterUpgrade?.full_name, 'Yudi Tri Wicaksono');
+});
+
+

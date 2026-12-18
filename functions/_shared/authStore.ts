@@ -196,6 +196,15 @@ export async function ensureSeeded(
     .first<{ count: number }>();
 
   if (countRow && Number(countRow.count) > 0) {
+    // Safe idempotent one-time profile name alignment for Yudi on existing D1 databases
+    await db
+      .prepare(
+        `UPDATE users
+         SET full_name = ?, updated_at = ?
+         WHERE id = 'yudi' AND full_name = 'Yudi'`
+      )
+      .bind('Yudi Tri Wicaksono', new Date().toISOString())
+      .run();
     seededDbs.add(db);
     return;
   }
