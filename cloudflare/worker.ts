@@ -329,6 +329,12 @@ async function handleWorkspaceRoute(
       months?: unknown;
       preserveExistingBehavior?: unknown;
       sourceFileName?: unknown;
+      importScope?: unknown;
+      projectSyncMode?: unknown;
+      selectedHubSyncProjects?: unknown;
+      hubLinkMap?: unknown;
+      removeHubProjectIds?: unknown;
+      excludeHubProjectIds?: unknown;
     }>(request);
     if (!body) {
       return jsonResponse(request, env, { error: 'Format payload import IPP tidak valid.' }, 400);
@@ -342,6 +348,12 @@ async function handleWorkspaceRoute(
       months: body.months,
       preserveExistingBehavior: body.preserveExistingBehavior,
       sourceFileName: body.sourceFileName,
+      importScope: body.importScope,
+      projectSyncMode: body.projectSyncMode,
+      selectedHubSyncProjects: body.selectedHubSyncProjects,
+      hubLinkMap: body.hubLinkMap,
+      removeHubProjectIds: body.removeHubProjectIds,
+      excludeHubProjectIds: body.excludeHubProjectIds,
       envDefaultPassword,
     });
     return result.ok && result.data

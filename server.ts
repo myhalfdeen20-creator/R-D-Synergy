@@ -558,6 +558,12 @@ async function startServer() {
         months: body.months,
         preserveExistingBehavior: body.preserveExistingBehavior,
         sourceFileName: body.sourceFileName,
+        importScope: body.importScope,
+        projectSyncMode: body.projectSyncMode,
+        selectedHubSyncProjects: body.selectedHubSyncProjects,
+        hubLinkMap: body.hubLinkMap,
+        removeHubProjectIds: body.removeHubProjectIds,
+        excludeHubProjectIds: body.excludeHubProjectIds,
         envDefaultPassword,
       });
       if (!result.ok || !result.data) {

@@ -5,6 +5,8 @@ export interface IPPMergeProjectsOptions {
   picKey: string;
   section: WorkSection;
   year: string;
+  /** When true (Section Head IPP import), ONLY match/sync projects where picKey is the sole PIC — never touch staff or multi-PIC projects. */
+  solePicOnly?: boolean;
 }
 
 export interface IPPMergeProjectsResult {
@@ -34,6 +36,8 @@ export function normalizeProjectMatchKey(name: string): string {
  * - Previously imported single-PIC `ipp-*` rows no longer in the latest IPP are removed.
  * - Regular Tracker / multi-PIC projects are preserved intact with `picKey` added to `ippExcludedPics`
  *   so Tracker history and other PICs' KPIs stay untouched while `picKey`'s KPI matches the IPP 1:1.
+ * - When `solePicOnly` is true (Section Head import), only sole-PIC projects belonging exclusively
+ *   to `picKey` are touched; staff and shared team projects are never modified.
  */
 export function mergeIPPProjectsWithExisting(
   existingProjects: Project[],
@@ -43,6 +47,7 @@ export function mergeIPPProjectsWithExisting(
   const normPic = options.picKey.trim().toUpperCase();
   const targetYear = options.year.trim();
   const targetSection = options.section;
+  const solePicOnly = Boolean(options.solePicOnly);
   const nowIso = new Date().toISOString();
 
   const nextById = new Map<string, Project>();
@@ -55,6 +60,9 @@ export function mergeIPPProjectsWithExisting(
     const pYear = p.year || (p.targetPenyelesaian ? p.targetPenyelesaian.slice(0, 4) : '');
     if (pYear && targetYear && pYear !== targetYear) return false;
     const pics = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
+    if (solePicOnly) {
+      return pics.length === 1 && pics[0] === normPic;
+    }
     return pics.includes(normPic) || p.section === targetSection;
   });
 
@@ -64,13 +72,21 @@ export function mergeIPPProjectsWithExisting(
   let updatedCount = 0;
 
   incomingProjects.forEach((rawIncoming) => {
+    const rawPics = rawIncoming.picKeys && rawIncoming.picKeys.length > 0
+      ? rawIncoming.picKeys
+      : extractPICs(rawIncoming.pic);
+    if (solePicOnly && !(rawPics.length === 1 && rawPics[0] === normPic)) {
+      return;
+    }
+
     const incoming = normalizeProject({
       ...rawIncoming,
       section: targetSection,
       year: targetYear,
-      picKeys: Array.from(
-        new Set([...(rawIncoming.picKeys || extractPICs(rawIncoming.pic)), normPic])
-      ),
+      pic: solePicOnly ? normPic : rawIncoming.pic,
+      picKeys: solePicOnly
+        ? [normPic]
+        : Array.from(new Set([...rawPics, normPic])),
       updatedAt: nowIso,
     });
 
@@ -116,9 +132,9 @@ export function mergeIPPProjectsWithExisting(
 
     if (matched) {
       matchedExistingIds.add(matched.id);
-      const mergedPics = Array.from(
-        new Set([...(matched.picKeys || extractPICs(matched.pic)), normPic])
-      );
+      const mergedPics = solePicOnly
+        ? [normPic]
+        : Array.from(new Set([...(matched.picKeys || extractPICs(matched.pic)), normPic]));
       const nextExcluded = Array.isArray(matched.ippExcludedPics)
         ? matched.ippExcludedPics.filter((p) => p.trim().toUpperCase() !== normPic)
         : undefined;
@@ -126,8 +142,9 @@ export function mergeIPPProjectsWithExisting(
         ...matched,
         namaProject: incoming.namaProject || matched.namaProject,
         section: matched.section || targetSection,
-        pic:
-          matched.pic && extractPICs(matched.pic).includes(normPic)
+        pic: solePicOnly
+          ? normPic
+          : matched.pic && extractPICs(matched.pic).includes(normPic)
             ? matched.pic
             : mergedPics.join(', '),
         picKeys: mergedPics,
@@ -137,6 +154,12 @@ export function mergeIPPProjectsWithExisting(
         ippMonth: incoming.ippMonth,
         ippSpeedStdDays: incoming.ippSpeedStdDays,
         ippSpeedActualDays: incoming.ippSpeedActualDays,
+        ...(incoming.ippComplianceStageIndices
+          ? { ippComplianceStageIndices: incoming.ippComplianceStageIndices }
+          : {}),
+        ...(incoming.ippCompliancePt2Index !== undefined
+          ? { ippCompliancePt2Index: incoming.ippCompliancePt2Index }
+          : {}),
         ippExcludedPics: nextExcluded && nextExcluded.length > 0 ? nextExcluded : undefined,
         status: 'Completed',
         progress: 100,
@@ -186,17 +209,25 @@ export function mergeIPPProjectsWithExisting(
     const candPics =
       cand.picKeys && cand.picKeys.length > 0 ? cand.picKeys : extractPICs(cand.pic);
     if (!candPics.includes(normPic)) return;
+    if (solePicOnly && !(candPics.length === 1 && candPics[0] === normPic)) return;
     const status = getEffectiveProjectStatus(cand);
     if (status !== 'Completed' && status !== 'Hold/Cancel') return;
 
     const isStaleSinglePicIppRow =
-      cand.id.startsWith(`ipp-${targetYear}-`) &&
+      (cand.id.startsWith(`ipp-${targetYear}-`) ||
+        cand.id.startsWith(`ipp-sh-${targetYear}-`) ||
+        cand.id.startsWith(`ipp-imp-${targetYear}-`)) &&
       candPics.length === 1 &&
       candPics[0] === normPic;
 
     if (isStaleSinglePicIppRow) {
       nextById.delete(cand.id);
       removedStaleIds.push(cand.id);
+      return;
+    }
+
+    if (solePicOnly) {
+      // Never auto-exclude regular Tracker projects during Section Head import
       return;
     }
 

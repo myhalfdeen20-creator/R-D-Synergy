@@ -1,0 +1,198 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import ExcelJS from 'exceljs';
+import { buildSectionHeadIPPWorkbook } from './ippSectionHeadExport';
+import { detectIPPWorkbookFormat, parseSectionHeadIPPWorkbook } from './ippSectionHeadImport';
+import { USER_ACCOUNTS } from './auth/users';
+import { EmployeeSupportData, MonthData, Project } from './types';
+import { normalizeProject } from './utils';
+
+function makeEmptyMonth(patch?: Partial<MonthData>): MonthData {
+  return {
+    kaizenEntries: [],
+    slaEntries: [],
+    docScore: 0,
+    behavior: { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 },
+    costTrials: [],
+    ...patch,
+  };
+}
+
+function makeTestProj(
+  id: string,
+  kodeProject: string,
+  namaProject: string,
+  pic: string,
+  isoDate: string
+): Project {
+  return normalizeProject({
+    id,
+    kodeProject,
+    namaProject,
+    section: 'MTPP',
+    year: '2026',
+    kategori: 'Medium',
+    requestBy: 'Internal',
+    pic,
+    picKeys: pic.split(',').map((s) => s.trim().toUpperCase()),
+    status: 'Completed',
+    progress: 100,
+    delayDays: 0,
+    notes: '',
+    targetPenyelesaian: isoDate,
+    actualPenyelesaian: isoDate,
+    ippMonth: isoDate.slice(0, 7),
+    steps: Array(15).fill(true),
+    targetDates: Array(15).fill(isoDate),
+    actualDates: Array(15).fill(isoDate),
+    resultSummary: 'Sesuai standar',
+  } as Project);
+}
+
+test('Section Head 1-sheet SH Export builds exact structure with formulas and round-trips cleanly through Import while protecting staff projects', async () => {
+  const melia = USER_ACCOUNTS.find((u) => u.picKey === 'MELIA')!;
+
+  const projects: Project[] = [
+    makeTestProj('p-yudi-1', 'MTPP-001', 'PAN HARD ANODIZED MAXIM', 'YUDI', '2026-01-18'),
+    makeTestProj('p-naufal-1', 'MTPP-002', 'ALTERNATIF SENDOK MAKAN', 'NAUFAL', '2026-01-20'),
+    makeTestProj(
+      'p-melia-sole',
+      'MTPP-003',
+      'PERHITUNGAN NUTRITION FACTS ALL MENU BEVERAGE',
+      'MELIA',
+      '2026-03-25'
+    ),
+    makeTestProj(
+      'p-joint',
+      'MTPP-004',
+      'SUPPORT PROJECT QUALITY',
+      'YUDI, NAUFAL, MELIA',
+      '2026-02-27'
+    ),
+  ];
+
+  const manualKPIs: Record<string, EmployeeSupportData> = {
+    YUDI: {
+      '2026-Jan': makeEmptyMonth({
+        kaizenEntries: [{ id: 'ky1', desc: 'Kaizen Yudi 1', impact: 'Efisien' }],
+        slaEntries: [{ id: 'sy1', desc: 'SLA Yudi 1' }],
+        docScore: 100,
+      }),
+    },
+    MELIA: {
+      '2026-Jan': makeEmptyMonth({
+        sectionHead: {
+          disciplinaryEntries: [
+            { picKey: 'YUDI', lateCount: 0, absentCount: 0 },
+            { picKey: 'NAUFAL', lateCount: 0, absentCount: 0 },
+            { picKey: 'MELIA', lateCount: 0, absentCount: 0 },
+          ],
+          projectCostItems: [
+            { id: 'pc1', pic: 'YUDI', projectName: 'ALTERNATIF SEDOTAN KONYAKU', budget: 500000, actualCost: 475000 },
+          ],
+          reportingSkillEntries: [
+            { id: 'rs1', title: 'Executive Summary Jan-Jun', pic: 'MELIA', periodLabel: 'Jan', revisions: 0, sistematikaOk: true },
+          ],
+          alignmentEntries: [
+            { id: 'al1', label: 'IPP Sr.Staff', pic: 'MELIA', periodLabel: 'Jan', targetDay: '5', actualDay: '5' },
+          ],
+        },
+      }),
+      '2026-Oct': makeEmptyMonth({
+        sectionHead: {
+          docScoreOverride: 100,
+        },
+      }),
+    },
+  };
+
+  const { workbook, filename } = await buildSectionHeadIPPWorkbook({
+    projects,
+    manualKPIs,
+    shUser: melia,
+    year: '2026',
+    upToMonth: 10,
+    teamUsers: USER_ACCOUNTS,
+    managerName: 'Dyah Ayu Paramitha',
+  });
+
+  // Verify 1 visible worksheet named SH + official filename
+  assert.equal(workbook.worksheets.length, 1);
+  assert.equal(workbook.worksheets[0].name, 'SH');
+  assert.match(filename, /IPP_2150136_-_MELIA_TRIRACHMA_NINGTYAS_-_PR_-_SECT_HEAD_-_JAN-OKT_2026\.xlsx/);
+
+  const ws = workbook.worksheets[0];
+  // Verify header metadata & Pengesahan
+  assert.equal(ws.getCell('F5').value, ': Melia Trirachma Ningtyas');
+  assert.equal(ws.getCell('F6').value, ': Machine & Tools SH');
+  assert.equal(ws.getCell('F7').value, ': 2150136');
+  assert.equal(ws.getCell('C67').value, 'Melia Trirachma Ningtyas');
+  assert.equal(ws.getCell('I67').value, 'Dyah Ayu Paramitha');
+
+  // Verify live Excel formulas exist in Scorecard total cells (K33 = Jan H1 total, T59 = Oct H2 total)
+  const k33 = ws.getCell('K33').value as { formula?: string };
+  assert.ok(k33 && typeof k33 === 'object' && typeof k33.formula === 'string' && k33.formula.includes('SUM'), 'K33 must have SUM formula');
+  const t59 = ws.getCell('T59').value as { formula?: string };
+  assert.ok(t59 && typeof t59 === 'object' && typeof t59.formula === 'string' && t59.formula.includes('SUM'), 'T59 must have SUM formula');
+
+  // Add a hidden sheet and a [Slot Project Naufal - Juli] placeholder row to verify importer ignores both!
+  const hiddenSheet = workbook.addWorksheet('Template_Hidden', { state: 'hidden' });
+  hiddenSheet.getCell('A1').value = 'SHOULD BE IGNORED';
+
+  // Insert a placeholder row right inside H2 timeline table data rows (after header row in col AQ=43)
+  let h2HeaderRow = 12;
+  for (let r = 1; r <= 30; r++) {
+    if (String(ws.getCell(r, 44).value || '').toUpperCase().includes('INDIKATOR')) {
+      h2HeaderRow = r;
+      break;
+    }
+  }
+  const slotRow = h2HeaderRow + 1;
+  ws.getCell(slotRow, 43).value = 99;
+  ws.getCell(slotRow, 44).value = '[Slot Project Naufal - Juli]';
+  ws.getCell(slotRow, 45).value = 'NAUFAL';
+  ws.getCell(slotRow, 46).value = 15;
+  ws.getCell(slotRow, 47).value = 'Jul';
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const format = await detectIPPWorkbookFormat(buffer as ArrayBuffer);
+  assert.equal(format, 'section-head');
+
+  const parsed = await parseSectionHeadIPPWorkbook(buffer as ArrayBuffer, {
+    fileName: filename,
+    fallbackPicKey: 'MELIA',
+    fallbackSection: 'MTPP',
+    fallbackYear: '2026',
+    teamUsers: USER_ACCOUNTS,
+  });
+
+  // Identity round-trip
+  assert.equal(parsed.metadata.detectedPicKey, 'MELIA');
+  assert.equal(parsed.metadata.detectedNik, '2150136');
+  assert.equal(parsed.metadata.sheetName, 'SH');
+  assert.deepEqual(parsed.metadata.skippedHiddenSheets, ['Template_Hidden']);
+
+  // CRITICAL STAFF PROTECTION: ONLY Melia's sole-PIC project is returned in shOwnProjects!
+  // Yudi's, Naufal's, and Joint projects must be counted in skippedStaffProjectsCount, NOT in shOwnProjects!
+  assert.equal(parsed.shOwnProjects.length, 1);
+  assert.equal(parsed.shOwnProjects[0].namaProject, 'PERHITUNGAN NUTRITION FACTS ALL MENU BEVERAGE');
+  assert.deepEqual(parsed.shOwnProjects[0].picKeys, ['MELIA']);
+  assert.ok(parsed.skippedStaffProjectsCount >= 3, 'Yudi, Naufal, and Joint projects must be protected');
+  assert.ok(parsed.skippedSlotRowsCount >= 1, '[Slot Project Naufal] must be skipped');
+
+  // SH Support Data round-trip
+  assert.ok(parsed.projectCostCount >= 1);
+  assert.ok(parsed.reportingSkillCount >= 1);
+  assert.ok(parsed.alignmentCount >= 1);
+  assert.equal(parsed.months['Oct'].sectionHead?.docScoreOverride, 100);
+});
+
+test('detectIPPWorkbookFormat distinguishes standard 5-sheet staff workbook from 1-sheet SH workbook', async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Sr. Staff');
+  ws.getCell('F5').value = ': Yudi Tri Wicaksono';
+  ws.getCell('F12').value = 'Timeline accuracy';
+  const buf = await wb.xlsx.writeBuffer();
+  const format = await detectIPPWorkbookFormat(buf as ArrayBuffer);
+  assert.equal(format, 'staff');
+});

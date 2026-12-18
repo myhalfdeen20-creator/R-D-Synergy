@@ -123,6 +123,10 @@ export interface Project {
   ippSpeedStdDays?: number;
   /** Optional explicit IPP 1D Speed actual duration days imported from IPP workbook */
   ippSpeedActualDays?: number;
+  /** Optional official Excel 3A Sistem Compliance stage index (0 or 1) preserved for MTPP Sr. Staff IPP parity */
+  ippComplianceStageIndices?: Record<number, 0 | 1>;
+  /** Optional official Excel 3A Sistem Compliance PT2 stage index (0 or 1) preserved for MTPP Sr. Staff IPP parity */
+  ippCompliancePt2Index?: 0 | 1;
   /** Optional list of uppercase PIC keys for which this legacy/Tracker project is excluded from KPI scoring after IPP final sync */
   ippExcludedPics?: string[];
   updatedAt?: string;
@@ -140,6 +144,10 @@ export interface KaizenEntry {
   id: string;
   desc: string;
   impact: string;
+  /** Optional structured narrative ("Contoh : ...") for IMP Sheet 6 Improvement table */
+  contoh?: string;
+  /** Optional structured objective ("Tujuan : ...") for IMP Sheet 6 Improvement table */
+  tujuan?: string;
 }
 
 export interface SLAEntry {
@@ -164,12 +172,114 @@ export interface CostTrialEntry {
   materials: CostTrialMaterial[];
 }
 
+export interface SectionHeadDisciplinaryEntry {
+  picKey: string;
+  /** null = belum diisi (diabaikan dari rata-rata seperti Feb–Des Melia); angka = jumlah terlambat (<2 = 100%) */
+  lateCount: number | null;
+  /** Optional explicit index (0 or 1) preserved when imported from official IPP Excel */
+  disciplinaryIndex?: 0 | 1 | null;
+  /** null = belum diisi; 0 = tidak ada mangkir (100%), >0 = 0% */
+  absentCount: number | null;
+  /** Optional explicit index (0 or 1) preserved when imported from official IPP Excel */
+  absenteeismIndex?: 0 | 1 | null;
+}
+
+export interface SectionHeadProjectCostItem {
+  id: string;
+  projectName: string;
+  pic: string;
+  budget: number;
+  actualCost: number;
+  note?: string;
+}
+
+export interface SectionHeadReportingSkillEntry {
+  id: string;
+  title: string;
+  pic: string;
+  periodLabel: string;
+  revisions: number;
+  sistematikaOk: boolean;
+  note?: string;
+}
+
+export interface SectionHeadAlignmentEntry {
+  id: string;
+  label: string;
+  pic: string;
+  periodLabel?: string;
+  targetDay: string;
+  actualDay: string;
+  note?: string;
+}
+
+export interface SectionHeadMonthData {
+  disciplinaryEntries?: SectionHeadDisciplinaryEntry[];
+  projectCostItems?: SectionHeadProjectCostItem[];
+  reportingSkillEntries?: SectionHeadReportingSkillEntry[];
+  alignmentEntries?: SectionHeadAlignmentEntry[];
+  /** Explicit alignment active score override (0..100) for months covered by multi-month milestones */
+  alignmentScoreOverride?: number | null;
+  /** Explicit Documentation & Filing override (0..100) honoring Scorecard (e.g., Okt–Des 100%) */
+  docScoreOverride?: number | null;
+  /** Optional explicit Improvement Level monthly actual % (e.g. 137.5, 200, 183.33; %Ach stays capped at 100%) */
+  improvementActualOverride?: number | null;
+  /** Optional custom headcount weight override for Section Productivity (default: SH=0.5 + activeStaff*1.0) */
+  headcountWeightOverride?: number | null;
+  /** Optional custom productivity standard override (default: (3*staffCount)/headcountWeight) */
+  stdProductivityOverride?: number | null;
+}
+
+export type ImpSensoryResult =
+  | 'Sama dengan Standar'
+  | 'Lebih baik dari standar'
+  | 'Tersedia hasil analisa'
+  | 'Tidak sama dengan standar';
+
+export interface ImpSensoryEntry {
+  id: string;
+  testName: string;
+  result: ImpSensoryResult;
+  note?: string;
+}
+
+export interface ImpReportAccuracyEntry {
+  id: string;
+  documentName: string;
+  revisions: number;
+  note?: string;
+}
+
+export interface ImpStaffMonthData {
+  sensoryEntries?: ImpSensoryEntry[];
+  reportAccuracyEntries?: ImpReportAccuracyEntry[];
+  /** Explicit audit document scope/project audited for the quarter (Sheet 3 Tabel C) */
+  docAuditSubject?: string;
+  /** Optional note for quarterly audit documentation (Sheet 3 Tabel C) */
+  docAuditNote?: string;
+  /** Explicit quarterly audit score (0..100) or null if pending/not yet audited */
+  docAuditScore?: number | null;
+}
+
+export interface KPISnapshotMeta {
+  sourceFileName?: string;
+  importedAt: string;
+  importScope: IPPImportScope;
+  totalProjects: number;
+}
+
 export interface MonthData {
   kaizenEntries: KaizenEntry[];
   slaEntries: SLAEntry[];
   docScore: number;
   behavior?: BehaviorScores;
   costTrials?: CostTrialEntry[];
+  sectionHead?: SectionHeadMonthData;
+  impStaff?: ImpStaffMonthData;
+  /** Isolated IPP project snapshot for this month when user chooses "Simpan di KPI Saja (Snapshot KPI)" — leaves Project Hub untouched */
+  kpiSnapshotProjects?: Project[];
+  /** Metadata attached to the first active snapshot month (or Jan) when Snapshot KPI mode is active */
+  kpiSnapshotMeta?: KPISnapshotMeta;
 }
 
 export type EmployeeSupportData = Record<string, MonthData>;
@@ -251,29 +361,53 @@ export interface StorageEstimate {
   status: 'safe' | 'warning' | 'critical';
 }
 
+export type IPPImportScope = 'staff' | 'imp-staff' | 'section-head';
+
+export type IPPProjectSyncMode = 'kpi-only' | 'kpi-snapshot' | 'sync-selected';
+
 export interface IPPImportPayload {
   picKey: string;
   year: string;
   section: WorkSection;
+  importScope?: IPPImportScope;
+  /** Controls whether Project Hub is touched. Defaults to 'kpi-only' (0 writes to projects table). */
+  projectSyncMode?: IPPProjectSyncMode;
   projects: Project[];
   months: Record<string, MonthData>;
   preserveExistingBehavior?: boolean;
   sourceFileName?: string;
+  /** Explicit subset of incoming projects approved by user to upsert/sync into Project Hub (only used when projectSyncMode === 'sync-selected') */
+  selectedHubSyncProjects?: Project[];
+  /** Optional map of incomingProjectId -> existingHubProjectId chosen by user via fuzzy-link selector to avoid duplicates */
+  hubLinkMap?: Record<string, string>;
+  /** Optional list of stale `ipp-*` ghost project IDs approved by user to delete from Project Hub (only used when projectSyncMode === 'sync-selected') */
+  removeHubProjectIds?: string[];
+  /** Optional list of non-ipp Hub project IDs approved by user to exclude from this PIC's KPI without deleting them */
+  excludeHubProjectIds?: string[];
 }
 
 export interface IPPImportResultSummary {
   picKey: string;
   year: string;
   section: WorkSection;
+  importScope?: IPPImportScope;
+  projectSyncMode?: IPPProjectSyncMode;
   projectsAdded: number;
   projectsUpdated: number;
   projectsExcludedLegacy?: number;
+  projectsRemovedStale?: number;
+  snapshotProjectCount?: number;
   totalImportedProjects: number;
   monthsUpdated: number;
   kaizenCount: number;
   slaCount: number;
   costTrialTotal: number;
   behaviorPreserved: boolean;
+  shProjectCostCount?: number;
+  shReportingSkillCount?: number;
+  shAlignmentCount?: number;
+  impSensoryCount?: number;
+  impReportDocCount?: number;
 }
 
 

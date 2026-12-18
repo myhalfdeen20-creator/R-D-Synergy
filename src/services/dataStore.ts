@@ -4,6 +4,7 @@ import {
   HandoverResult,
   IPPImportPayload,
   IPPImportResultSummary,
+  IPPProjectSyncMode,
   MonthData,
   PicProjectCounts,
   Project,
@@ -15,7 +16,11 @@ import {
   YearsMetadataDoc,
   YearStatSummary,
 } from '../types';
-import { mergeIPPProjectsWithExisting } from '../ippMerge';
+import {
+  applySelectiveHubSync,
+  attachKPISnapshotToMonths,
+  stripKPISnapshotFromMonths,
+} from '../ippReconcile';
 import {
   applyExcelImport,
   applyYearlyBackup,
@@ -816,6 +821,32 @@ export function createLocalDataStore(
               didMigrate = true;
               base.fullName = seed.fullName;
             }
+            if (base.id === 'melia-trirachma') {
+              if (base.fullName === 'Melia Trirachma' && seed?.fullName) {
+                didMigrate = true;
+                base.fullName = seed.fullName;
+              }
+              if (
+                (base.title === 'MTPP Section Head' || base.title === 'Section Head · MTPP') &&
+                seed?.title
+              ) {
+                didMigrate = true;
+                base.title = seed.title;
+              }
+            }
+            if (base.id === 'rubi') {
+              if (base.fullName === 'Rubi' && seed?.fullName) {
+                didMigrate = true;
+                base.fullName = seed.fullName;
+              }
+              if (
+                (base.title === 'PIC 2 · IMP' || base.title === 'PIC · IMP') &&
+                seed?.title
+              ) {
+                didMigrate = true;
+                base.title = seed.title;
+              }
+            }
             // Safe one-time migration: move Radit (Admin R&D) from legacy section 'All' to dedicated Section 'ADM'
             if (base.id === 'radit' && base.role === 'Admin R&D' && base.section === 'All') {
               didMigrate = true;
@@ -1200,34 +1231,70 @@ export function createLocalDataStore(
     async importIPPData(payload: IPPImportPayload): Promise<IPPImportResultSummary> {
       const cleanPic = payload.picKey.trim().toUpperCase();
       const cleanYear = payload.year.trim();
-      const currentProjects = Object.values(await readAllProjectsMapAsync());
-      const mergeResult = mergeIPPProjectsWithExisting(currentProjects, payload.projects, {
-        picKey: cleanPic,
-        section: payload.section,
-        year: cleanYear,
-      });
+      const importScope =
+        payload.importScope === 'section-head'
+          ? 'section-head'
+          : payload.importScope === 'imp-staff'
+            ? 'imp-staff'
+            : 'staff';
+      const isSectionHeadScope = importScope === 'section-head';
+      const isImpStaffScope = importScope === 'imp-staff';
+      const projectSyncMode: IPPProjectSyncMode =
+        payload.projectSyncMode === 'kpi-snapshot'
+          ? 'kpi-snapshot'
+          : payload.projectSyncMode === 'sync-selected'
+            ? 'sync-selected'
+            : 'kpi-only';
 
-      const nextProjectsMap: Record<string, Project> = {};
-      mergeResult.mergedAllProjects.forEach((p) => {
-        const normalized = normalizeProject(p);
-        nextProjectsMap[normalized.id] = normalized;
-      });
-      writeAllProjectsMap(nextProjectsMap);
+      let addedCount = 0;
+      let updatedCount = 0;
+      let excludedLegacyCount = 0;
+      let removedStaleCount = 0;
+
+      if (projectSyncMode === 'sync-selected') {
+        const currentProjects = Object.values(await readAllProjectsMapAsync());
+        const selectedProjects = payload.selectedHubSyncProjects ?? payload.projects;
+        const syncResult = applySelectiveHubSync(currentProjects, selectedProjects, {
+          picKey: cleanPic,
+          section: payload.section,
+          year: cleanYear,
+          solePicOnly: isSectionHeadScope,
+          hubLinkMap: payload.hubLinkMap,
+          removeHubProjectIds: payload.removeHubProjectIds,
+          excludeHubProjectIds: payload.excludeHubProjectIds,
+        });
+
+        const nextProjectsMap: Record<string, Project> = {};
+        syncResult.mergedAllProjects.forEach((p) => {
+          const normalized = normalizeProject(p);
+          nextProjectsMap[normalized.id] = normalized;
+        });
+        writeAllProjectsMap(nextProjectsMap);
+        addedCount = syncResult.addedCount;
+        updatedCount = syncResult.updatedCount;
+        excludedLegacyCount = syncResult.excludedLegacyCount;
+        removedStaleCount = syncResult.removedStaleIds.length;
+      }
 
       const kpiMap = readAllKPIDocsMap();
       const docId = buildKPIDocId(cleanPic, cleanYear);
       const existingDoc = kpiMap[docId];
-      const nextMonths: Record<string, MonthData> = {};
+      const baseMonths: Record<string, MonthData> = {};
       let kaizenCount = 0;
       let slaCount = 0;
       let costTrialTotal = 0;
+      let shProjectCostCount = 0;
+      let shReportingSkillCount = 0;
+      let shAlignmentCount = 0;
+      let impSensoryCount = 0;
+      let impReportDocCount = 0;
 
       Object.entries(payload.months || {}).forEach(([monthName, mData]) => {
         const existingMonth = existingDoc?.months?.[monthName];
         const finalBehavior = payload.preserveExistingBehavior
           ? existingMonth?.behavior || { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 }
           : mData.behavior || { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 };
-        nextMonths[monthName] = {
+        baseMonths[monthName] = {
           ...mData,
           behavior: finalBehavior,
         };
@@ -1238,9 +1305,27 @@ export function createLocalDataStore(
             costTrialTotal += Number(m.totalPrice || 0);
           });
         });
+        if (mData.sectionHead) {
+          shProjectCostCount += (mData.sectionHead.projectCostItems || []).length;
+          shReportingSkillCount += (mData.sectionHead.reportingSkillEntries || []).length;
+          shAlignmentCount += (mData.sectionHead.alignmentEntries || []).length;
+        }
+        if (mData.impStaff) {
+          impSensoryCount += (mData.impStaff.sensoryEntries || []).length;
+          impReportDocCount += (mData.impStaff.reportAccuracyEntries || []).length;
+        }
       });
 
       const nowIso = new Date().toISOString();
+      const nextMonths =
+        projectSyncMode === 'kpi-snapshot'
+          ? attachKPISnapshotToMonths(baseMonths, payload.projects, {
+              sourceFileName: payload.sourceFileName,
+              importedAt: nowIso,
+              importScope,
+            })
+          : stripKPISnapshotFromMonths(baseMonths);
+
       kpiMap[docId] = {
         id: docId,
         picKey: cleanPic,
@@ -1256,15 +1341,23 @@ export function createLocalDataStore(
         picKey: cleanPic,
         year: cleanYear,
         section: payload.section,
-        projectsAdded: mergeResult.addedCount,
-        projectsUpdated: mergeResult.updatedCount,
-        projectsExcludedLegacy: mergeResult.excludedLegacyCount,
+        importScope,
+        projectSyncMode,
+        projectsAdded: addedCount,
+        projectsUpdated: updatedCount,
+        projectsExcludedLegacy: excludedLegacyCount,
+        projectsRemovedStale: removedStaleCount,
+        snapshotProjectCount: projectSyncMode === 'kpi-snapshot' ? payload.projects.length : 0,
         totalImportedProjects: payload.projects.length,
         monthsUpdated: Object.keys(nextMonths).length,
         kaizenCount,
         slaCount,
         costTrialTotal: Math.round(costTrialTotal),
         behaviorPreserved: Boolean(payload.preserveExistingBehavior),
+        ...(isSectionHeadScope
+          ? { shProjectCostCount, shReportingSkillCount, shAlignmentCount }
+          : {}),
+        ...(isImpStaffScope ? { impSensoryCount, impReportDocCount } : {}),
       };
     },
 

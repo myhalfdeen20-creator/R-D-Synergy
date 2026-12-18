@@ -183,13 +183,22 @@ function unwrapNumber(val: unknown): number | null {
   return null;
 }
 
-function unwrapSpeedDays(val: unknown): number | null {
+function unwrapSpeedDays(val: unknown, useExcelJsDec30Epoch = false): number | null {
   const raw = unwrapCellValue(val);
   if (raw === null || raw === undefined || raw === '') return null;
   if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
     const yr = raw.getUTCFullYear();
-    // Excel serial number accidentally formatted as Date in year 1899/1900 (e.g. 1900-02-08 = 39 days)
+    // Excel serial number accidentally formatted as Date in year 1899/1900 (e.g. serial 39 -> 1900-02-07 in ExcelJS)
     if (yr >= 1899 && yr <= 1901) {
+      if (useExcelJsDec30Epoch) {
+        // ExcelJS decodes all Excel numeric serials via (serial - 25569) * 86400000 => 1899-12-30 epoch
+        const diffFromDec30 = Math.round(
+          (Date.UTC(raw.getUTCFullYear(), raw.getUTCMonth(), raw.getUTCDate()) -
+            Date.UTC(1899, 11, 30)) /
+            86400000
+        );
+        return Math.max(0, diffFromDec30);
+      }
       const diffFromDec31 = Math.round(
         (Date.UTC(raw.getUTCFullYear(), raw.getUTCMonth(), raw.getUTCDate()) -
           Date.UTC(1899, 11, 31)) /
@@ -351,7 +360,7 @@ function parseComplianceActualDate(
   return '';
 }
 
-function mapComplianceStageLabel(label: string): number | 'PT2' | null {
+function mapComplianceStageLabel(label: string, includeMtppTrialProduk = false): number | 'PT2' | null {
   const clean = label
     .toLowerCase()
     .replace(/^[a-z]\.\s*/i, '')
@@ -362,7 +371,13 @@ function mapComplianceStageLabel(label: string): number | 'PT2' | null {
   if (clean.includes('brief')) return 0;
   if (clean.includes('review')) return 1;
   if (clean.includes('pemenuhan') || clean.includes('bahan baku')) return 2;
-  if (clean.includes('lab scale') || clean.includes('trial intermediate') || clean.includes('trial lab')) {
+  if (
+    clean.includes('lab scale') ||
+    clean.includes('trial intermediate') ||
+    clean.includes('trial lab') ||
+    (includeMtppTrialProduk &&
+      (clean.includes('trial produk') || clean.includes('trial mesin') || clean === 'trial'))
+  ) {
     return 3;
   }
   // Handle official IPP typo "Becnhtop Produksi" as well as "Benchtop Produksi"
@@ -395,10 +410,17 @@ function mapComplianceStageLabel(label: string): number | 'PT2' | null {
   return null;
 }
 
-function isDarkSeparatorRow(row: ExcelJS.Row): boolean {
+function isDarkSeparatorRow(row: ExcelJS.Row, detectThemeFill = false): boolean {
   let darkCount = 0;
+  let hasAnyText = false;
   for (let c = 2; c <= 12; c++) {
-    const fill = row.getCell(c).fill as ExcelJS.FillPattern | undefined;
+    const cell = row.getCell(c);
+    if (detectThemeFill && !hasAnyText && unwrapString(cell.value)) {
+      hasAnyText = true;
+    }
+    const fill = cell.fill as
+      | (ExcelJS.FillPattern & { fgColor?: { argb?: string; theme?: number; tint?: number; indexed?: number } })
+      | undefined;
     const argb = fill?.fgColor?.argb?.toUpperCase() || '';
     if (
       argb &&
@@ -407,12 +429,53 @@ function isDarkSeparatorRow(row: ExcelJS.Row): boolean {
         argb.endsWith('333333') ||
         argb.endsWith('262626') ||
         argb.endsWith('808080') ||
+        argb.endsWith('7F7F7F') ||
+        argb.endsWith('A6A6A6') ||
+        argb.endsWith('BFBFBF') ||
         argb.endsWith('000000'))
     ) {
       darkCount++;
+      continue;
+    }
+    if (
+      detectThemeFill &&
+      fill?.type === 'pattern' &&
+      fill?.pattern === 'solid' &&
+      fill?.fgColor &&
+      (typeof fill.fgColor.theme === 'number' || typeof fill.fgColor.indexed === 'number')
+    ) {
+      // Theme 0/1/2 with negative tint (shaded gray/black separator bar in Excel)
+      const tint = typeof fill.fgColor.tint === 'number' ? fill.fgColor.tint : 0;
+      if (
+        fill.fgColor.theme === 1 ||
+        (fill.fgColor.theme === 0 && tint <= -0.15) ||
+        (typeof fill.fgColor.indexed === 'number' && fill.fgColor.indexed !== 64)
+      ) {
+        darkCount++;
+      }
     }
   }
+  if (detectThemeFill && hasAnyText) return false;
   return darkCount >= 5;
+}
+
+function computeTitleSimilarity(a: string, b: string): number {
+  const na = normalizeProjectMatchKey(a);
+  const nb = normalizeProjectMatchKey(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  if (na.includes(nb) || nb.includes(na)) {
+    const ratio = Math.min(na.length, nb.length) / Math.max(na.length, nb.length);
+    return Math.max(0.75, ratio);
+  }
+  const tokensA = new Set(na.split(' ').filter((t) => t.length >= 2));
+  const tokensB = new Set(nb.split(' ').filter((t) => t.length >= 2));
+  if (tokensA.size === 0 || tokensB.size === 0) return 0;
+  let overlap = 0;
+  tokensA.forEach((t) => {
+    if (tokensB.has(t)) overlap++;
+  });
+  return (2 * overlap) / (tokensA.size + tokensB.size);
 }
 
 function createEmptyMonthData(): MonthData {
@@ -521,6 +584,7 @@ function matchPicFromMetadata(
 interface ParsedProjectDraft {
   monthNum: number;
   orderInMonth: number;
+  globalOrder: number | null;
   name: string;
   pic: string;
   targetDate: string;
@@ -718,6 +782,32 @@ export async function parseIPPWorkbook(
     parseHalfYearScorecard(35, 63, 6);
   }
 
+  // Determine whether this workbook uses the MTPP Sr. Staff format (Yudi & Naufal)
+  // Scoped strictly per user confirmation so precision fixes apply specifically to MTPP Sr. Staff workbooks.
+  const preliminaryPicKey = matchPicFromMetadata(
+    detectedName,
+    detectedNik,
+    new Map<string, number>(),
+    options.teamUsers || [],
+    options.fallbackPicKey
+  );
+  const preliminaryUser = (options.teamUsers || []).find(
+    (u) => u.picKey.trim().toUpperCase() === preliminaryPicKey
+  );
+  const workbookIdentityText = [
+    scorecardSheet?.name || '',
+    qualitySheet?.name || '',
+    systemSheet?.name || '',
+    detectedPosition,
+  ].join(' ');
+  const isMtppSrStaff = Boolean(
+    (preliminaryUser
+      ? preliminaryUser.section === 'MTPP' && preliminaryUser.role === 'PIC / Staff'
+      : options.fallbackSection === 'MTPP' ||
+        /\b(MTRI|MACHINE\s*&\s*TOOLS|MTPP)\b/i.test(workbookIdentityText)) &&
+      !/\b(SH|SECTION\s*HEAD)\b/i.test(detectedPosition)
+  );
+
   // ============================================================================
   // 2. Parse Sheet 1: 1. Quality of MTRI (1A, 1B, 1C, 1D)
   // ============================================================================
@@ -736,7 +826,8 @@ export async function parseIPPWorkbook(
   const findOrCreateDraft = (
     monthNum: number,
     name: string,
-    occurrenceIndex: number
+    occurrenceIndex: number,
+    globalOrder: number | null = null
   ): ParsedProjectDraft => {
     const list = draftsByMonth.get(monthNum) || [];
     const norm = normalizeProjectMatchKey(name);
@@ -750,6 +841,7 @@ export async function parseIPPWorkbook(
     const draft: ParsedProjectDraft = {
       monthNum,
       orderInMonth: list.length + 1,
+      globalOrder,
       name: name.trim(),
       pic: '',
       targetDate: '',
@@ -767,10 +859,72 @@ export async function parseIPPWorkbook(
     return draft;
   };
 
+  /**
+   * For MTPP Sr. Staff: matches a row in 1B / 1C / 1D to an existing 1A master project
+   * using (1) exact normalized title in same month, (2) global row number or within-month
+   * slot position + title similarity, (3) fuzzy title similarity in same month.
+   * Never creates a ghost duplicate project when 1A already defines the month's projects.
+   */
+  const findExistingDraftForQualitySubSection = (
+    monthNum: number,
+    name: string,
+    rowNo: number | null,
+    posInMonth: number,
+    usedSet: Set<ParsedProjectDraft>
+  ): ParsedProjectDraft | null => {
+    const list = draftsByMonth.get(monthNum) || [];
+    if (list.length === 0) return null;
+    const norm = normalizeProjectMatchKey(name);
+
+    // 1. Exact unused title in same month
+    const exact = list.find(
+      (d) => !usedSet.has(d) && normalizeProjectMatchKey(d.name) === norm
+    );
+    if (exact) return exact;
+
+    // 2. Matching global row number (e.g. #24 in May) in same month
+    if (rowNo !== null) {
+      const byGlobalNo = list.find((d) => !usedSet.has(d) && d.globalOrder === rowNo);
+      if (byGlobalNo && computeTitleSimilarity(byGlobalNo.name, name) >= 0.25) {
+        return byGlobalNo;
+      }
+    }
+
+    // 3. Matching within-month position + title similarity
+    const byPos = list[posInMonth];
+    if (byPos && !usedSet.has(byPos) && computeTitleSimilarity(byPos.name, name) >= 0.25) {
+      return byPos;
+    }
+
+    // 4. Highest similarity unused draft in same month
+    let best: ParsedProjectDraft | null = null;
+    let bestScore = 0;
+    for (const d of list) {
+      if (usedSet.has(d)) continue;
+      const sim = computeTitleSimilarity(d.name, name);
+      if (sim > bestScore) {
+        bestScore = sim;
+        best = d;
+      }
+    }
+    if (best && bestScore >= 0.4) return best;
+
+    // 5. Fallback to exact globalOrder in same month if still unused
+    if (rowNo !== null) {
+      const strictNo = list.find((d) => !usedSet.has(d) && d.globalOrder === rowNo);
+      if (strictNo) return strictNo;
+    }
+
+    return null;
+  };
+
   if (qualitySheet) {
     let section: '1A' | '1B' | '1C' | '1D' | null = null;
     let currentMonthNum = 0;
     const seenInSectionMonth = new Map<string, number>();
+    const usedInSubSection = new Set<ParsedProjectDraft>();
+    const posCountInMonth = new Map<number, number>();
+    let hasMasterProjectsFrom1A = false;
 
     for (let r = 1; r <= (qualitySheet.rowCount || 0); r++) {
       const row = qualitySheet.getRow(r);
@@ -787,12 +941,16 @@ export async function parseIPPWorkbook(
         section = '1A';
         currentMonthNum = 0;
         seenInSectionMonth.clear();
+        usedInSubSection.clear();
+        posCountInMonth.clear();
         continue;
       }
       if (/^B\.\s*BENEFIT/i.test(colB) || bannerText.includes('B. BENEFIT')) {
         section = '1B';
         currentMonthNum = 0;
         seenInSectionMonth.clear();
+        usedInSubSection.clear();
+        posCountInMonth.clear();
         continue;
       }
       if (
@@ -803,12 +961,16 @@ export async function parseIPPWorkbook(
         section = '1C';
         currentMonthNum = 0;
         seenInSectionMonth.clear();
+        usedInSubSection.clear();
+        posCountInMonth.clear();
         continue;
       }
       if (/^D\.\s*SPEED/i.test(colB) || bannerText.includes('D. SPEED')) {
         section = '1D';
         currentMonthNum = 0;
         seenInSectionMonth.clear();
+        usedInSubSection.clear();
+        posCountInMonth.clear();
         continue;
       }
 
@@ -831,13 +993,49 @@ export async function parseIPPWorkbook(
 
       if (!colC || currentMonthNum < 1 || currentMonthNum > 12) continue;
 
+      // MTPP Sr. Staff guard: ignore empty slot placeholders & partial rows with zero actual/index data
+      if (isMtppSrStaff) {
+        if (/^\(?\s*slot\s*project/i.test(colC)) continue;
+        const rawActualStr = unwrapString(colGVal);
+        const rawIdxNum = unwrapNumber(colIVal);
+        if (!rawActualStr && rawIdxNum === null) {
+          continue;
+        }
+      }
+
       if (colD) recordPicToken(colD);
 
-      const occKey = `${section}__${currentMonthNum}__${normalizeProjectMatchKey(colC)}`;
-      const occIdx = seenInSectionMonth.get(occKey) || 0;
-      seenInSectionMonth.set(occKey, occIdx + 1);
+      const rowNo = unwrapNumber(row.getCell(2).value);
+      const monthPos = posCountInMonth.get(currentMonthNum) || 0;
+      posCountInMonth.set(currentMonthNum, monthPos + 1);
 
-      const draft = findOrCreateDraft(currentMonthNum, colC, occIdx);
+      let draft: ParsedProjectDraft | null = null;
+      if (isMtppSrStaff && section !== '1A' && hasMasterProjectsFrom1A) {
+        draft = findExistingDraftForQualitySubSection(
+          currentMonthNum,
+          colC,
+          rowNo !== null ? Math.round(rowNo) : null,
+          monthPos,
+          usedInSubSection
+        );
+        if (!draft) {
+          // Do not create ghost projects from unmatched/partial rows in 1B/1C/1D
+          continue;
+        }
+        usedInSubSection.add(draft);
+      } else {
+        const occKey = `${section}__${currentMonthNum}__${normalizeProjectMatchKey(colC)}`;
+        const occIdx = seenInSectionMonth.get(occKey) || 0;
+        seenInSectionMonth.set(occKey, occIdx + 1);
+        draft = findOrCreateDraft(
+          currentMonthNum,
+          colC,
+          occIdx,
+          rowNo !== null ? Math.round(rowNo) : null
+        );
+        if (section === '1A') hasMasterProjectsFrom1A = true;
+      }
+
       if (colD && !draft.pic) {
         draft.pic = colD.trim();
       }
@@ -854,8 +1052,8 @@ export async function parseIPPWorkbook(
         const sensoricText = unwrapString(colGVal);
         if (sensoricText) draft.sensoricResult = sensoricText;
       } else if (section === '1D') {
-        const stdDays = unwrapSpeedDays(colEVal);
-        const actDays = unwrapSpeedDays(colGVal);
+        const stdDays = unwrapSpeedDays(colEVal, isMtppSrStaff);
+        const actDays = unwrapSpeedDays(colGVal, isMtppSrStaff);
         if (stdDays !== null) draft.speedStdDays = stdDays;
         if (actDays !== null) draft.speedActualDays = actDays;
       }
@@ -956,34 +1154,54 @@ export async function parseIPPWorkbook(
   if (systemSheet) {
     let section: '3A' | '3B' | '3C' | null = null;
     let monthCursor3A = 1;
+    let seenCountInMonth3A = 0;
     let activeDraft3A: ParsedProjectDraft | null = null;
     const used3ADrafts = new Set<ParsedProjectDraft>();
 
     let activeDraft3B: ParsedProjectDraft | null = null;
     let currentMonth3B = 0;
     const used3BDrafts = new Set<ParsedProjectDraft>();
+    const hasMasterProjects = Array.from(draftsByMonth.values()).some((arr) => arr.length > 0);
+
+    const advanceToNextMonthWithProjects = (fromMonth: number): number => {
+      for (let m = fromMonth + 1; m <= 12; m++) {
+        if ((draftsByMonth.get(m) || []).length > 0) return m;
+      }
+      return Math.min(12, fromMonth + 1);
+    };
 
     const findMatchingDraftFor3A = (
       projectName: string,
-      preferredMonth: number
+      preferredMonth: number,
+      orderNoInMonth: number | null
     ): ParsedProjectDraft | null => {
       const norm = normalizeProjectMatchKey(projectName);
-      // 1. Prefer exact unused match in preferredMonth
       const sameMonthList = draftsByMonth.get(preferredMonth) || [];
+
+      // 1. Prefer exact unused match in preferredMonth
       const exactSame = sameMonthList.find(
         (d) => !used3ADrafts.has(d) && normalizeProjectMatchKey(d.name) === norm
       );
       if (exactSame) return exactSame;
 
-      // 2. Fallback: fuzzy substring match in preferredMonth
+      // 2. Fallback: fuzzy substring or token similarity match in preferredMonth
       const fuzzySame = sameMonthList.find((d) => {
         if (used3ADrafts.has(d)) return false;
         const dn = normalizeProjectMatchKey(d.name);
-        return dn.includes(norm) || norm.includes(dn);
+        if (dn.includes(norm) || norm.includes(dn)) return true;
+        return isMtppSrStaff && computeTitleSimilarity(d.name, projectName) >= 0.4;
       });
       if (fuzzySame) return fuzzySame;
 
-      // 3. Fallback: search across nearby/all months for unused exact match
+      // 3. MTPP Sr. Staff: match by within-month order number (1..N) when titles were abbreviated
+      if (isMtppSrStaff && orderNoInMonth !== null && orderNoInMonth >= 1) {
+        const byOrder = sameMonthList[orderNoInMonth - 1];
+        if (byOrder && !used3ADrafts.has(byOrder) && computeTitleSimilarity(byOrder.name, projectName) >= 0.2) {
+          return byOrder;
+        }
+      }
+
+      // 4. Fallback: search across all months for unused exact or high-similarity match
       for (let m = 1; m <= 12; m++) {
         const mList = draftsByMonth.get(m) || [];
         const match = mList.find(
@@ -992,12 +1210,29 @@ export async function parseIPPWorkbook(
         if (match) return match;
       }
 
+      if (isMtppSrStaff) {
+        let bestAcross: ParsedProjectDraft | null = null;
+        let bestScore = 0;
+        for (let m = 1; m <= 12; m++) {
+          for (const d of draftsByMonth.get(m) || []) {
+            if (used3ADrafts.has(d)) continue;
+            const sim = computeTitleSimilarity(d.name, projectName);
+            if (sim > bestScore) {
+              bestScore = sim;
+              bestAcross = d;
+            }
+          }
+        }
+        if (bestAcross && bestScore >= 0.55) return bestAcross;
+      }
+
       return null;
     };
 
     const findMatchingDraftFor3B = (
       projectName: string,
-      hintMonth: number
+      hintMonth: number,
+      orderNoInMonth: number | null
     ): ParsedProjectDraft | null => {
       const norm = normalizeProjectMatchKey(projectName);
       if (hintMonth >= 1 && hintMonth <= 12) {
@@ -1009,9 +1244,16 @@ export async function parseIPPWorkbook(
         const fuzzy = list.find((d) => {
           if (used3BDrafts.has(d)) return false;
           const dn = normalizeProjectMatchKey(d.name);
-          return dn.includes(norm) || norm.includes(dn);
+          if (dn.includes(norm) || norm.includes(dn)) return true;
+          return isMtppSrStaff && computeTitleSimilarity(d.name, projectName) >= 0.4;
         });
         if (fuzzy) return fuzzy;
+        if (isMtppSrStaff && orderNoInMonth !== null && orderNoInMonth >= 1) {
+          const byOrder = list[orderNoInMonth - 1];
+          if (byOrder && !used3BDrafts.has(byOrder) && computeTitleSimilarity(byOrder.name, projectName) >= 0.2) {
+            return byOrder;
+          }
+        }
       }
       for (let m = 1; m <= 12; m++) {
         const list = draftsByMonth.get(m) || [];
@@ -1019,6 +1261,21 @@ export async function parseIPPWorkbook(
           (d) => !used3BDrafts.has(d) && normalizeProjectMatchKey(d.name) === norm
         );
         if (exact) return exact;
+      }
+      if (isMtppSrStaff) {
+        let bestAcross: ParsedProjectDraft | null = null;
+        let bestScore = 0;
+        for (let m = 1; m <= 12; m++) {
+          for (const d of draftsByMonth.get(m) || []) {
+            if (used3BDrafts.has(d)) continue;
+            const sim = computeTitleSimilarity(d.name, projectName);
+            if (sim > bestScore) {
+              bestScore = sim;
+              bestAcross = d;
+            }
+          }
+        }
+        if (bestAcross && bestScore >= 0.55) return bestAcross;
       }
       return null;
     };
@@ -1038,6 +1295,7 @@ export async function parseIPPWorkbook(
       if (/^A\.\s*SISTEM/i.test(colB) || bannerText.includes('A. SISTEM COMPLIANCE')) {
         section = '3A';
         monthCursor3A = 1;
+        seenCountInMonth3A = 0;
         activeDraft3A = null;
         continue;
       }
@@ -1065,8 +1323,13 @@ export async function parseIPPWorkbook(
       }
 
       if (section === '3A') {
-        if (isDarkSeparatorRow(row)) {
-          monthCursor3A = Math.min(12, monthCursor3A + 1);
+        if (isDarkSeparatorRow(row, isMtppSrStaff)) {
+          if (seenCountInMonth3A > 0) {
+            monthCursor3A = isMtppSrStaff
+              ? advanceToNextMonthWithProjects(monthCursor3A)
+              : Math.min(12, monthCursor3A + 1);
+            seenCountInMonth3A = 0;
+          }
           activeDraft3A = null;
           continue;
         }
@@ -1074,18 +1337,40 @@ export async function parseIPPWorkbook(
         const noNum = unwrapNumber(row.getCell(2).value);
         const isStageRow = /^[a-j]\.\s*/i.test(colC);
 
+        // Reset activeDraft3A when hitting an empty numbered placeholder slot (e.g. empty Dec slots)
+        if (noNum !== null && noNum >= 1 && !colC) {
+          activeDraft3A = null;
+          continue;
+        }
+
         if (noNum !== null && noNum >= 1 && colC && !isStageRow) {
-          let matched = findMatchingDraftFor3A(colC, monthCursor3A);
+          // MTPP Sr. Staff guard: when project numbering resets to 1 after seeing projects in current month,
+          // advance monthCursor3A even if Excel stored the separator bar as a theme color.
+          if (isMtppSrStaff && Math.round(noNum) === 1 && seenCountInMonth3A > 0) {
+            monthCursor3A = advanceToNextMonthWithProjects(monthCursor3A);
+            seenCountInMonth3A = 0;
+          }
+
+          let matched = findMatchingDraftFor3A(colC, monthCursor3A, Math.round(noNum));
           if (!matched) {
+            if (isMtppSrStaff && hasMasterProjects) {
+              // Never invent ghost projects from 3A when 1A already defines the completed project list
+              activeDraft3A = null;
+              continue;
+            }
             matched = findOrCreateDraft(monthCursor3A, colC, 0);
+          } else if (isMtppSrStaff && matched.monthNum > monthCursor3A) {
+            monthCursor3A = matched.monthNum;
+            seenCountInMonth3A = 0;
           }
           used3ADrafts.add(matched);
           activeDraft3A = matched;
+          seenCountInMonth3A += 1;
           continue;
         }
 
         if (activeDraft3A && colC) {
-          const stageTarget = mapComplianceStageLabel(colC);
+          const stageTarget = mapComplianceStageLabel(colC, isMtppSrStaff);
           if (stageTarget === null) continue;
 
           const stageMonthNum = parseMonthNumber(colE) || activeDraft3A.monthNum;
@@ -1117,14 +1402,18 @@ export async function parseIPPWorkbook(
         if (parsedM) currentMonth3B = parsedM;
 
         const noNum = unwrapNumber(row.getCell(2).value);
+        if (noNum !== null && noNum >= 1 && !colC) {
+          activeDraft3B = null;
+          continue;
+        }
         if (noNum !== null && noNum >= 1 && colC) {
           // Peek next row for month hint if current row doesn't have month in col E
           let hintMonth = currentMonth3B;
-          if (!hintMonth && r + 1 <= (systemSheet.rowCount || 0)) {
+          if (r + 1 <= (systemSheet.rowCount || 0)) {
             const nextM = parseMonthNumber(systemSheet.getRow(r + 1).getCell(5).value);
             if (nextM) hintMonth = nextM;
           }
-          const matched = findMatchingDraftFor3B(colC, hintMonth);
+          const matched = findMatchingDraftFor3B(colC, hintMonth, Math.round(noNum));
           if (matched) {
             used3BDrafts.add(matched);
             activeDraft3B = matched;
@@ -1217,11 +1506,20 @@ export async function parseIPPWorkbook(
 
       const mShort = MONTHS[currentCostMonth - 1];
       const matSum = activeEntry.materials.reduce((s, m) => s + (m.totalPrice || 0), 0);
-      const blockTotal = explicitTotal !== null ? Math.round(explicitTotal) : Math.round(matSum);
+      const blockTotal =
+        explicitTotal !== null
+          ? isMtppSrStaff
+            ? explicitTotal
+            : Math.round(explicitTotal)
+          : isMtppSrStaff
+            ? matSum
+            : Math.round(matSum);
 
       // Preserve lump-sum block totals when individual material rows are blank or partial
       if (blockTotal > matSum + 0.5) {
-        const remainder = Math.round(blockTotal - matSum);
+        const remainder = isMtppSrStaff
+          ? Number((blockTotal - matSum).toFixed(4))
+          : Math.round(blockTotal - matSum);
         activeEntry.materials.push({
           id: `ipp-ctm-lump-${detectedYear}-${currentCostMonth}-${months[mShort].costTrials!.length + 1}`,
           name:
@@ -1315,13 +1613,25 @@ export async function parseIPPWorkbook(
           (rowNo !== null && (colB || (totalPrice !== null && totalPrice > 0))) ||
           (colB && (totalPrice !== null || colC))
         ) {
+          const normalizedUnitPrice =
+            unitPrice !== null && unitPrice > 0
+              ? isMtppSrStaff
+                ? Number(unitPrice.toFixed(4))
+                : Math.round(unitPrice)
+              : undefined;
+          const normalizedTotalPrice =
+            totalPrice !== null
+              ? isMtppSrStaff
+                ? Number(totalPrice.toFixed(4))
+                : Math.round(totalPrice)
+              : 0;
           const mat: CostTrialMaterial = {
             id: `ipp-ctm-${detectedYear}-${currentCostMonth}-${activeEntry.materials.length + 1}`,
             name: colB || 'Bahan Baku',
             qty: colC,
             unit: colD,
-            ...(unitPrice !== null && unitPrice > 0 ? { unitPrice: Math.round(unitPrice) } : {}),
-            totalPrice: totalPrice !== null ? Math.round(totalPrice) : 0,
+            ...(normalizedUnitPrice !== undefined ? { unitPrice: normalizedUnitPrice } : {}),
+            totalPrice: normalizedTotalPrice,
             ...(colG ? { note: colG } : {}),
           };
           activeEntry.materials.push(mat);
@@ -1329,6 +1639,9 @@ export async function parseIPPWorkbook(
       }
     }
     finalizeBlock(null);
+    if (isMtppSrStaff) {
+      costTrialTotalParsed = Math.round(costTrialTotalParsed);
+    }
   }
 
   // ============================================================================
@@ -1373,9 +1686,14 @@ export async function parseIPPWorkbook(
       const extendHistory: Project['extendHistory'] = [];
 
       const presentComplianceIndices = new Set<number>();
+      const complianceStageIndices: Record<number, 0 | 1> = {};
+      let compliancePt2Index: 0 | 1 | undefined;
       draft.complianceStages.forEach((st) => {
         if (st.stageTarget === 'PT2') {
           pt2TargetDate = st.plannedDate;
+          if (isMtppSrStaff && (st.index === 0 || st.index === 1)) {
+            compliancePt2Index = st.index;
+          }
           if (st.actualDate && st.actualDate !== st.plannedDate) {
             extendHistory.push({
               rev: 'PT2',
@@ -1390,6 +1708,9 @@ export async function parseIPPWorkbook(
         targetDates[stageIdx] = st.plannedDate;
         initialTargetDates[stageIdx] = st.plannedDate;
         actualDates[stageIdx] = st.actualDate;
+        if (isMtppSrStaff && (st.index === 0 || st.index === 1)) {
+          complianceStageIndices[stageIdx] = st.index;
+        }
       });
 
       // Mark unreferenced compliance stages as skipped so Compliance evaluates only the exact stages in IPP 3A
@@ -1433,6 +1754,10 @@ export async function parseIPPWorkbook(
         ippMonth,
         ...(draft.speedStdDays !== null ? { ippSpeedStdDays: draft.speedStdDays } : {}),
         ...(draft.speedActualDays !== null ? { ippSpeedActualDays: draft.speedActualDays } : {}),
+        ...(Object.keys(complianceStageIndices).length > 0
+          ? { ippComplianceStageIndices: complianceStageIndices }
+          : {}),
+        ...(compliancePt2Index !== undefined ? { ippCompliancePt2Index: compliancePt2Index } : {}),
         progress: 100,
         status: 'Completed',
         delayDays: delay,

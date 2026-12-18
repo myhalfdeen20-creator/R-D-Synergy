@@ -196,15 +196,39 @@ export async function ensureSeeded(
     .first<{ count: number }>();
 
   if (countRow && Number(countRow.count) > 0) {
-    // Safe idempotent one-time profile name alignment for Yudi on existing D1 databases
-    await db
-      .prepare(
-        `UPDATE users
-         SET full_name = ?, updated_at = ?
-         WHERE id = 'yudi' AND full_name = 'Yudi'`
-      )
-      .bind('Yudi Tri Wicaksono', new Date().toISOString())
-      .run();
+    const alignNow = new Date().toISOString();
+    // Safe idempotent one-time profile alignment for Yudi & Melia on existing D1 databases
+    await runBatch(db, [
+      db
+        .prepare(
+          `UPDATE users
+           SET full_name = ?, updated_at = ?
+           WHERE id = 'yudi' AND full_name = 'Yudi'`
+        )
+        .bind('Yudi Tri Wicaksono', alignNow),
+      db
+        .prepare(
+          `UPDATE users
+           SET full_name = ?,
+               nik = COALESCE(NULLIF(TRIM(nik), ''), ?),
+               title = CASE WHEN title IN ('MTPP Section Head', 'Section Head · MTPP') THEN ? ELSE title END,
+               updated_at = ?
+           WHERE id = 'melia-trirachma'
+             AND (full_name = 'Melia Trirachma' OR nik IS NULL OR TRIM(nik) = '' OR title IN ('MTPP Section Head', 'Section Head · MTPP'))`
+        )
+        .bind('Melia Trirachma Ningtyas', '2150136', 'Machine & Tools SH', alignNow),
+      db
+        .prepare(
+          `UPDATE users
+           SET full_name = ?,
+               nik = COALESCE(NULLIF(TRIM(nik), ''), ?),
+               title = CASE WHEN title IN ('PIC 2 · IMP', 'PIC · IMP') THEN ? ELSE title END,
+               updated_at = ?
+           WHERE id = 'rubi'
+             AND (full_name = 'Rubi' OR nik IS NULL OR TRIM(nik) = '' OR title IN ('PIC 2 · IMP', 'PIC · IMP'))`
+        )
+        .bind('Rubiyatun', '2230571', 'Improvement Research Sr. Staff', alignNow),
+    ]);
     seededDbs.add(db);
     return;
   }

@@ -118,9 +118,9 @@ async function buildRealisticYudiFixtureBuffer(): Promise<ArrayBuffer> {
     s1.getCell(r, 2).value = idx + 1;
     s1.getCell(r, 3).value = name;
     s1.getCell(r, 4).value = 'Yudi';
-    s1.getCell(r, 5).value = idx === 0 ? new Date(Date.UTC(1900, 1, 8)) : 20; // 39 days via 1900 Date!
+    s1.getCell(r, 5).value = idx === 0 ? new Date(Date.UTC(1900, 1, 7)) : 20; // ExcelJS serial 39 -> 1900-02-07 -> 39 days!
     s1.getCell(r, 6).value = idx < 3 ? 'Januari' : 'Februari';
-    s1.getCell(r, 7).value = idx === 0 ? new Date(Date.UTC(1900, 0, 5)) : idx === 3 ? 28 : 15; // 5 days vs 39 -> on time! Delta 28 > 20 -> late!
+    s1.getCell(r, 7).value = idx === 0 ? new Date(Date.UTC(1900, 0, 4)) : idx === 3 ? 28 : 15; // ExcelJS serial 5 -> 1900-01-04 -> 5 days vs 39 -> on time! Delta 28 > 20 -> late!
     s1.getCell(r, 9).value = idx === 3 ? 0 : 1;
   });
 
@@ -553,3 +553,229 @@ test('mergeIPPProjectsWithExisting preserves On-Going and other PICs while isola
   assert.equal(ongoingRow.status, 'On-Going');
   assert.equal(ongoingRow.ippExcludedPics, undefined);
 });
+
+test('MTPP Sr. Staff precision fixes: cross-sheet linking, d. Trial Produk + official 3A Indeks, empty Dec filtering, and decimal Cost Trial exact total', async () => {
+  const wb = new ExcelJS.Workbook();
+  const s0 = wb.addWorksheet('Sr Staff');
+  s0.getCell('B5').value = 'NAME';
+  s0.getCell('E5').value = ': YUDI TRI WICAKSONO';
+  s0.getCell('B6').value = 'DEPARTMENT/POSITION';
+  s0.getCell('E6').value = ': Machine, Tools, Plant, Packaging Sr Staff';
+  s0.getCell('B7').value = 'NIK';
+  s0.getCell('E7').value = ': 2140670';
+  s0.getCell('B31').value = 'TOTAL';
+  s0.getCell('K31').value = 80;
+  s0.getCell('B56').value = 'TOTAL';
+  s0.getCell('Z56').value = 8;
+
+  const s1 = wb.addWorksheet('1. Quality of MTRI');
+  s1.getCell('B5').value = 'A. TIMELINE ACCURACY';
+  s1.getCell('B6').value = 'No';
+  s1.getCell('C6').value = 'INDIKATOR';
+  // 3 Jan completed projects (so Jan productivity = 100%)
+  ['Alternatif Sumpit Existing PT Karunia', 'Improvement Menu Teriyaki Pakai Minyak Wijen', 'Trial Wajan Teriyaki'].forEach(
+    (title, idx) => {
+      const r = 7 + idx;
+      s1.getCell(r, 2).value = idx + 1;
+      s1.getCell(r, 3).value = title;
+      s1.getCell(r, 4).value = 'Yudi';
+      s1.getCell(r, 5).value = 25;
+      s1.getCell(r, 6).value = idx === 0 ? 'Januari' : '';
+      s1.getCell(r, 7).value = 24;
+      s1.getCell(r, 9).value = 1;
+    }
+  );
+  // Empty December slots & partial row (empty Actual AND empty Indeks) that MUST be ignored!
+  s1.getCell(10, 2).value = 4;
+  s1.getCell(10, 3).value = '(Slot Project Desember 1)';
+  s1.getCell(10, 4).value = 'Yudi';
+  s1.getCell(10, 6).value = 'Desember';
+  s1.getCell(11, 2).value = 5;
+  s1.getCell(11, 3).value = 'Proyek Desember Belum Selesai';
+  s1.getCell(11, 4).value = 'Yudi';
+  s1.getCell(11, 5).value = 28;
+  s1.getCell(11, 6).value = 'Desember';
+  s1.getCell(11, 7).value = ''; // Empty actual
+  s1.getCell(11, 9).value = ''; // Empty indeks
+
+  // 1B Benefit includes a slight spelling variant on #2 AND an extra non-1A ghost row ("Support Project Quality")
+  s1.getCell('B14').value = 'B. BENEFIT';
+  s1.getCell('B15').value = 'No';
+  s1.getCell('C15').value = 'INDIKATOR';
+  s1.getCell(16, 2).value = 1;
+  s1.getCell(16, 3).value = 'Alternatif Sumpit Existing PT Karunia';
+  s1.getCell(16, 6).value = 'Januari';
+  s1.getCell(16, 7).value = 'Accepted';
+  s1.getCell(16, 9).value = 1;
+  s1.getCell(17, 2).value = 2;
+  s1.getCell(17, 3).value = 'Improvement Menu Teriyaki Pakai Minyak Wijen 50ml'; // Variant title!
+  s1.getCell(17, 6).value = 'Januari';
+  s1.getCell(17, 7).value = 'Accepted Variant';
+  s1.getCell(17, 9).value = 1;
+  s1.getCell(18, 2).value = 3;
+  s1.getCell(18, 3).value = 'Trial Wajan Teriyaki';
+  s1.getCell(18, 6).value = 'Januari';
+  s1.getCell(18, 7).value = 'Accepted';
+  s1.getCell(18, 9).value = 1;
+  s1.getCell(19, 2).value = 4;
+  s1.getCell(19, 3).value = 'Support Project Quality'; // Ghost row not in 1A -> must NOT invent project!
+  s1.getCell(19, 6).value = 'Januari';
+  s1.getCell(19, 7).value = 'Support only';
+  s1.getCell(19, 9).value = 1;
+
+  // 1C Sensory
+  s1.getCell('B22').value = 'C. SENSORY TEST LEVEL';
+  s1.getCell('B23').value = 'No';
+  s1.getCell('C23').value = 'INDIKATOR';
+  ['Alternatif Sumpit Existing PT Karunia', 'Improvement Menu Teriyaki Pakai Minyak Wijen', 'Trial Wajan Teriyaki'].forEach(
+    (title, idx) => {
+      s1.getCell(24 + idx, 2).value = idx + 1;
+      s1.getCell(24 + idx, 3).value = title;
+      s1.getCell(24 + idx, 6).value = 'Januari';
+      s1.getCell(24 + idx, 7).value = 'Pass';
+      s1.getCell(24 + idx, 9).value = 1;
+    }
+  );
+
+  // 1D Speed (actual Excel serial 39 & 5 with date format!)
+  s1.getCell('B29').value = 'D. SPEED';
+  s1.getCell('B30').value = 'No';
+  s1.getCell('C30').value = 'INDIKATOR';
+  ['Alternatif Sumpit Existing PT Karunia', 'Improvement Menu Teriyaki Pakai Minyak Wijen', 'Trial Wajan Teriyaki'].forEach(
+    (title, idx) => {
+      const r = 31 + idx;
+      s1.getCell(r, 2).value = idx + 1;
+      s1.getCell(r, 3).value = title;
+      s1.getCell(r, 6).value = 'Januari';
+      if (idx === 0) {
+        s1.getCell(r, 5).value = 39;
+        s1.getCell(r, 5).numFmt = 'yyyy-mm-dd';
+        s1.getCell(r, 7).value = 5;
+        s1.getCell(r, 7).numFmt = 'yyyy-mm-dd';
+      } else {
+        s1.getCell(r, 5).value = 20;
+        s1.getCell(r, 7).value = 15;
+      }
+      s1.getCell(r, 9).value = 1;
+    }
+  );
+
+  // Sheet 2: Kaizen & SLA in Jan and Dec
+  const s2 = wb.addWorksheet('2. Productivity & Imp. Level');
+  s2.getCell('B5').value = 'B. IMPROVEMENT LEVEL';
+  s2.getCell('B6').value = 'No';
+  s2.getCell('B7').value = 1;
+  s2.getCell('C7').value = 'Kaizen Jan';
+  s2.getCell('E7').value = 'Januari';
+  s2.getCell('B8').value = 2;
+  s2.getCell('C8').value = 'Kaizen Dec';
+  s2.getCell('E8').value = 'Desember';
+  s2.getCell('B11').value = 'C. SLA';
+  s2.getCell('B12').value = 'No';
+  s2.getCell('B13').value = 1;
+  s2.getCell('C13').value = 'SLA Jan';
+  s2.getCell('E13').value = 'Januari';
+  s2.getCell('B14').value = 2;
+  s2.getCell('C14').value = 'SLA Dec';
+  s2.getCell('E14').value = 'Desember';
+
+  // Sheet 3: 3A includes "d. Trial Produk" AND a stage whose actual > target BUT Excel official Indeks = 1!
+  const s3 = wb.addWorksheet('3. Maintaining MTRI System Std.');
+  s3.getCell('B4').value = 'A. SISTEM COMPLIANCE';
+  s3.getCell('B5').value = 'No';
+  s3.getCell('B6').value = 1;
+  s3.getCell('C6').value = 'Alternatif Sumpit Existing PT Karunia';
+  s3.getCell('C7').value = 'd. Trial Produk';
+  s3.getCell('E7').value = 'Januari';
+  s3.getCell('F7').value = 10;
+  s3.getCell('G7').value = 18; // Actual day 18 > Target day 10, YET Excel official Indeks = 1!
+  s3.getCell('I7').value = 1;
+  s3.getCell('B8').value = 2;
+  s3.getCell('C8').value = 'Improvement Menu Teriyaki Pakai Minyak Wijen';
+  s3.getCell('C9').value = 'd. Trial Produk';
+  s3.getCell('E9').value = 'Januari';
+  s3.getCell('F9').value = 12;
+  s3.getCell('G9').value = 12;
+  s3.getCell('I9').value = 1;
+  s3.getCell('B10').value = 3;
+  s3.getCell('C10').value = 'Trial Wajan Teriyaki';
+  s3.getCell('C11').value = 'd. Trial Produk';
+  s3.getCell('E11').value = 'Januari';
+  s3.getCell('F11').value = 15;
+  s3.getCell('G11').value = 15;
+  s3.getCell('I11').value = 1;
+
+  // 3B Basic Principle
+  s3.getCell('B14').value = 'B. BASIC PRINCIPLE OPERATIONAL COMPLIANCE';
+  s3.getCell('B15').value = 'No';
+  s3.getCell('B16').value = 1;
+  s3.getCell('C16').value = 'Alternatif Sumpit Existing PT Karunia';
+  s3.getCell('C17').value = 'LHP Sumpit';
+  s3.getCell('E17').value = 'Januari';
+  s3.getCell('G17').value = 0;
+
+  // 3C Documentation Q1 = 100%
+  s3.getCell('B20').value = 'C. DOCUMENTATION & FILLING';
+  s3.getCell('B21').value = 'No';
+  s3.getCell('B22').value = 1;
+  s3.getCell('E22').value = 'JAN - MAR';
+  s3.getCell('G22').value = 1;
+
+  // Sheet 4: Cost Trial with fractional material rows (7,994,121.6 + 7,994,122.2 = 15,988,243.8 -> rounds to 15,988,244, NOT 15,988,245!)
+  const sCost = wb.addWorksheet('Cost Trial');
+  sCost.getCell('A2').value = 'COSTING LAB TRIAL DAN PROD TRIAL JANUARI 2026';
+  sCost.getCell('A4').value = '1. Alternatif Sumpit Existing PT Karunia';
+  sCost.getCell('A5').value = 'No.';
+  sCost.getCell('B5').value = 'Bahan Baku';
+  sCost.getCell('A6').value = 1;
+  sCost.getCell('B6').value = 'Bahan A';
+  sCost.getCell('C6').value = 1;
+  sCost.getCell('D6').value = 'Lot';
+  sCost.getCell('E6').value = 7994121.6;
+  sCost.getCell('F6').value = 7994121.6;
+  sCost.getCell('A7').value = 2;
+  sCost.getCell('B7').value = 'Bahan B';
+  sCost.getCell('C7').value = 1;
+  sCost.getCell('D7').value = 'Lot';
+  sCost.getCell('E7').value = 7994122.2;
+  sCost.getCell('F7').value = 7994122.2;
+  sCost.getCell('A8').value = 'Total';
+  sCost.getCell('F8').value = 15988243.8;
+
+  const buf = (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+  const parsed = await parseIPPWorkbook(buf, {
+    fileName: 'IPP_YUDI_TRI_WICAKSONO_SR_STAFF_JAN-NOV_2026.xlsx',
+    teamUsers: USER_ACCOUNTS,
+  });
+
+  // 1. Exact 3 projects (no Jan ghost "Support Project Quality", no May/variant duplicate, no empty Dec rows!)
+  assert.equal(parsed.projects.length, 3);
+  assert.equal(parsed.projects.some((p) => /support project quality/i.test(p.namaProject)), false);
+  assert.equal(parsed.projects.some((p) => p.ippMonth === '2026-12'), false);
+
+  // 2. Variant title in 1B linked cleanly to #2 master 1A project
+  const teriyaki = parsed.projects.find((p) => /teriyaki/i.test(p.namaProject))!;
+  assert.equal(teriyaki.benefitResult, 'Accepted Variant');
+
+  // 3. 1D Speed serial 39 & 5 decoded accurately
+  const sumpit = parsed.projects.find((p) => /sumpit/i.test(p.namaProject))!;
+  assert.equal(sumpit.ippSpeedStdDays, 39);
+  assert.equal(sumpit.ippSpeedActualDays, 5);
+
+  // 4. "d. Trial Produk" mapped to stage 3 AND official Excel Indeks=1 honored!
+  assert.equal(sumpit.ippComplianceStageIndices?.[3], 1);
+  assert.equal(getProjectKPI(sumpit).comp, 100);
+
+  // 5. Fractional Cost Trial preserved before total rounding -> exact 15,988,244 (not 15,988,245)
+  assert.equal(parsed.costTrialTotalParsed, 15988244);
+
+  // 6. Jan = 80.00 and Dec = 8.00 (0 projects, Kaizen 4.00 + SLA 4.00)
+  const manualKPIs: Record<string, EmployeeSupportData> = { YUDI: {} };
+  MONTHS.forEach((m) => {
+    manualKPIs.YUDI[getSupportMonthKey('2026', m)] = parsed.months[m];
+  });
+  const cum = buildCumulativeMonthlyKPI(parsed.projects, 'YUDI', manualKPIs, '2026');
+  assert.equal(cum.Jan.totalScoreExact, 80);
+  assert.equal(cum.Dec.totalScoreExact, 8);
+});
+

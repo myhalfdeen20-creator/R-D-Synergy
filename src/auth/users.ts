@@ -117,11 +117,12 @@ export const USER_ACCOUNTS: UserAccount[] = [
   {
     id: 'rubi',
     username: 'rubi',
-    fullName: 'Rubi',
+    fullName: 'Rubiyatun',
     picKey: 'RUBI',
     role: 'PIC / Staff',
     section: 'IMP',
-    title: 'PIC 2 · IMP',
+    title: 'Improvement Research Sr. Staff',
+    nik: '2230571',
     initials: 'RB',
   },
   {
@@ -149,11 +150,12 @@ export const USER_ACCOUNTS: UserAccount[] = [
   {
     id: 'melia-trirachma',
     username: 'melia',
-    fullName: 'Melia Trirachma',
+    fullName: 'Melia Trirachma Ningtyas',
     picKey: 'MELIA',
     role: 'Section Head',
     section: 'MTPP',
-    title: 'MTPP Section Head',
+    title: 'Machine & Tools SH',
+    nik: '2150136',
     initials: 'MT',
   },
   {

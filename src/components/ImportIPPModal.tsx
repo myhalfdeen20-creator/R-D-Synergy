@@ -2,10 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FileSpreadsheet,
+  GitCompareArrows,
   Info,
+  Link2,
   Loader2,
   Lock,
+  ShieldCheck,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -13,6 +19,8 @@ import {
   EmployeeSupportData,
   IPPImportPayload,
   IPPImportResultSummary,
+  IPPImportScope,
+  IPPProjectSyncMode,
   Project,
   UserAccount,
   WorkSection,
@@ -21,14 +29,28 @@ import {
   MONTHS,
   buildCumulativeMonthlyKPI,
   cn,
+  extractPICs,
+  extractYearFromDate,
+  getEffectiveProjectStatus,
   getSupportMonthKey,
+  isProjectIncludedInPicKPI,
+  resolveProjectKpiDate,
 } from '../utils';
 import {
   WORK_SECTIONS,
   formatEmployeeLabel,
   getUserByPicKey,
 } from '../auth/users';
-import { IPPParseResult, mergeIPPProjectsWithExisting } from '../ippImport';
+import { IPPParseResult } from '../ippImport';
+import { SectionHeadIPPParseResult } from '../ippSectionHeadImport';
+import { ImpStaffIPPParseResult } from '../ippImpStaffImport';
+import { buildSectionHeadMonthlyKPI } from '../sectionHeadKpi';
+import { buildImpStaffMonthlyKPI } from '../impStaffKpi';
+import {
+  ReconciliationItem,
+  buildProjectedProjectsForSyncMode,
+  reconcileIPPProjectsWithHub,
+} from '../ippReconcile';
 
 interface ImportIPPModalProps {
   isOpen: boolean;
@@ -44,10 +66,22 @@ interface ImportIPPModalProps {
   onConfirmImport: (payload: IPPImportPayload) => Promise<IPPImportResultSummary>;
 }
 
+type ReconcileFilterTab = 'all-diffs' | 'field-mismatch' | 'only-in-ipp' | 'only-in-hub' | 'synced';
+
 const MAX_FILE_BYTES = 15 * 1024 * 1024; // 15 MB
 
 function formatRupiah(amount: number): string {
   return `Rp ${Math.round(amount || 0).toLocaleString('id-ID')}`;
+}
+
+function getMonthShortLabel(project: Project): string {
+  const ym =
+    project.ippMonth && /^\d{4}-\d{2}$/.test(project.ippMonth)
+      ? project.ippMonth
+      : (resolveProjectKpiDate(project) || project.targetPenyelesaian || '').slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(ym)) return '—';
+  const idx = Number(ym.slice(5, 7)) - 1;
+  return idx >= 0 && idx < 12 ? `${MONTHS[idx]} ${ym.slice(0, 4)}` : ym;
 }
 
 export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
@@ -70,7 +104,19 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
   const [fileName, setFileName] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [importScope, setImportScope] = useState<IPPImportScope>('staff');
   const [parsed, setParsed] = useState<IPPParseResult | null>(null);
+  const [shParsed, setShParsed] = useState<SectionHeadIPPParseResult | null>(null);
+  const [impParsed, setImpParsed] = useState<ImpStaffIPPParseResult | null>(null);
+
+  // Safe KPI-only default across all staff & all sections
+  const [projectSyncMode, setProjectSyncMode] = useState<IPPProjectSyncMode>('kpi-only');
+  const [reconcileFilter, setReconcileFilter] = useState<ReconcileFilterTab>('all-diffs');
+  const [isReconcileExpanded, setIsReconcileExpanded] = useState<boolean>(true);
+  const [selectedIncomingIds, setSelectedIncomingIds] = useState<Set<string>>(() => new Set());
+  const [hubLinkMap, setHubLinkMap] = useState<Record<string, string>>({});
+  const [removeHubIds, setRemoveHubIds] = useState<Set<string>>(() => new Set());
+  const [excludeHubIds, setExcludeHubIds] = useState<Set<string>>(() => new Set());
 
   const defaultPic = useMemo(() => {
     const candidate = (initialEmployee || currentUser.picKey || allowedEmployees[0] || '')
@@ -101,7 +147,17 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     setParseError(null);
     setSaveError(null);
     setFileName('');
+    setImportScope('staff');
     setParsed(null);
+    setShParsed(null);
+    setImpParsed(null);
+    setProjectSyncMode('kpi-only');
+    setReconcileFilter('all-diffs');
+    setIsReconcileExpanded(true);
+    setSelectedIncomingIds(new Set());
+    setHubLinkMap({});
+    setRemoveHubIds(new Set());
+    setExcludeHubIds(new Set());
     setTargetPic(defaultPic);
     const u = getUserByPicKey(defaultPic, teamUsers);
     setTargetSection(
@@ -136,6 +192,32 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     }
   };
 
+  const applyDetectedTarget = (detectedPic: string | undefined, detectedYear: string | undefined, fallbackSec?: WorkSection) => {
+    if (detectedPic) {
+      if (
+        allowedEmployees.includes(detectedPic) ||
+        currentUser.role === 'Manager R&D' ||
+        currentUser.role === 'Admin R&D'
+      ) {
+        setTargetPic(detectedPic);
+        const matchedUser = getUserByPicKey(detectedPic, teamUsers);
+        if (!isSectionLocked) {
+          if (matchedUser && matchedUser.section !== 'All') {
+            setTargetSection(matchedUser.section as WorkSection);
+          } else if (fallbackSec) {
+            setTargetSection(fallbackSec);
+          }
+        }
+      }
+    } else if (fallbackSec && !isSectionLocked) {
+      setTargetSection(fallbackSec);
+    }
+
+    if (detectedYear && /^\d{4}$/.test(detectedYear)) {
+      setTargetYear(detectedYear);
+    }
+  };
+
   const processFile = async (file: File) => {
     setParseError(null);
     setSaveError(null);
@@ -151,8 +233,58 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
 
     setIsParsing(true);
     setFileName(file.name);
+    setProjectSyncMode('kpi-only');
+    setReconcileFilter('all-diffs');
+    setHubLinkMap({});
     try {
       const buffer = await file.arrayBuffer();
+      const { detectIPPWorkbookFormat, parseSectionHeadIPPWorkbook } = await import(
+        '../ippSectionHeadImport'
+      );
+      const format = await detectIPPWorkbookFormat(buffer);
+
+      if (format === 'section-head') {
+        if (currentUser.role === 'PIC / Staff') {
+          setParsed(null);
+          setShParsed(null);
+          setImpParsed(null);
+          setParseError(
+            'Format IPP Section Head (sheet SH) hanya dapat diimpor oleh Section Head, Manager R&D, atau Admin R&D.'
+          );
+          return;
+        }
+        const shResult = await parseSectionHeadIPPWorkbook(buffer, {
+          fileName: file.name,
+          fallbackPicKey: defaultPic,
+          fallbackSection: targetSection,
+          fallbackYear: targetYear,
+          teamUsers,
+        });
+        setImportScope('section-head');
+        setParsed(null);
+        setImpParsed(null);
+        setShParsed(shResult);
+        applyDetectedTarget(shResult.metadata.detectedPicKey, shResult.metadata.detectedYear);
+        return;
+      }
+
+      if (format === 'imp-staff') {
+        const { parseImpStaffIPPWorkbook } = await import('../ippImpStaffImport');
+        const impResult = await parseImpStaffIPPWorkbook(buffer, {
+          fileName: file.name,
+          fallbackPicKey: defaultPic,
+          fallbackSection: 'IMP',
+          fallbackYear: targetYear,
+          teamUsers,
+        });
+        setImportScope('imp-staff');
+        setParsed(null);
+        setShParsed(null);
+        setImpParsed(impResult);
+        applyDetectedTarget(impResult.metadata.detectedPicKey, impResult.metadata.detectedYear, 'IMP');
+        return;
+      }
+
       const { parseIPPWorkbook } = await import('../ippImport');
       const result = await parseIPPWorkbook(buffer, {
         fileName: file.name,
@@ -162,31 +294,15 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
         teamUsers,
       });
 
+      setImportScope('staff');
+      setShParsed(null);
+      setImpParsed(null);
       setParsed(result);
-
-      // Auto-select detected PIC if user has permission to update that PIC
-      const detectedPic = result.metadata.detectedPicKey;
-      if (detectedPic) {
-        if (allowedEmployees.includes(detectedPic)) {
-          setTargetPic(detectedPic);
-          const matchedUser = getUserByPicKey(detectedPic, teamUsers);
-          if (!isSectionLocked && matchedUser && matchedUser.section !== 'All') {
-            setTargetSection(matchedUser.section as WorkSection);
-          }
-        } else if (currentUser.role === 'Manager R&D' || currentUser.role === 'Admin R&D') {
-          setTargetPic(detectedPic);
-          const matchedUser = getUserByPicKey(detectedPic, teamUsers);
-          if (matchedUser && matchedUser.section !== 'All') {
-            setTargetSection(matchedUser.section as WorkSection);
-          }
-        }
-      }
-
-      if (/^\d{4}$/.test(result.metadata.detectedYear)) {
-        setTargetYear(result.metadata.detectedYear);
-      }
+      applyDetectedTarget(result.metadata.detectedPicKey, result.metadata.detectedYear);
     } catch (err) {
       setParsed(null);
+      setShParsed(null);
+      setImpParsed(null);
       setParseError(
         err instanceof Error
           ? err.message
@@ -214,25 +330,125 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     }
   };
 
-  const previewStats = useMemo(() => {
-    if (!parsed || !targetPic || !/^\d{4}$/.test(targetYear)) return null;
+  const isSHSelfImport =
+    importScope === 'section-head' &&
+    currentUser.role === 'Section Head' &&
+    targetPic.trim().toUpperCase() === currentUser.picKey.trim().toUpperCase();
 
+  const effectiveCanEditBehavior = canEditBehavior && !isSHSelfImport;
+
+  const hasParsedWorkbook = Boolean(
+    importScope === 'section-head'
+      ? shParsed
+      : importScope === 'imp-staff'
+      ? impParsed
+      : parsed
+  );
+
+  // Normalized incoming projects for the currently selected target PIC / Section / Year
+  const incomingProjectsForTarget = useMemo(() => {
     const cleanPic = targetPic.trim().toUpperCase();
-    const mergeResult = mergeIPPProjectsWithExisting(existingProjects, parsed.projects, {
-      picKey: cleanPic,
-      section: targetSection,
-      year: targetYear,
-    });
+    const cleanYear = targetYear.trim();
+    const rawList =
+      importScope === 'section-head'
+        ? shParsed?.shOwnProjects || []
+        : importScope === 'imp-staff'
+        ? impParsed?.projects || []
+        : parsed?.projects || [];
 
-    // Build projected manualKPIs for previewing recalculated monthly scores
+    return rawList.map((p) => ({
+      ...p,
+      section: targetSection,
+      year: cleanYear,
+      pic: cleanPic,
+      picKeys: [cleanPic],
+    }));
+  }, [importScope, shParsed, impParsed, parsed, targetPic, targetSection, targetYear]);
+
+  const reconcileReport = useMemo(() => {
+    if (!hasParsedWorkbook || !targetPic || !/^\d{4}$/.test(targetYear)) return null;
+    return reconcileIPPProjectsWithHub(existingProjects, incomingProjectsForTarget, {
+      picKey: targetPic.trim().toUpperCase(),
+      section: targetSection,
+      year: targetYear.trim(),
+      importScope,
+    });
+  }, [
+    hasParsedWorkbook,
+    existingProjects,
+    incomingProjectsForTarget,
+    targetPic,
+    targetSection,
+    targetYear,
+    importScope,
+  ]);
+
+  // Seed default selective checkboxes whenever reconciliation report changes (only applied if user chooses 'sync-selected')
+  useEffect(() => {
+    if (!reconcileReport) {
+      setSelectedIncomingIds(new Set());
+      setRemoveHubIds(new Set());
+      setExcludeHubIds(new Set());
+      setHubLinkMap({});
+      return;
+    }
+    const nextIncoming = new Set<string>();
+    const nextRemove = new Set<string>();
+    reconcileReport.items.forEach((item) => {
+      if ((item.status === 'field-mismatch' || item.status === 'only-in-ipp') && item.ippProject) {
+        nextIncoming.add(item.ippProject.id);
+      }
+      if (item.status === 'only-in-hub' && item.hubProject && item.isStaleIppGhost && item.canDeleteFromHub) {
+        nextRemove.add(item.hubProject.id);
+      }
+    });
+    setSelectedIncomingIds(nextIncoming);
+    setRemoveHubIds(nextRemove);
+    setExcludeHubIds(new Set());
+    setHubLinkMap({});
+    setIsReconcileExpanded(reconcileReport.hasDiscrepancies);
+  }, [reconcileReport]);
+
+  const previewStats = useMemo(() => {
+    if (!hasParsedWorkbook || !targetPic || !/^\d{4}$/.test(targetYear)) return null;
+    const cleanPic = targetPic.trim().toUpperCase();
+    const cleanYear = targetYear.trim();
+
+    const projectedProjects = buildProjectedProjectsForSyncMode(
+      existingProjects,
+      incomingProjectsForTarget,
+      projectSyncMode,
+      {
+        picKey: cleanPic,
+        section: targetSection,
+        year: cleanYear,
+        importScope,
+      },
+      {
+        selectedIncomingIds,
+        hubLinkMap,
+        removeHubIds,
+        excludeHubIds,
+      }
+    );
+
+    const effectivePreserveBehavior = !effectiveCanEditBehavior || preserveExistingBehavior;
+    const incomingMonthsMap =
+      importScope === 'section-head'
+        ? shParsed?.months
+        : importScope === 'imp-staff'
+        ? impParsed?.months
+        : parsed?.months;
+
+    if (!incomingMonthsMap) return null;
+
     const projectedEmpData: EmployeeSupportData = {
       ...(existingManualKPIs[cleanPic] || {}),
     };
-    const effectivePreserveBehavior = !canEditBehavior || preserveExistingBehavior;
     MONTHS.forEach((m) => {
-      const mKey = getSupportMonthKey(targetYear, m);
+      const mKey = getSupportMonthKey(cleanYear, m);
       const existingM = projectedEmpData[mKey];
-      const incomingM = parsed.months[m];
+      const incomingM = incomingMonthsMap[m];
       if (!incomingM) return;
       projectedEmpData[mKey] = {
         ...incomingM,
@@ -247,21 +463,118 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       [cleanPic]: projectedEmpData,
     };
 
+    if (importScope === 'section-head' && shParsed) {
+      const matchedShUser = getUserByPicKey(cleanPic, teamUsers);
+      const shUserForCalc: Pick<UserAccount, 'picKey' | 'section' | 'role'> = {
+        picKey: cleanPic,
+        section: targetSection,
+        role: matchedShUser?.role || 'Section Head',
+      };
+
+      const projectedSH = buildSectionHeadMonthlyKPI(
+        projectedProjects,
+        shUserForCalc,
+        projectedManualKPIs,
+        cleanYear,
+        teamUsers,
+        MONTHS
+      );
+
+      const comparisonRows = MONTHS.map((m) => {
+        const excelScore = shParsed.scorecardTotals[m];
+        const row = projectedSH[m];
+        const appScore = row?.totalScoreExact ?? 0;
+        const diff = excelScore !== null ? Number((appScore - excelScore).toFixed(2)) : null;
+        const isAligned = diff !== null ? Math.abs(diff) <= 0.25 : true;
+        return {
+          month: m,
+          semester: row?.semester || (MONTHS.indexOf(m) < 6 ? 'H1' : 'H2'),
+          projectCount: row?.detail.closedProjectsCount ?? 0,
+          excelScore,
+          appScore,
+          diff,
+          isAligned,
+        };
+      });
+
+      const activeMonthsWithExcel = comparisonRows.filter((r) => r.excelScore !== null);
+      const alignedCount = activeMonthsWithExcel.filter((r) => r.isAligned).length;
+      return {
+        comparisonRows,
+        activeMonthsWithExcelCount: activeMonthsWithExcel.length,
+        alignedCount,
+      };
+    }
+
+    if (importScope === 'imp-staff' && impParsed) {
+      const projectedImp = buildImpStaffMonthlyKPI(
+        projectedProjects,
+        cleanPic,
+        projectedManualKPIs,
+        cleanYear,
+        MONTHS
+      );
+
+      const comparisonRows = MONTHS.map((m) => {
+        const excelScore = impParsed.scorecardTotals[m];
+        const row = projectedImp[m];
+        const appScore = row?.totalScore ?? 0;
+        const diff = excelScore !== null ? Number((appScore - excelScore).toFixed(2)) : null;
+        const isAligned = diff !== null ? Math.abs(diff) <= 0.15 : true;
+        return {
+          month: m,
+          semester: (MONTHS.indexOf(m) < 6 ? 'H1' : 'H2') as 'H1' | 'H2',
+          projectCount: row?.closedProjectCount ?? 0,
+          excelScore,
+          appScore,
+          diff,
+          isAligned,
+        };
+      });
+
+      const activeMonthsWithExcel = comparisonRows.filter((r) => r.excelScore !== null);
+      const alignedCount = activeMonthsWithExcel.filter((r) => r.isAligned).length;
+      return {
+        comparisonRows,
+        activeMonthsWithExcelCount: activeMonthsWithExcel.length,
+        alignedCount,
+      };
+    }
+
+    if (!parsed) return null;
+
     const projectedCumulative = buildCumulativeMonthlyKPI(
-      mergeResult.mergedAllProjects,
+      projectedProjects,
       cleanPic,
       projectedManualKPIs,
-      targetYear,
+      cleanYear,
       MONTHS
     );
 
+    // Count effective closed KPI projects per month from projectedProjects for cleanPic
     const projectsPerMonth: Record<string, number> = {};
-    MONTHS.forEach((m, idx) => {
-      const mm = String(idx + 1).padStart(2, '0');
-      projectsPerMonth[m] = parsed.projects.filter((p) => {
-        const ym = p.ippMonth || (p.targetPenyelesaian ? p.targetPenyelesaian.slice(0, 7) : '');
-        return ym === `${targetYear}-${mm}`;
-      }).length;
+    MONTHS.forEach((m) => {
+      projectsPerMonth[m] = 0;
+    });
+    projectedProjects.forEach((p) => {
+      const pics = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
+      if (!pics.includes(cleanPic) || !isProjectIncludedInPicKPI(p, cleanPic)) return;
+      const effStatus = getEffectiveProjectStatus(p);
+      if (effStatus !== 'Completed' && effStatus !== 'Hold/Cancel') return;
+      const kpiDate = resolveProjectKpiDate(p);
+      const pYear = extractYearFromDate(kpiDate) || p.year;
+      if (pYear !== cleanYear) return;
+      const ym =
+        p.ippMonth && /^\d{4}-\d{2}$/.test(p.ippMonth)
+          ? p.ippMonth
+          : kpiDate && kpiDate.length >= 7
+          ? kpiDate.slice(0, 7)
+          : '';
+      if (!ym.startsWith(`${cleanYear}-`)) return;
+      const mIdx = Number(ym.slice(5, 7)) - 1;
+      if (mIdx >= 0 && mIdx < 12) {
+        projectsPerMonth[MONTHS[mIdx]] = (projectsPerMonth[MONTHS[mIdx]] || 0) + 1;
+      }
     });
 
     const comparisonRows = MONTHS.map((m) => {
@@ -271,6 +584,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       const isAligned = diff !== null ? Math.abs(diff) <= 0.15 : true;
       return {
         month: m,
+        semester: (MONTHS.indexOf(m) < 6 ? 'H1' : 'H2') as 'H1' | 'H2',
         projectCount: projectsPerMonth[m] || 0,
         excelScore,
         appScore,
@@ -283,32 +597,152 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     const alignedCount = activeMonthsWithExcel.filter((r) => r.isAligned).length;
 
     return {
-      mergeResult,
       comparisonRows,
       activeMonthsWithExcelCount: activeMonthsWithExcel.length,
       alignedCount,
     };
   }, [
+    hasParsedWorkbook,
+    importScope,
     parsed,
+    shParsed,
+    impParsed,
     targetPic,
     targetSection,
     targetYear,
     existingProjects,
+    incomingProjectsForTarget,
+    projectSyncMode,
+    selectedIncomingIds,
+    hubLinkMap,
+    removeHubIds,
+    excludeHubIds,
     existingManualKPIs,
-    canEditBehavior,
+    effectiveCanEditBehavior,
     preserveExistingBehavior,
+    teamUsers,
   ]);
 
+  const activeMetadata =
+    importScope === 'section-head'
+      ? shParsed?.metadata
+      : importScope === 'imp-staff'
+      ? impParsed?.metadata
+      : parsed?.metadata;
+
+  const activeWarnings =
+    importScope === 'section-head'
+      ? shParsed?.warnings || []
+      : importScope === 'imp-staff'
+      ? impParsed?.warnings || []
+      : parsed?.warnings || [];
+
+  const detectedPicFromWorkbook = activeMetadata?.detectedPicKey;
+
   const picMismatchWarning = useMemo(() => {
-    if (!parsed?.metadata.detectedPicKey || !targetPic) return null;
-    if (parsed.metadata.detectedPicKey !== targetPic.trim().toUpperCase()) {
-      return `File terdeteksi untuk PIC ${parsed.metadata.detectedPicKey}, sedangkan target dipilih ${targetPic}. Pastikan pilihan PIC target sudah sesuai sebelum menyimpan.`;
+    if (!detectedPicFromWorkbook || !targetPic) return null;
+    if (detectedPicFromWorkbook !== targetPic.trim().toUpperCase()) {
+      return `File terdeteksi untuk PIC ${detectedPicFromWorkbook}, sedangkan target dipilih ${targetPic}. Pastikan pilihan PIC target sudah sesuai sebelum menyimpan.`;
     }
     return null;
-  }, [parsed, targetPic]);
+  }, [detectedPicFromWorkbook, targetPic]);
+
+  const filteredReconcileItems = useMemo(() => {
+    if (!reconcileReport) return [];
+    if (reconcileFilter === 'all-diffs') {
+      return reconcileReport.items.filter((i) => i.status !== 'synced');
+    }
+    return reconcileReport.items.filter((i) => i.status === reconcileFilter);
+  }, [reconcileReport, reconcileFilter]);
+
+  const toggleIncomingSelected = (id: string) => {
+    setSelectedIncomingIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleHubRemoval = (item: ReconciliationItem) => {
+    if (!item.hubProject) return;
+    const hubId = item.hubProject.id;
+    if (item.canDeleteFromHub) {
+      setRemoveHubIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(hubId)) next.delete(hubId);
+        else next.add(hubId);
+        return next;
+      });
+    } else {
+      setExcludeHubIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(hubId)) next.delete(hubId);
+        else next.add(hubId);
+        return next;
+      });
+    }
+  };
+
+  const handleLinkCandidateChange = (incomingId: string, hubProjectId: string) => {
+    setHubLinkMap((prev) => {
+      const next = { ...prev };
+      if (!hubProjectId) {
+        delete next[incomingId];
+      } else {
+        next[incomingId] = hubProjectId;
+      }
+      return next;
+    });
+    if (hubProjectId) {
+      setSelectedIncomingIds((prev) => new Set(prev).add(incomingId));
+      setProjectSyncMode('sync-selected');
+    }
+  };
+
+  const handleMarkAllStaleGhosts = () => {
+    if (!reconcileReport) return;
+    setProjectSyncMode('sync-selected');
+    setRemoveHubIds((prev) => {
+      const next = new Set(prev);
+      reconcileReport.items.forEach((item) => {
+        if (item.status === 'only-in-hub' && item.hubProject && item.isStaleIppGhost && item.canDeleteFromHub) {
+          next.add(item.hubProject.id);
+        }
+      });
+      return next;
+    });
+    setExcludeHubIds((prev) => {
+      const next = new Set(prev);
+      reconcileReport.items.forEach((item) => {
+        if (item.status === 'only-in-hub' && item.hubProject && item.isStaleIppGhost && !item.canDeleteFromHub) {
+          next.add(item.hubProject.id);
+        }
+      });
+      return next;
+    });
+  };
+
+  const handleSelectAllIppDiffs = () => {
+    if (!reconcileReport) return;
+    const next = new Set<string>();
+    reconcileReport.items.forEach((item) => {
+      if ((item.status === 'field-mismatch' || item.status === 'only-in-ipp') && item.ippProject) {
+        next.add(item.ippProject.id);
+      }
+    });
+    setSelectedIncomingIds(next);
+  };
+
+  const handleClearAllSyncSelections = () => {
+    setSelectedIncomingIds(new Set());
+    setRemoveHubIds(new Set());
+    setExcludeHubIds(new Set());
+    setHubLinkMap({});
+  };
 
   const handleConfirm = async () => {
-    if (!parsed || isSaving) return;
+    if (!hasParsedWorkbook || isSaving) return;
     if (!targetPic.trim()) {
       setSaveError('Silakan pilih PIC target terlebih dahulu.');
       return;
@@ -322,21 +756,41 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     setIsSaving(true);
     try {
       const cleanPic = targetPic.trim().toUpperCase();
-      const normalizedProjects = parsed.projects.map((p) => ({
-        ...p,
-        section: targetSection,
-        year: targetYear.trim(),
-        pic: cleanPic,
-        picKeys: [cleanPic],
-      }));
+      const cleanYear = targetYear.trim();
+      const monthsPayload =
+        importScope === 'section-head'
+          ? shParsed?.months
+          : importScope === 'imp-staff'
+          ? impParsed?.months
+          : parsed?.months;
+
+      if (!monthsPayload) return;
+
+      const selectedHubSyncProjects =
+        projectSyncMode === 'sync-selected'
+          ? incomingProjectsForTarget.filter((p) => selectedIncomingIds.has(p.id))
+          : undefined;
+
+      const filteredLinkMap =
+        projectSyncMode === 'sync-selected'
+          ? Object.fromEntries(
+              Object.entries(hubLinkMap).filter(([incId, hubId]) => selectedIncomingIds.has(incId) && Boolean(hubId))
+            )
+          : undefined;
 
       await onConfirmImport({
         picKey: cleanPic,
-        year: targetYear.trim(),
+        year: cleanYear,
         section: targetSection,
-        projects: normalizedProjects,
-        months: parsed.months,
-        preserveExistingBehavior: canEditBehavior ? preserveExistingBehavior : true,
+        importScope,
+        projectSyncMode,
+        projects: incomingProjectsForTarget,
+        selectedHubSyncProjects,
+        hubLinkMap: filteredLinkMap,
+        removeHubProjectIds: projectSyncMode === 'sync-selected' ? Array.from(removeHubIds) : undefined,
+        excludeHubProjectIds: projectSyncMode === 'sync-selected' ? Array.from(excludeHubIds) : undefined,
+        months: monthsPayload,
+        preserveExistingBehavior: effectiveCanEditBehavior ? preserveExistingBehavior : true,
         sourceFileName: fileName || undefined,
       });
       onClose();
@@ -357,6 +811,24 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     new Set([...allowedEmployees, ...(targetPic ? [targetPic] : [])])
   ).filter(Boolean);
 
+  const selectedSyncCount = selectedIncomingIds.size;
+  const selectedCleanupCount = removeHubIds.size + excludeHubIds.size;
+
+  const confirmButtonLabel = isSaving
+    ? 'Menyimpan ke Database...'
+    : projectSyncMode === 'kpi-only'
+    ? 'Simpan KPI & Support Data'
+    : projectSyncMode === 'kpi-snapshot'
+    ? 'Simpan KPI & Snapshot'
+    : 'Simpan & Sinkronkan Terpilih';
+
+  const footerNoticeText =
+    projectSyncMode === 'kpi-only'
+      ? 'Mode aman: Hanya KPI & Support Data yang disimpan — Project Hub tidak diubah.'
+      : projectSyncMode === 'kpi-snapshot'
+      ? 'Snapshot KPI disimpan terisolasi di data KPI — Project Hub tetap aman tidak disentuh.'
+      : `Mode selektif: ${selectedSyncCount} proyek disinkronkan · ${selectedCleanupCount} dibersihkan/dikeluarkan · Proyek lain tetap aman.`;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-3 sm:p-4"
@@ -376,7 +848,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
               Import Excel IPP KPI
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Unggah file Excel IPP resmi (.xlsx) untuk memperbarui proyek selesai dan Support Data KPI langsung ke Cloudflare D1.
+              Default aman hanya memperbarui KPI &amp; Support Data, lalu menandai selisih proyek agar Anda dapat memilih sumber data yang benar.
             </p>
           </div>
           <button
@@ -404,7 +876,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
               'rounded-xl border border-dashed transition-colors p-4',
               isDragging
                 ? 'border-[#D9232E] bg-red-50/40'
-                : parsed
+                : hasParsedWorkbook
                 ? 'border-slate-200 bg-slate-50/60'
                 : 'border-slate-300 bg-slate-50/70 hover:border-slate-400'
             )}
@@ -435,7 +907,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                       : 'Tarik & lepas file Excel IPP (.xlsx) di sini'}
                   </p>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Membaca Scorecard (A:Z), 1. Quality, 2. Productivity, 3. System Std., & Cost Trial · Sheet tersembunyi diabaikan otomatis.
+                    Mendukung otomatis Sr. Staff MTPP (5 sheet), Staff IMP PPRI (6 sheet), &amp; Section Head (1 sheet SH) · Sheet tersembunyi diabaikan otomatis.
                   </p>
                 </div>
               </div>
@@ -447,7 +919,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>{parsed ? 'Ganti File' : 'Pilih File .xlsx'}</span>
+                <span>{hasParsedWorkbook ? 'Ganti File' : 'Pilih File .xlsx'}</span>
               </button>
             </div>
           </div>
@@ -474,31 +946,47 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
             </div>
           )}
 
-          {parsed && previewStats && (
+          {hasParsedWorkbook && previewStats && (
             <>
               {/* Detected Identity Strip */}
-              <div className="rounded-lg border border-slate-200/80 bg-white px-4 py-3">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Metadata Terdeteksi dari Workbook
+              <div className="rounded-lg border border-slate-200/80 bg-white px-4 py-3 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Metadata Terdeteksi dari Workbook
+                  </div>
+                  <span
+                    data-testid="import-ipp-detected-format"
+                    className="text-[11px] font-semibold text-[#B91C26]"
+                  >
+                    Format Terdeteksi:{' '}
+                    {importScope === 'section-head'
+                      ? 'Section Head (1-Sheet SH)'
+                      : importScope === 'imp-staff'
+                      ? 'Staff / PIC IMP (6-Sheet PPRI)'
+                      : 'PIC / Sr. Staff (5-Sheet IPP)'}
+                  </span>
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-700">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-700">
                   <span className="font-semibold text-slate-900">
-                    {parsed.metadata.detectedName || 'Nama tidak tercantum'}
+                    {activeMetadata?.detectedName || 'Nama tidak tercantum'}
                   </span>
                   <span className="text-slate-300">·</span>
                   <span className="tabular-nums">
-                    NIK {parsed.metadata.detectedNik || '—'}
+                    NIK {activeMetadata?.detectedNik || '—'}
                   </span>
-                  {parsed.metadata.detectedPosition && (
+                  {activeMetadata?.detectedPosition && (
                     <>
                       <span className="text-slate-300">·</span>
-                      <span>{parsed.metadata.detectedPosition}</span>
+                      <span>{activeMetadata.detectedPosition}</span>
                     </>
                   )}
                   <span className="text-slate-300">·</span>
                   <span>
-                    {parsed.metadata.sheetsRead.length} sheet terbaca (
-                    {parsed.metadata.sheetsRead.join(', ')})
+                    {importScope === 'section-head' && shParsed
+                      ? `Sheet "${shParsed.metadata.sheetName}"`
+                      : activeMetadata && 'sheetsRead' in activeMetadata
+                      ? `${activeMetadata.sheetsRead.length} sheet terbaca (${activeMetadata.sheetsRead.join(', ')})`
+                      : ''}
                   </span>
                 </div>
               </div>
@@ -580,57 +1068,510 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
               )}
 
               {/* Impact Summary Strip */}
-              <div
-                data-testid="import-ipp-summary-grid"
-                className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 rounded-lg border border-slate-200/80 bg-white overflow-hidden"
-              >
-                <div className="p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Proyek Selesai IPP</div>
-                  <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
-                    {parsed.projects.length}
+              {importScope === 'section-head' && shParsed ? (
+                <div
+                  data-testid="import-ipp-summary-grid"
+                  className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 rounded-lg border border-slate-200/80 bg-white overflow-hidden"
+                >
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Proyek PIC Tunggal SH</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {shParsed.shOwnProjects.length}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      {shParsed.skippedStaffProjectsCount} proyek staff aman ·{' '}
+                      {shParsed.skippedSlotRowsCount} slot dilewati
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                    {previewStats.mergeResult.updatedCount} update · {previewStats.mergeResult.addedCount} baru
-                    {previewStats.mergeResult.excludedLegacyCount > 0
-                      ? ` · ${previewStats.mergeResult.excludedLegacyCount} sinkron`
-                      : ''}
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Project Cost (1b)</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {shParsed.projectCostCount}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Rincian budget vs aktual tim
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">
+                      Reporting &amp; Penyelarasan
+                    </div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {shParsed.reportingSkillCount} · {shParsed.alignmentCount}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Executive Summary &amp; Jadwal IPP
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">
+                      Disiplin (2a) &amp; Doc Q4
+                    </div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {shParsed.disciplinaryMonthsCount} bln
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      Doc Okt–Des:{' '}
+                      {shParsed.months['Oct']?.sectionHead?.docScoreOverride ??
+                        shParsed.months['Oct']?.docScore ??
+                        0}
+                      %
+                    </div>
                   </div>
                 </div>
+              ) : importScope === 'imp-staff' && impParsed ? (
+                <div
+                  data-testid="import-ipp-summary-grid"
+                  className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 rounded-lg border border-slate-200/80 bg-white overflow-hidden"
+                >
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Proyek Selesai IMP</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {impParsed.projects.length}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      Format PPRI (min. 1/bln)
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Uji Beda (1b) &amp; Report (3b2)</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {impParsed.sensoryTotal} · {impParsed.reportDocTotal}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Support Data IMP terpisah
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Kaizen (2b) &amp; SLA (2c)</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {impParsed.kaizenTotal} · {impParsed.slaTotal}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {impParsed.populatedDocQuarters}/4 kuartal Audit Doc
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Total Cost Trial</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {formatRupiah(impParsed.costTrialTotalParsed)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Akumulasi 12 bulan
+                    </div>
+                  </div>
+                </div>
+              ) : parsed ? (
+                <div
+                  data-testid="import-ipp-summary-grid"
+                  className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 rounded-lg border border-slate-200/80 bg-white overflow-hidden"
+                >
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Proyek Selesai IPP</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {parsed.projects.length}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      {reconcileReport
+                        ? `${reconcileReport.syncedCount} sinkron · ${reconcileReport.mismatchCount + reconcileReport.onlyInIppCount + reconcileReport.onlyInHubCount} selisih`
+                        : 'Siap direkonsiliasi'}
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Kaizen &amp; Tugas SLA</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {parsed.kaizenTotal} · {parsed.slaTotal}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {parsed.kaizenTotal} Kaizen (2B) · {parsed.slaTotal} SLA (2C)
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Documentation (3C)</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {parsed.populatedDocQuarters}/4 Kuartal
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Okt–Des: {parsed.months['Oct']?.docScore || 0}%
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Total Cost Trial</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {formatRupiah(parsed.costTrialTotalParsed)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Akumulasi 12 bulan
+                    </div>
+                  </div>
+                </div>
+              ) : null}
 
-                <div className="p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Kaizen & Tugas SLA</div>
-                  <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
-                    {parsed.kaizenTotal} · {parsed.slaTotal}
+              {/* Safe KPI-Only & Project Hub Reconciliation Panel */}
+              {reconcileReport && (
+                <section
+                  data-testid="import-ipp-reconciliation-panel"
+                  className="rounded-xl border border-slate-200/85 bg-white overflow-hidden"
+                >
+                  <div className="px-4 py-3 border-b border-slate-200/80 bg-slate-50/75 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <GitCompareArrows className="w-4 h-4 text-[#D9232E] shrink-0" />
+                      <div className="min-w-0">
+                        <h3 className="text-xs font-semibold text-slate-900">
+                          Rekonsiliasi Proyek: Excel IPP vs Project Hub
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                          {reconcileReport.syncedCount} sinkron · {reconcileReport.mismatchCount} beda data ·{' '}
+                          {reconcileReport.onlyInIppCount} hanya di IPP · {reconcileReport.onlyInHubCount} hanya di Hub
+                          {reconcileReport.staleGhostCount > 0
+                            ? ` (${reconcileReport.staleGhostCount} indikasi sisa impor lama)`
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsReconcileExpanded((v) => !v)}
+                      aria-expanded={isReconcileExpanded}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 px-2 py-1 rounded-md hover:bg-slate-200/60 transition-colors cursor-pointer"
+                    >
+                      <span>{isReconcileExpanded ? 'Sembunyikan Detail' : 'Lihat Detail Selisih'}</span>
+                      {isReconcileExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    {parsed.kaizenTotal} Kaizen (2B) · {parsed.slaTotal} SLA (2C)
-                  </div>
-                </div>
 
-                <div className="p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Documentation (3C)</div>
-                  <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
-                    {parsed.populatedDocQuarters}/4 Kuartal
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Okt–Des: {parsed.months['Oct']?.docScore || 0}%
-                  </div>
-                </div>
+                  {/* Source Decision Selector (3 explicit modes) */}
+                  <div className="p-3.5 space-y-3 border-b border-slate-100">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="text-xs font-semibold text-slate-800">
+                        {reconcileReport.hasDiscrepancies
+                          ? 'Ditemukan perbedaan dengan Project Hub — pilih sumber data yang benar:'
+                          : 'Semua proyek sinkron dengan Project Hub. Pilih mode penyimpanan:'}
+                      </div>
+                    </div>
 
-                <div className="p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Total Cost Trial</div>
-                  <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
-                    {formatRupiah(parsed.costTrialTotalParsed)}
+                    <div
+                      role="radiogroup"
+                      aria-label="Sumber data proyek saat Import IPP"
+                      className="grid grid-cols-1 md:grid-cols-3 gap-2.5"
+                    >
+                      {(
+                        [
+                          {
+                            id: 'kpi-only' as IPPProjectSyncMode,
+                            title: 'Ikuti Project Hub (Aman)',
+                            badge: 'Default',
+                            desc: 'Hanya simpan Support Data & KPI. Project Hub tidak disentuh sama sekali.',
+                          },
+                          {
+                            id: 'kpi-snapshot' as IPPProjectSyncMode,
+                            title: 'Data IPP di KPI Saja',
+                            badge: 'Snapshot KPI',
+                            desc: 'Skor KPI mengikuti persis proyek di Excel IPP secara terisolasi tanpa mengubah Project Hub.',
+                          },
+                          {
+                            id: 'sync-selected' as IPPProjectSyncMode,
+                            title: 'Update Project Hub Selektif',
+                            badge: `${selectedSyncCount} sync · ${selectedCleanupCount} bersih`,
+                            desc: 'Perbarui hanya proyek yang dicentang, tautkan judul mirip, dan bersihkan duplikat lama di Hub.',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const isSelected = projectSyncMode === opt.id;
+                        return (
+                          <label
+                            key={opt.id}
+                            data-testid={`import-ipp-mode-${opt.id}`}
+                            className={cn(
+                              'rounded-lg border p-2.5 cursor-pointer transition-colors flex items-start gap-2',
+                              isSelected
+                                ? 'border-[#D9232E] bg-[#FEF2F2]/45'
+                                : 'border-slate-200/80 bg-white hover:border-slate-300'
+                            )}
+                          >
+                            <input
+                              type="radio"
+                              name="ipp-project-sync-mode"
+                              value={opt.id}
+                              checked={isSelected}
+                              disabled={isSaving}
+                              onChange={() => setProjectSyncMode(opt.id)}
+                              className="mt-0.5 text-[#D9232E] focus:ring-[#D9232E]/25"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-semibold text-slate-900">
+                                  {opt.title}
+                                </span>
+                                <span className="text-[10px] font-semibold text-slate-500 tabular-nums">
+                                  · {opt.badge}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                                {opt.desc}
+                              </p>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    {reconcileReport.staleGhostCount > 0 && projectSyncMode !== 'sync-selected' && (
+                      <div className="rounded-lg border border-amber-200/90 bg-amber-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900">
+                        <span className="flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>
+                            Terdeteksi <strong>{reconcileReport.staleGhostCount}</strong> proyek sisa/duplikat impor lama di Project Hub yang tidak ada di IPP terbaru.
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleMarkAllStaleGhosts}
+                          data-testid="import-ipp-mark-stale-btn"
+                          className="px-2.5 py-1 rounded-md bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 transition-colors cursor-pointer shrink-0"
+                        >
+                          Tandai untuk dibersihkan
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Akumulasi 12 bulan
-                  </div>
-                </div>
-              </div>
+
+                  {/* Expandable Discrepancy List */}
+                  {isReconcileExpanded && (
+                    <div className="p-3.5 space-y-2.5 bg-slate-50/40">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {(
+                            [
+                              {
+                                id: 'all-diffs' as ReconcileFilterTab,
+                                label: `Semua Selisih (${reconcileReport.mismatchCount + reconcileReport.onlyInIppCount + reconcileReport.onlyInHubCount})`,
+                              },
+                              {
+                                id: 'field-mismatch' as ReconcileFilterTab,
+                                label: `Beda Data (${reconcileReport.mismatchCount})`,
+                              },
+                              {
+                                id: 'only-in-ipp' as ReconcileFilterTab,
+                                label: `Hanya di IPP (${reconcileReport.onlyInIppCount})`,
+                              },
+                              {
+                                id: 'only-in-hub' as ReconcileFilterTab,
+                                label: `Hanya di Hub (${reconcileReport.onlyInHubCount})`,
+                              },
+                              {
+                                id: 'synced' as ReconcileFilterTab,
+                                label: `Sinkron (${reconcileReport.syncedCount})`,
+                              },
+                            ] as const
+                          ).map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setReconcileFilter(tab.id)}
+                              className={cn(
+                                'px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer tabular-nums',
+                                reconcileFilter === tab.id
+                                  ? 'bg-slate-900 text-white'
+                                  : 'bg-white border border-slate-200/80 text-slate-600 hover:text-slate-900'
+                              )}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {projectSyncMode === 'sync-selected' && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={handleSelectAllIppDiffs}
+                              className="text-slate-700 hover:text-[#B91C26] font-semibold underline underline-offset-2 cursor-pointer"
+                            >
+                              Centang semua selisih IPP
+                            </button>
+                            {reconcileReport.staleGhostCount > 0 && (
+                              <>
+                                <span className="text-slate-300">·</span>
+                                <button
+                                  type="button"
+                                  onClick={handleMarkAllStaleGhosts}
+                                  className="text-amber-800 hover:text-amber-950 font-semibold underline underline-offset-2 cursor-pointer"
+                                >
+                                  Bersihkan {reconcileReport.staleGhostCount} sisa lama
+                                </button>
+                              </>
+                            )}
+                            <span className="text-slate-300">·</span>
+                            <button
+                              type="button"
+                              onClick={handleClearAllSyncSelections}
+                              className="text-slate-500 hover:text-slate-800 font-medium cursor-pointer"
+                            >
+                              Kosongkan
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {filteredReconcileItems.length === 0 ? (
+                        <div className="rounded-lg border border-slate-200/70 bg-white px-3.5 py-4 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                          <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                          <span>
+                            {reconcileFilter === 'all-diffs'
+                              ? 'Tidak ada selisih proyek antara file Excel IPP dan Project Hub.'
+                              : 'Tidak ada item pada kategori filter ini.'}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="max-h-60 overflow-y-auto divide-y divide-slate-200/75 rounded-lg border border-slate-200/80 bg-white">
+                          {filteredReconcileItems.map((item) => {
+                            const proj = item.ippProject || item.hubProject!;
+                            const isIncomingChecked = item.ippProject
+                              ? selectedIncomingIds.has(item.ippProject.id)
+                              : false;
+                            const isHubCleanupChecked = item.hubProject
+                              ? item.canDeleteFromHub
+                                ? removeHubIds.has(item.hubProject.id)
+                                : excludeHubIds.has(item.hubProject.id)
+                              : false;
+                            const linkedHubId = item.ippProject ? hubLinkMap[item.ippProject.id] || '' : '';
+
+                            return (
+                              <div
+                                key={item.key}
+                                className="px-3 py-2.5 flex items-start justify-between gap-3 text-xs"
+                              >
+                                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                  {projectSyncMode === 'sync-selected' && item.status !== 'synced' && (
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Pilih aksi sinkronisasi untuk ${proj.namaProject}`}
+                                      checked={
+                                        item.status === 'only-in-hub'
+                                          ? isHubCleanupChecked
+                                          : isIncomingChecked
+                                      }
+                                      onChange={() => {
+                                        if (item.status === 'only-in-hub') {
+                                          toggleHubRemoval(item);
+                                        } else if (item.ippProject) {
+                                          toggleIncomingSelected(item.ippProject.id);
+                                        }
+                                      }}
+                                      className="mt-0.5 rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E]/25 cursor-pointer"
+                                    />
+                                  )}
+
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                      <span className="font-semibold text-slate-900 break-words">
+                                        {proj.namaProject}
+                                      </span>
+                                      <span className="text-[11px] text-slate-500 tabular-nums">
+                                        {getMonthShortLabel(proj)}
+                                      </span>
+                                      {item.status === 'field-mismatch' && (
+                                        <span className="text-[10.5px] font-semibold text-amber-700">
+                                          · Beda Data
+                                        </span>
+                                      )}
+                                      {item.status === 'only-in-ipp' && (
+                                        <span className="text-[10.5px] font-semibold text-[#B91C26]">
+                                          · Hanya di Excel IPP
+                                        </span>
+                                      )}
+                                      {item.status === 'only-in-hub' && (
+                                        <span className="text-[10.5px] font-semibold text-slate-600">
+                                          · Hanya di Project Hub
+                                          {item.isStaleIppGhost ? ' (Indikasi sisa impor lama)' : ''}
+                                        </span>
+                                      )}
+                                      {item.status === 'synced' && (
+                                        <span className="text-[10.5px] font-semibold text-emerald-700">
+                                          · Sinkron
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {item.diffs.length > 0 && (
+                                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 tabular-nums">
+                                        {item.diffs.map((d) => (
+                                          <span key={d.field}>
+                                            <span className="font-medium text-slate-500">{d.label}:</span>{' '}
+                                            <span className="text-slate-700">Hub {d.hubValue}</span>{' '}
+                                            <span className="text-slate-400">→</span>{' '}
+                                            <span className="font-semibold text-slate-900">IPP {d.ippValue}</span>
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+
+                                    {item.status === 'only-in-ipp' && item.ippProject && item.fuzzyCandidates.length > 0 && (
+                                      <div className="pt-0.5 flex flex-wrap items-center gap-2">
+                                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                                          <Link2 className="w-3 h-3 text-slate-400" />
+                                          Proyek mirip di Hub:
+                                        </span>
+                                        <select
+                                          aria-label={`Tautkan ${item.ippProject.namaProject} ke proyek di Project Hub`}
+                                          value={linkedHubId}
+                                          onChange={(e) =>
+                                            handleLinkCandidateChange(item.ippProject!.id, e.target.value)
+                                          }
+                                          className="max-w-full sm:max-w-md px-2 py-1 rounded-md border border-slate-200 bg-slate-50 text-[11px] text-slate-800 focus:outline-none focus:border-[#D9232E]"
+                                        >
+                                          <option value="">
+                                            Buat baru (jangan tautkan ke proyek existing)
+                                          </option>
+                                          {item.fuzzyCandidates.map((cand) => (
+                                            <option key={cand.hubProjectId} value={cand.hubProjectId}>
+                                              Tautkan ({cand.similarityPct}% mirip · {cand.month}): {cand.namaProject}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    )}
+
+                                    {item.status === 'only-in-hub' && item.hubProject && (
+                                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
+                                        <span>
+                                          Kode: {item.hubProject.kodeProject || item.hubProject.id} · Status:{' '}
+                                          {getEffectiveProjectStatus(item.hubProject)}
+                                        </span>
+                                        {projectSyncMode === 'sync-selected' && (
+                                          <span className="inline-flex items-center gap-1 font-medium text-slate-700">
+                                            <Trash2 className="w-3 h-3 text-slate-400" />
+                                            {item.canDeleteFromHub
+                                              ? isHubCleanupChecked
+                                                ? 'Akan dihapus dari Project Hub'
+                                                : 'Centang untuk hapus sisa impor lama'
+                                              : isHubCleanupChecked
+                                              ? 'Akan dikeluarkan dari KPI PIC ini saja (tetap di Hub)'
+                                              : 'Centang untuk keluarkan dari KPI PIC ini saja'}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
 
               {/* Behavior Option */}
               <div className="rounded-lg border border-slate-200/80 bg-slate-50/60 px-3.5 py-2.5 flex items-center justify-between gap-3">
-                {canEditBehavior ? (
+                {effectiveCanEditBehavior ? (
                   <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
@@ -652,7 +1593,9 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                   <div className="flex items-center gap-2 text-xs text-slate-600">
                     <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                     <span>
-                      Nilai Behavior Review (20%) dijaga tetap sesuai otorisasi Manager / Section Head.
+                      {isSHSelfImport
+                        ? 'Nilai Behavior Review Section Head (20%) hanya dapat diubah oleh Manager R&D.'
+                        : 'Nilai Behavior Review (20%) dijaga tetap sesuai otorisasi Manager / Section Head.'}
                     </span>
                   </div>
                 )}
@@ -660,12 +1603,20 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
 
               {/* 12-Month Scorecard Verification Table */}
               <div className="rounded-lg border border-slate-200/80 bg-white overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-slate-200/80 flex items-center justify-between gap-2 bg-slate-50/70">
+                <div className="px-4 py-2.5 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
                   <span className="text-xs font-semibold text-slate-800">
                     Verifikasi Scorecard Bulanan (Excel vs Proyeksi Aplikasi)
                   </span>
                   {previewStats.activeMonthsWithExcelCount > 0 && (
-                    <span className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                    <span
+                      data-testid="import-ipp-aligned-count"
+                      className={cn(
+                        'text-[11px] font-semibold tabular-nums',
+                        previewStats.alignedCount === previewStats.activeMonthsWithExcelCount
+                          ? 'text-emerald-700'
+                          : 'text-amber-700'
+                      )}
+                    >
                       {previewStats.alignedCount}/{previewStats.activeMonthsWithExcelCount} bulan sinkron
                     </span>
                   )}
@@ -686,33 +1637,49 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                     </thead>
                     <tbody className="divide-y divide-slate-100 tabular-nums">
                       {previewStats.comparisonRows.map((row) => (
-                        <tr key={row.month} className="hover:bg-slate-50/60">
-                          <td className="py-1.5 px-3 font-medium text-slate-800">{row.month}</td>
-                          <td className="py-1.5 px-2.5 text-right text-slate-600">
-                            {row.projectCount}
-                          </td>
-                          <td className="py-1.5 px-2.5 text-right text-slate-700">
-                            {row.excelScore !== null ? row.excelScore.toFixed(2) : '—'}
-                          </td>
-                          <td className="py-1.5 px-2.5 text-right font-semibold text-slate-900">
-                            {row.appScore.toFixed(2)}
-                          </td>
-                          <td className="py-1.5 px-3 text-right">
-                            {row.diff === null ? (
-                              <span className="text-slate-400">—</span>
-                            ) : Math.abs(row.diff) <= 0.15 ? (
-                              <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                {row.diff === 0 ? '0.00' : `${row.diff > 0 ? '+' : ''}${row.diff.toFixed(2)}`}
-                              </span>
-                            ) : (
-                              <span className="text-amber-700 font-semibold">
-                                {row.diff > 0 ? '+' : ''}
-                                {row.diff.toFixed(2)}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
+                        <React.Fragment key={row.month}>
+                          {importScope === 'section-head' && row.month === 'Jan' && (
+                            <tr className="bg-slate-50/90 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                              <td colSpan={5} className="py-1.5 px-3">
+                                Semester 1 (Jan–Jun)
+                              </td>
+                            </tr>
+                          )}
+                          {importScope === 'section-head' && row.month === 'Jul' && (
+                            <tr className="bg-[#FEF2F2]/70 text-[10.5px] font-semibold uppercase tracking-wider text-[#B91C26]">
+                              <td colSpan={5} className="py-1.5 px-3">
+                                Semester 2 (Jul–Des · Reset Akumulasi Juli)
+                              </td>
+                            </tr>
+                          )}
+                          <tr className="hover:bg-slate-50/60">
+                            <td className="py-1.5 px-3 font-medium text-slate-800">{row.month}</td>
+                            <td className="py-1.5 px-2.5 text-right text-slate-600">
+                              {row.projectCount}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-right text-slate-700">
+                              {row.excelScore !== null ? row.excelScore.toFixed(2) : '—'}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-right font-semibold text-slate-900">
+                              {row.appScore.toFixed(2)}
+                            </td>
+                            <td className="py-1.5 px-3 text-right">
+                              {row.diff === null ? (
+                                <span className="text-slate-400">—</span>
+                              ) : row.isAligned ? (
+                                <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  {row.diff === 0 ? '0.00' : `${row.diff > 0 ? '+' : ''}${row.diff.toFixed(2)}`}
+                                </span>
+                              ) : (
+                                <span className="text-amber-700 font-semibold">
+                                  {row.diff > 0 ? '+' : ''}
+                                  {row.diff.toFixed(2)}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        </React.Fragment>
                       ))}
                     </tbody>
                   </table>
@@ -720,12 +1687,12 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
               </div>
 
               {/* Transparent Advisories */}
-              {parsed.warnings.length > 0 && (
+              {activeWarnings.length > 0 && (
                 <div className="rounded-lg border border-slate-200/80 bg-slate-50/50 px-3.5 py-2.5 space-y-1.5">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     Catatan Import
                   </div>
-                  {parsed.warnings.map((w, idx) => (
+                  {activeWarnings.map((w, idx) => (
                     <div
                       key={`${w.code}-${idx}`}
                       className="flex items-start gap-2 text-xs text-slate-600"
@@ -741,9 +1708,9 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-200/80 bg-slate-50/60 flex items-center justify-between gap-3 shrink-0">
-          <span className="text-[11px] text-slate-500">
-            Proyek On-Going & data PIC lain tetap aman dan tidak akan terhapus.
+        <div className="px-5 py-3.5 border-t border-slate-200/80 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <span className="text-[11px] text-slate-600">
+            {footerNoticeText}
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -757,12 +1724,12 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
             <button
               type="button"
               onClick={handleConfirm}
-              disabled={!parsed || isParsing || isSaving}
+              disabled={!hasParsedWorkbook || isParsing || isSaving}
               data-testid="import-ipp-confirm-btn"
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{isSaving ? 'Menyimpan ke Database...' : 'Simpan ke Database'}</span>
+              <span>{confirmButtonLabel}</span>
             </button>
           </div>
         </div>

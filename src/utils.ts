@@ -590,49 +590,67 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
   // 5. Sistem Compliance (IPP 3A rule: evaluate only the 10 designated stages, excluding S9/S11/S12/S14, plus optional PT2)
   let complianceSum = 0;
   let complianceCount = 0;
+  const excelStageIndices = project.ippComplianceStageIndices;
   for (const stageIdx of COMPLIANCE_STAGE_INDICES) {
     if (skippedSteps[stageIdx]) continue;
 
     if (stageIdx === 5) {
       if (project.steps[5]) {
-        const pt1Plan =
-          project.initialTargetDates?.[5] || project.targetDates?.[5] || targetDates[5];
-        const pt1Actual = actualDates[5];
-        if (pt1Plan && pt1Actual) {
-          const diff = diffCalendarDays(pt1Plan, pt1Actual);
+        const explicitPt1 = excelStageIndices?.[5];
+        if (explicitPt1 === 0 || explicitPt1 === 1) {
+          complianceSum += explicitPt1 === 1 ? 100 : 0;
+          complianceCount++;
+        } else {
+          const pt1Plan =
+            project.initialTargetDates?.[5] || project.targetDates?.[5] || targetDates[5];
+          const pt1Actual = actualDates[5];
+          if (pt1Plan && pt1Actual) {
+            const diff = diffCalendarDays(pt1Plan, pt1Actual);
+            if (diff !== null) {
+              complianceSum += diff <= 0 ? 100 : 0;
+              complianceCount++;
+            }
+          }
+        }
+      }
+      if (project.pt2TargetDate && isValidISODate(project.pt2TargetDate)) {
+        if (project.ippCompliancePt2Index === 0 || project.ippCompliancePt2Index === 1) {
+          complianceSum += project.ippCompliancePt2Index === 1 ? 100 : 0;
+          complianceCount++;
+        } else {
+          const pt2Plan = project.pt2TargetDate.slice(0, 10);
+          const lastExtPt2 = (project.extendHistory || [])
+            .map((e) => e.pt2TargetDate)
+            .filter((d): d is string => Boolean(d && isValidISODate(d)))
+            .pop();
+          const pt2Actual = lastExtPt2 ? lastExtPt2.slice(0, 10) : pt2Plan;
+          const diff = diffCalendarDays(pt2Plan, pt2Actual);
           if (diff !== null) {
             complianceSum += diff <= 0 ? 100 : 0;
             complianceCount++;
           }
         }
       }
-      if (project.pt2TargetDate && isValidISODate(project.pt2TargetDate)) {
-        const pt2Plan = project.pt2TargetDate.slice(0, 10);
-        const lastExtPt2 = (project.extendHistory || [])
-          .map((e) => e.pt2TargetDate)
-          .filter((d): d is string => Boolean(d && isValidISODate(d)))
-          .pop();
-        const pt2Actual = lastExtPt2 ? lastExtPt2.slice(0, 10) : pt2Plan;
-        const diff = diffCalendarDays(pt2Plan, pt2Actual);
-        if (diff !== null) {
-          complianceSum += diff <= 0 ? 100 : 0;
-          complianceCount++;
-        }
-      }
       continue;
     }
 
     if (project.steps[stageIdx]) {
-      const planDate =
-        project.initialTargetDates?.[stageIdx] ||
-        project.targetDates?.[stageIdx] ||
-        targetDates[stageIdx];
-      const actDate = actualDates[stageIdx];
-      if (planDate && actDate) {
-        const diff = diffCalendarDays(planDate, actDate);
-        if (diff !== null) {
-          complianceSum += diff <= 0 ? 100 : 0;
-          complianceCount++;
+      const explicitIdx = excelStageIndices?.[stageIdx];
+      if (explicitIdx === 0 || explicitIdx === 1) {
+        complianceSum += explicitIdx === 1 ? 100 : 0;
+        complianceCount++;
+      } else {
+        const planDate =
+          project.initialTargetDates?.[stageIdx] ||
+          project.targetDates?.[stageIdx] ||
+          targetDates[stageIdx];
+        const actDate = actualDates[stageIdx];
+        if (planDate && actDate) {
+          const diff = diffCalendarDays(planDate, actDate);
+          if (diff !== null) {
+            complianceSum += diff <= 0 ? 100 : 0;
+            complianceCount++;
+          }
         }
       }
     }

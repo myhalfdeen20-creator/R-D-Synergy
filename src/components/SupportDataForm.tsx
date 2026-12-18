@@ -7,6 +7,8 @@ import {
   UserAccount,
   CostTrialEntry,
   CostTrialMaterial,
+  Role,
+  WorkSection,
 } from '../types';
 import {
   cn,
@@ -31,8 +33,12 @@ import {
   RefreshCw,
   Upload,
 } from 'lucide-react';
-import { formatEmployeeLabel } from '../auth/users';
+import { formatEmployeeLabel, getUserByPicKey } from '../auth/users';
+import { isSectionHeadUser } from '../sectionHeadKpi';
+import { isImpStaffUser } from '../impStaffKpi';
 import { ExportDropdown } from './ExportDropdown';
+import { SectionHeadSupportPanel } from './SectionHeadSupportPanel';
+import { ImpStaffSupportPanel } from './ImpStaffSupportPanel';
 
 interface SupportDataFormProps {
   projects: Project[];
@@ -42,6 +48,7 @@ interface SupportDataFormProps {
   allowedEmployees?: string[];
   defaultEmployee?: string;
   canEditBehavior?: boolean;
+  currentUserRole?: Role;
   initialEmployee?: string;
   initialMonth?: string;
   onConsumeInitialTarget?: () => void;
@@ -61,6 +68,8 @@ const BEHAVIOR_FIELDS: { key: keyof BehaviorScores; label: string }[] = [
 ];
 
 function buildEmptyMonthData(existing?: MonthData): MonthData {
+  const existingSH = existing?.sectionHead;
+  const existingImp = existing?.impStaff;
   return {
     kaizenEntries: existing?.kaizenEntries ? existing.kaizenEntries.map((k) => ({ ...k })) : [],
     slaEntries: existing?.slaEntries ? existing.slaEntries.map((s) => ({ ...s })) : [],
@@ -75,6 +84,48 @@ function buildEmptyMonthData(existing?: MonthData): MonthData {
           materials: (ct.materials || []).map((m) => ({ ...m })),
         }))
       : [],
+    ...(existingSH
+      ? {
+          sectionHead: {
+            ...existingSH,
+            ...(existingSH.disciplinaryEntries
+              ? {
+                  disciplinaryEntries: existingSH.disciplinaryEntries.map((d) => ({ ...d })),
+                }
+              : {}),
+            ...(existingSH.projectCostItems
+              ? { projectCostItems: existingSH.projectCostItems.map((c) => ({ ...c })) }
+              : {}),
+            ...(existingSH.reportingSkillEntries
+              ? {
+                  reportingSkillEntries: existingSH.reportingSkillEntries.map((r) => ({ ...r })),
+                }
+              : {}),
+            ...(existingSH.alignmentEntries
+              ? { alignmentEntries: existingSH.alignmentEntries.map((a) => ({ ...a })) }
+              : {}),
+          },
+        }
+      : {}),
+    ...(existingImp
+      ? {
+          impStaff: {
+            ...existingImp,
+            ...(existingImp.sensoryEntries
+              ? { sensoryEntries: existingImp.sensoryEntries.map((s) => ({ ...s })) }
+              : {}),
+            ...(existingImp.reportAccuracyEntries
+              ? { reportAccuracyEntries: existingImp.reportAccuracyEntries.map((r) => ({ ...r })) }
+              : {}),
+          },
+        }
+      : {}),
+    ...(Array.isArray(existing?.kpiSnapshotProjects)
+      ? { kpiSnapshotProjects: existing.kpiSnapshotProjects.map((p) => ({ ...p })) }
+      : {}),
+    ...(existing?.kpiSnapshotMeta
+      ? { kpiSnapshotMeta: { ...existing.kpiSnapshotMeta } }
+      : {}),
   };
 }
 
@@ -87,10 +138,32 @@ function monthHasSavedData(data?: MonthData): boolean {
       ct.projectName.trim().length > 0 ||
       (ct.materials || []).some((m) => m.name.trim().length > 0 || (m.totalPrice || 0) > 0)
   ).length;
+  const sh = data.sectionHead;
+  const hasSHData = Boolean(
+    sh &&
+      ((sh.disciplinaryEntries && sh.disciplinaryEntries.length > 0) ||
+        (sh.projectCostItems && sh.projectCostItems.length > 0) ||
+        (sh.reportingSkillEntries && sh.reportingSkillEntries.length > 0) ||
+        (sh.alignmentEntries && sh.alignmentEntries.length > 0) ||
+        sh.docScoreOverride !== undefined ||
+        sh.alignmentScoreOverride !== undefined ||
+        sh.improvementActualOverride !== undefined ||
+        sh.headcountWeightOverride !== undefined ||
+        sh.stdProductivityOverride !== undefined)
+  );
+  const imp = data.impStaff;
+  const hasImpData = Boolean(
+    imp &&
+      ((imp.sensoryEntries && imp.sensoryEntries.length > 0) ||
+        (imp.reportAccuracyEntries && imp.reportAccuracyEntries.length > 0) ||
+        (typeof imp.docAuditScore === 'number' && Number.isFinite(imp.docAuditScore)))
+  );
   return (
     validKaizen > 0 ||
     validSla > 0 ||
     validCostTrials > 0 ||
+    hasSHData ||
+    hasImpData ||
     (data.docScore || 0) > 0 ||
     Object.values(data.behavior || {}).some((v) => v > 0)
   );
@@ -121,6 +194,7 @@ export function SupportDataForm({
   allowedEmployees,
   defaultEmployee,
   canEditBehavior = true,
+  currentUserRole,
   initialEmployee,
   initialMonth,
   onConsumeInitialTarget,
@@ -210,6 +284,15 @@ export function SupportDataForm({
     selectedEmployee && employees.includes(selectedEmployee)
       ? selectedEmployee
       : fallbackEmployee;
+
+  const activeUserAccount = useMemo(
+    () => getUserByPicKey(activeEmployee, teamUsers),
+    [activeEmployee, teamUsers]
+  );
+  const isActiveSectionHead = isSectionHeadUser(activeUserAccount);
+  const isActiveImpStaff = isImpStaffUser(activeUserAccount);
+  const effectiveCanEditBehavior =
+    canEditBehavior && !(currentUserRole === 'Section Head' && isActiveSectionHead);
 
   const savedData = useMemo(
     () =>
@@ -416,10 +499,31 @@ export function SupportDataForm({
     const hasEmptyCostTrialProject = (draftData.costTrials || []).some(
       (ct) => !ct.projectName.trim()
     );
-    if (hasEmptyKaizen || hasEmptySla || hasEmptyCostTrialProject) {
+    const hasEmptySHCost = (draftData.sectionHead?.projectCostItems || []).some(
+      (c) => !c.projectName.trim()
+    );
+    const hasEmptySHReport = (draftData.sectionHead?.reportingSkillEntries || []).some(
+      (r) => !r.title.trim()
+    );
+    const hasEmptySHAlign = (draftData.sectionHead?.alignmentEntries || []).some(
+      (a) => !a.label.trim()
+    );
+
+    if (
+      hasEmptyKaizen ||
+      hasEmptySla ||
+      hasEmptyCostTrialProject ||
+      hasEmptySHCost ||
+      hasEmptySHReport ||
+      hasEmptySHAlign
+    ) {
       setValidationError(
-        hasEmptyCostTrialProject
-          ? 'Nama proyek wajib diisi untuk setiap entri Cost Trial sebelum menyimpan (atau hapus entri yang kosong).'
+        hasEmptyCostTrialProject || hasEmptySHCost
+          ? 'Nama proyek wajib diisi untuk setiap entri Cost sebelum menyimpan (atau hapus entri yang kosong).'
+          : hasEmptySHReport
+          ? 'Judul Executive Summary wajib diisi untuk setiap entri Reporting Skill.'
+          : hasEmptySHAlign
+          ? 'Nama indikator wajib diisi untuk setiap entri Penyelarasan Performance.'
           : 'Deskripsi wajib diisi untuk setiap entri Kaizen dan Tugas SLA sebelum menyimpan (atau hapus entri yang kosong).'
       );
       return;
@@ -444,18 +548,98 @@ export function SupportDataForm({
         .filter((m) => m.name.length > 0 || (m.totalPrice || 0) > 0 || (m.note || '').length > 0),
     }));
 
+    const cleanedSH = draftData.sectionHead
+      ? {
+          ...draftData.sectionHead,
+          ...(draftData.sectionHead.disciplinaryEntries
+            ? {
+                disciplinaryEntries: draftData.sectionHead.disciplinaryEntries
+                  .map((d) => ({
+                    ...d,
+                    picKey: d.picKey.trim().toUpperCase(),
+                    memberName: d.memberName.trim(),
+                  }))
+                  .filter((d) => d.picKey || d.memberName),
+              }
+            : {}),
+          ...(draftData.sectionHead.projectCostItems
+            ? {
+                projectCostItems: draftData.sectionHead.projectCostItems.map((c) => ({
+                  ...c,
+                  pic: (c.pic || '').trim().toUpperCase(),
+                  projectName: c.projectName.trim(),
+                  budget: Math.max(0, Math.round(Number(c.budget) || 0)),
+                  actualCost: Math.max(0, Math.round(Number(c.actualCost) || 0)),
+                })),
+              }
+            : {}),
+          ...(draftData.sectionHead.reportingSkillEntries
+            ? {
+                reportingSkillEntries: draftData.sectionHead.reportingSkillEntries.map((r) => ({
+                  ...r,
+                  title: r.title.trim(),
+                  pic: (r.pic || '').trim().toUpperCase(),
+                  periodLabel: (r.periodLabel || '').trim(),
+                })),
+              }
+            : {}),
+          ...(draftData.sectionHead.alignmentEntries
+            ? {
+                alignmentEntries: draftData.sectionHead.alignmentEntries.map((a) => ({
+                  ...a,
+                  label: a.label.trim(),
+                  pic: (a.pic || '').trim().toUpperCase(),
+                })),
+              }
+            : {}),
+        }
+      : undefined;
+
+    const cleanedImp = draftData.impStaff
+      ? {
+          ...draftData.impStaff,
+          ...(draftData.impStaff.sensoryEntries
+            ? {
+                sensoryEntries: draftData.impStaff.sensoryEntries
+                  .filter((s) => s.testName.trim().length > 0)
+                  .map((s) => ({
+                    ...s,
+                    testName: s.testName.trim(),
+                    note: s.note?.trim() || '',
+                  })),
+              }
+            : {}),
+          ...(draftData.impStaff.reportAccuracyEntries
+            ? {
+                reportAccuracyEntries: draftData.impStaff.reportAccuracyEntries
+                  .filter((r) => r.documentName.trim().length > 0)
+                  .map((r) => ({
+                    ...r,
+                    documentName: r.documentName.trim(),
+                    revisions: Math.max(0, Math.round(Number(r.revisions) || 0)),
+                    note: r.note?.trim() || '',
+                  })),
+              }
+            : {}),
+        }
+      : undefined;
+
     const cleanedDraft: MonthData = {
       ...draftData,
       kaizenEntries: draftData.kaizenEntries.map((k) => ({
         ...k,
         desc: k.desc.trim(),
         impact: k.impact.trim(),
+        ...(k.contoh !== undefined ? { contoh: k.contoh.trim() } : {}),
+        ...(k.tujuan !== undefined ? { tujuan: k.tujuan.trim() } : {}),
       })),
       slaEntries: draftData.slaEntries.map((s) => ({
         ...s,
         desc: s.desc.trim(),
       })),
       costTrials: cleanedCostTrials,
+      ...(cleanedSH ? { sectionHead: cleanedSH } : {}),
+      ...(cleanedImp ? { impStaff: cleanedImp } : {}),
     };
 
     setValidationError('');
@@ -760,7 +944,34 @@ export function SupportDataForm({
             </div>
           )}
 
-          {/* Balanced 12-Column Grid (5 cols Scoring & Audit | 7 cols Activities) */}
+          {isActiveSectionHead && activeUserAccount && activeUserAccount.section !== 'All' ? (
+            <SectionHeadSupportPanel
+              activeUser={activeUserAccount}
+              section={activeUserAccount.section as WorkSection}
+              selectedYear={selectedYear}
+              selectedMonth={selectedMonth}
+              projects={projects}
+              manualKPIs={manualKPIs}
+              teamUsers={teamUsers || []}
+              draftData={draftData}
+              canEditBehavior={effectiveCanEditBehavior}
+              onChangeDraft={handleDraftChange}
+              onBehaviorChange={handleBehaviorChange}
+            />
+          ) : (
+            <>
+          {isActiveImpStaff ? (
+            <ImpStaffSupportPanel
+              selectedYear={selectedYear}
+              selectedMonth={selectedMonth}
+              completedProjectsThisMonth={completedProjectsInMonth}
+              draftData={draftData}
+              canEditBehavior={effectiveCanEditBehavior}
+              onChangeDraft={handleDraftChange}
+              onBehaviorChange={handleBehaviorChange}
+            />
+          ) : (
+          /* Balanced 12-Column Grid (5 cols Scoring & Audit | 7 cols Activities) */
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* LEFT COLUMN: Productivity, Documentation Audit & Behavior Review */}
             <div className="lg:col-span-5 space-y-5">
@@ -1065,6 +1276,7 @@ export function SupportDataForm({
               </section>
             </div>
           </div>
+          )}
 
           {/* FULL-WIDTH COST TRIAL SECTION — Clean Flat Expandable Table (Zero Nested Card Clutter) */}
           <section
@@ -1425,6 +1637,8 @@ export function SupportDataForm({
               </div>
             )}
           </section>
+            </>
+          )}
         </div>
       </div>
 

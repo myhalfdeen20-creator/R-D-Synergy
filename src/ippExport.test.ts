@@ -33,7 +33,7 @@ test('resolveIppSummarySheetName adapts sheet name to employee Jabatan safely (<
   assert.equal(resolveIppSummarySheetName(yudi, 'YUDI'), 'Sr Staff');
 
   const melia = getUserByPicKey('MELIA', USER_ACCOUNTS)!;
-  assert.equal(resolveIppSummarySheetName(melia, 'MELIA'), 'MTPP Section Head');
+  assert.equal(resolveIppSummarySheetName(melia, 'MELIA'), 'Machine & Tools SH');
 
   const radit = getUserByPicKey('RADIT', USER_ACCOUNTS)!;
   assert.equal(resolveIppSummarySheetName(radit, 'RADIT'), 'Admin R&D - ADM');

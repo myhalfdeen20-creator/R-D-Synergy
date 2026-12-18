@@ -17,6 +17,16 @@ import {
   resolveIppSummarySheetName,
   selectIppProjects,
 } from '../ippHelpers';
+import {
+  isSectionHeadUser,
+  selectSectionClosedProjects,
+} from '../sectionHeadKpi';
+import {
+  isImpStaffUser,
+  selectImpStaffClosedProjects,
+} from '../impStaffKpi';
+import { resolveEffectiveKPIProjects } from '../ippReconcile';
+import { resolveProjectKpiDate } from '../utils';
 
 interface KPIExportModalProps {
   isOpen: boolean;
@@ -31,10 +41,33 @@ interface KPIExportModalProps {
 
 function getDefaultCutoffMonth(
   projects: Project[],
+  manualKPIs: Record<string, EmployeeSupportData>,
   picKey: string,
-  year: string
+  year: string,
+  teamUsers: UserAccount[]
 ): number {
-  const allCompleted = selectIppProjects(projects, picKey, year, 12);
+  const emp = getUserByPicKey(picKey, teamUsers);
+  const isSH = isSectionHeadUser(emp);
+  const { projects: effProjects } = resolveEffectiveKPIProjects(projects, picKey, manualKPIs, year, {
+    isSectionHead: isSH,
+  });
+  if (isSH && emp && emp.section !== 'All') {
+    const sectionClosed = selectSectionClosedProjects(effProjects, emp.section, year);
+    const months = sectionClosed
+      .map((p) => {
+        const d = resolveProjectKpiDate(p);
+        return d && d.includes('-') ? Number(d.split('-')[1]) : 0;
+      })
+      .filter((m) => m >= 1 && m <= 12);
+    if (months.length > 0) return Math.max(...months);
+  }
+  if (isImpStaffUser(emp)) {
+    const impClosed = selectImpStaffClosedProjects(effProjects, picKey, year, 12);
+    if (impClosed.length > 0) {
+      return Math.max(...impClosed.map((item) => item.monthIndex + 1));
+    }
+  }
+  const allCompleted = selectIppProjects(effProjects, picKey, year, 12);
   if (allCompleted.length > 0) {
     return Math.max(...allCompleted.map((item) => item.completionMonth));
   }
@@ -69,10 +102,10 @@ export function KPIExportModal({
         ? initialEmployee
         : allowedEmployees[0] || '';
     setSelectedPic(nextPic);
-    setUpToMonth(getDefaultCutoffMonth(projects, nextPic, resolvedYear));
+    setUpToMonth(getDefaultCutoffMonth(projects, manualKPIs, nextPic, resolvedYear, teamUsers));
     setExportError('');
     setExportedFile('');
-  }, [isOpen, initialEmployee, allowedEmployees, projects, resolvedYear]);
+  }, [isOpen, initialEmployee, allowedEmployees, projects, manualKPIs, resolvedYear, teamUsers]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -91,9 +124,25 @@ export function KPIExportModal({
     [selectedPic, teamUsers]
   );
 
+  const isSectionHead = isSectionHeadUser(activeEmployee);
+  const isImpStaff = isImpStaffUser(activeEmployee);
+
+  const { projects: effectiveProjects, snapshotInfo } = useMemo(
+    () =>
+      resolveEffectiveKPIProjects(projects, selectedPic, manualKPIs, resolvedYear, {
+        isSectionHead,
+      }),
+    [projects, selectedPic, manualKPIs, resolvedYear, isSectionHead]
+  );
+
   const summarySheetName = useMemo(
-    () => resolveIppSummarySheetName(activeEmployee, selectedPic),
-    [activeEmployee, selectedPic]
+    () =>
+      isSectionHead
+        ? 'SH'
+        : isImpStaff
+        ? `IPP Sr Staff ${resolvedYear}`
+        : resolveIppSummarySheetName(activeEmployee, selectedPic),
+    [isSectionHead, isImpStaff, resolvedYear, activeEmployee, selectedPic]
   );
 
   const previewStats = useMemo(() => {
@@ -103,10 +152,72 @@ export function KPIExportModal({
         kaizenCount: 0,
         slaCount: 0,
         costTrialTotal: 0,
+        projectCostCount: 0,
         monthsWithProjects: 0,
       };
     }
-    const ippProjects = selectIppProjects(projects, selectedPic, resolvedYear, upToMonth);
+
+    if (isSectionHead && activeEmployee && activeEmployee.section !== 'All') {
+      const section = activeEmployee.section;
+      const sectionClosed = selectSectionClosedProjects(effectiveProjects, section, resolvedYear).filter(
+        (p) => {
+          const d = resolveProjectKpiDate(p);
+          const m = d && d.includes('-') ? Number(d.split('-')[1]) : 0;
+          return m >= 1 && m <= upToMonth;
+        }
+      );
+      const monthsWithProjects = new Set(
+        sectionClosed
+          .map((p) => {
+            const d = resolveProjectKpiDate(p);
+            return d && d.includes('-') ? Number(d.split('-')[1]) : 0;
+          })
+          .filter((m) => m >= 1 && m <= 12)
+      ).size;
+
+      const memberPics = Array.from(
+        new Set([
+          activeEmployee.picKey.trim().toUpperCase(),
+          ...teamUsers
+            .filter((u) => u.section === section && u.status !== 'inactive')
+            .map((u) => u.picKey.trim().toUpperCase()),
+        ])
+      );
+
+      let kaizenCount = 0;
+      let slaCount = 0;
+      let projectCostCount = 0;
+      let costTrialTotal = 0;
+      for (let m = 1; m <= upToMonth; m++) {
+        const monthKey = MONTHS[m - 1];
+        memberPics.forEach((pk) => {
+          const mData = getMonthSupportData(manualKPIs, pk, resolvedYear, monthKey);
+          if (mData) {
+            kaizenCount += (mData.kaizenEntries || []).filter((k) => k.desc.trim().length > 0).length;
+            slaCount += (mData.slaEntries || []).filter((s) => s.desc.trim().length > 0).length;
+          }
+        });
+        const shMonth = getMonthSupportData(manualKPIs, selectedPic, resolvedYear, monthKey);
+        const costItems = shMonth?.sectionHead?.projectCostItems || [];
+        projectCostCount += costItems.length;
+        costTrialTotal += costItems.reduce((sum, item) => sum + (Number(item.actualCost) || 0), 0);
+      }
+
+      return {
+        completedCount: sectionClosed.length,
+        kaizenCount,
+        slaCount,
+        costTrialTotal,
+        projectCostCount,
+        monthsWithProjects,
+      };
+    }
+
+    const ippProjects = isImpStaff
+      ? selectImpStaffClosedProjects(effectiveProjects, selectedPic, resolvedYear, upToMonth).map((x) => ({
+          completionMonth: x.monthIndex + 1,
+        }))
+      : selectIppProjects(effectiveProjects, selectedPic, resolvedYear, upToMonth);
     const monthsWithProjects = new Set(ippProjects.map((p) => p.completionMonth)).size;
 
     let kaizenCount = 0;
@@ -120,7 +231,7 @@ export function KPIExportModal({
     }
 
     const costTotals = computeMonthlyCostTrialTotals(
-      projects,
+      effectiveProjects,
       manualKPIs,
       selectedPic,
       resolvedYear,
@@ -133,15 +244,16 @@ export function KPIExportModal({
       kaizenCount,
       slaCount,
       costTrialTotal,
+      projectCostCount: 0,
       monthsWithProjects,
     };
-  }, [projects, manualKPIs, selectedPic, resolvedYear, upToMonth]);
+  }, [effectiveProjects, manualKPIs, selectedPic, resolvedYear, upToMonth, isSectionHead, isImpStaff, activeEmployee, teamUsers]);
 
   if (!isOpen) return null;
 
   const handleEmployeeChange = (nextPic: string) => {
     setSelectedPic(nextPic);
-    setUpToMonth(getDefaultCutoffMonth(projects, nextPic, resolvedYear));
+    setUpToMonth(getDefaultCutoffMonth(projects, manualKPIs, nextPic, resolvedYear, teamUsers));
     setExportError('');
     setExportedFile('');
   };
@@ -152,16 +264,43 @@ export function KPIExportModal({
     setExportError('');
     setExportedFile('');
     try {
-      const { exportIPPToExcel } = await import('../ippExport');
-      const filename = await exportIPPToExcel({
-        projects,
-        manualKPIs,
-        picKey: selectedPic,
-        year: resolvedYear,
-        upToMonth,
-        employee: activeEmployee,
-      });
-      setExportedFile(filename);
+      if (isSectionHead && activeEmployee) {
+        const { exportSectionHeadIPPToExcel } = await import('../ippSectionHeadExport');
+        const managerUser = teamUsers.find((u) => u.role === 'Manager R&D' && u.status !== 'inactive');
+        const filename = await exportSectionHeadIPPToExcel({
+          projects: effectiveProjects,
+          manualKPIs,
+          shUser: activeEmployee,
+          year: resolvedYear,
+          upToMonth,
+          teamUsers,
+          managerName: managerUser?.fullName || 'Dyah Ayu Paramitha',
+        });
+        setExportedFile(filename);
+      } else if (isImpStaff) {
+        const { exportImpStaffIPPToExcel } = await import('../ippImpStaffExport');
+        const filename = await exportImpStaffIPPToExcel({
+          projects: effectiveProjects,
+          manualKPIs,
+          picKey: selectedPic,
+          year: resolvedYear,
+          upToMonth,
+          employee: activeEmployee,
+          teamUsers,
+        });
+        setExportedFile(filename);
+      } else {
+        const { exportIPPToExcel } = await import('../ippExport');
+        const filename = await exportIPPToExcel({
+          projects: effectiveProjects,
+          manualKPIs,
+          picKey: selectedPic,
+          year: resolvedYear,
+          upToMonth,
+          employee: activeEmployee,
+        });
+        setExportedFile(filename);
+      }
     } catch (err) {
       setExportError(
         err instanceof Error
@@ -173,13 +312,24 @@ export function KPIExportModal({
     }
   };
 
-  const sheetTabs = [
-    summarySheetName,
-    '1. Quality of MTRI',
-    '2. Productivity & Imp. Level',
-    '3. Maintaining MTRI System Std.',
-    'Cost Trial',
-  ];
+  const sheetTabs = isSectionHead
+    ? ['SH (Scorecard H1 & H2 + Rincian Tim H1 AD:AN & H2 AQ:BA)']
+    : isImpStaff
+    ? [
+        summarySheetName,
+        '1. Quality of PPRI',
+        '2. Productivity & Imp. Level',
+        '3. Maintaining PPRI System Std.',
+        'Cost Trial',
+        'Improvement',
+      ]
+    : [
+        summarySheetName,
+        '1. Quality of MTRI',
+        '2. Productivity & Imp. Level',
+        '3. Maintaining MTRI System Std.',
+        'Cost Trial',
+      ];
 
   return (
     <div
@@ -204,7 +354,11 @@ export function KPIExportModal({
                 Export IPP Achievement Performance
               </h2>
               <p className="text-[11px] text-slate-500">
-                Format resmi 5 sheet dengan rumus Excel aktif &amp; grafik Cost Trial
+                {isSectionHead
+                  ? 'Format resmi 1 sheet SH berdampingan (Scorecard H1 & H2 + Rincian Tim) dengan rumus Excel aktif'
+                  : isImpStaff
+                  ? 'Format resmi 6 sheet IMP PPRI (termasuk tabel Improvement & rumus Excel aktif)'
+                  : 'Format resmi 5 sheet dengan rumus Excel aktif & grafik Cost Trial'}
               </p>
             </div>
           </div>
@@ -337,7 +491,9 @@ export function KPIExportModal({
           {/* Live Data Preview */}
           <div className="grid grid-cols-3 gap-2.5 tabular-nums">
             <div className="p-3 rounded-lg border border-slate-200/80 bg-white">
-              <div className="text-[10.5px] font-medium text-slate-500">Project Completed</div>
+              <div className="text-[10.5px] font-medium text-slate-500">
+                {isSectionHead ? `Project Tim ${activeEmployee?.section}` : 'Project Completed'}
+              </div>
               <div className="text-lg font-bold text-slate-900 mt-0.5">
                 {previewStats.completedCount}
               </div>
@@ -346,26 +502,48 @@ export function KPIExportModal({
               </div>
             </div>
             <div className="p-3 rounded-lg border border-slate-200/80 bg-white">
-              <div className="text-[10.5px] font-medium text-slate-500">Kaizen &amp; SLA</div>
+              <div className="text-[10.5px] font-medium text-slate-500">
+                {isSectionHead ? 'Kaizen & SLA Tim' : 'Kaizen & SLA'}
+              </div>
               <div className="text-lg font-bold text-slate-900 mt-0.5">
                 {previewStats.kaizenCount} / {previewStats.slaCount}
               </div>
-              <div className="text-[10px] text-slate-400">entri tercatat</div>
+              <div className="text-[10px] text-slate-400">
+                {isSectionHead ? 'agregasi section' : 'entri tercatat'}
+              </div>
             </div>
             <div className="p-3 rounded-lg border border-slate-200/80 bg-white">
-              <div className="text-[10.5px] font-medium text-slate-500">Cost Trial</div>
+              <div className="text-[10.5px] font-medium text-slate-500">
+                {isSectionHead ? 'Project Cost (1b)' : 'Cost Trial'}
+              </div>
               <div className="text-sm font-bold text-emerald-700 mt-1 truncate">
                 Rp {previewStats.costTrialTotal.toLocaleString('id-ID')}
               </div>
-              <div className="text-[10px] text-slate-400">termasuk grafik PNG</div>
+              <div className="text-[10px] text-slate-400">
+                {isSectionHead
+                  ? `${previewStats.projectCostCount} item tercatat`
+                  : 'termasuk grafik PNG'}
+              </div>
             </div>
           </div>
 
-          {/* 5-Sheet Structure Overview */}
+          {/* Worksheet Structure Overview */}
           <div className="space-y-1.5">
+            {snapshotInfo.isActive && (
+              <p className="text-[10.5px] text-amber-800 bg-amber-50/80 border border-amber-200/80 rounded-md px-2.5 py-1.5">
+                Export menggunakan <strong>Snapshot KPI aktif</strong> ({snapshotInfo.meta?.totalProjects ?? snapshotInfo.snapshotProjects.length} proyek).
+              </p>
+            )}
+
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
               <Layers className="w-3.5 h-3.5 text-[#D9232E]" />
-              <span>5 Worksheet dalam Workbook (.xlsx):</span>
+              <span>
+                {isSectionHead
+                  ? '1 Worksheet Section Head dalam Workbook (.xlsx):'
+                  : isImpStaff
+                  ? '6 Worksheet IMP PPRI dalam Workbook (.xlsx):'
+                  : '5 Worksheet dalam Workbook (.xlsx):'}
+              </span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {sheetTabs.map((tab) => (

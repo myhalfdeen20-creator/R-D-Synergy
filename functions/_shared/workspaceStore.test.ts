@@ -584,11 +584,13 @@ test('importWorkspaceIPP enforces RBAC, protects Behavior scores for PIC/Staff, 
   assert.equal(forbiddenOtherPic.status, 403);
 
   // 2. PIC / Staff (Yudi) imports own IPP trying to alter Behavior -> server preserves existing Behavior (85)!
+  //    Also verify default mode is KPI-only (0 writes to projects table!)
   const yudiSelfImport = await importWorkspaceIPP(db, {
     bearerToken: yudiToken,
     picKey: 'YUDI',
     year: '2026',
     section: 'MTPP',
+    projectSyncMode: 'sync-selected',
     projects: [
       makeSampleProject({
         id: 'ipp-2026-mtpp-yudi-01-01',
@@ -632,6 +634,7 @@ test('importWorkspaceIPP enforces RBAC, protects Behavior scores for PIC/Staff, 
     picKey: 'YUDI',
     year: '2026',
     section: 'MTPP',
+    projectSyncMode: 'sync-selected',
     projects: [
       makeSampleProject({
         id: 'ipp-2026-mtpp-yudi-01-01',
@@ -663,6 +666,307 @@ test('importWorkspaceIPP enforces RBAC, protects Behavior scores for PIC/Staff, 
   assert.equal(logs.ok, true);
   assert.ok(logs.data?.logs.some((l) => l.actionType === 'ipp_import'));
 });
+
+test('Section Head D1 sync: protects staff/joint projects on importScope=section-head, enforces SH Behavior RBAC, and seeds Melia profile', async () => {
+  const db = createTestDb();
+  const managerLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const meliaLogin = await loginWithPassword(db, { username: 'melia', password: DEFAULT_PASS });
+  const yudiLogin = await loginWithPassword(db, { username: 'yudi', password: DEFAULT_PASS });
+
+  assert.equal(meliaLogin.ok, true);
+  assert.equal(meliaLogin.data!.user.fullName, 'Melia Trirachma Ningtyas');
+  assert.equal(meliaLogin.data!.user.nik, '2150136');
+  assert.equal(meliaLogin.data!.user.title, 'Machine & Tools SH');
+
+  const managerToken = managerLogin.data!.token;
+  const meliaToken = meliaLogin.data!.token;
+  const yudiToken = yudiLogin.data!.token;
+
+  // Seed existing Yudi, Naufal, and Joint MTPP projects in D1
+  await createWorkspaceProject(db, {
+    bearerToken: managerToken,
+    project: makeSampleProject({
+      id: 'p-staff-yudi',
+      kodeProject: 'MTPP26-YUDI-01',
+      namaProject: 'Pan Hard Anodized Yudi',
+      section: 'MTPP',
+      pic: 'YUDI',
+      picKeys: ['YUDI'],
+      status: 'Completed',
+      progress: 100,
+      targetPenyelesaian: '2026-01-18',
+    }),
+  });
+  await createWorkspaceProject(db, {
+    bearerToken: managerToken,
+    project: makeSampleProject({
+      id: 'p-joint-mtpp',
+      kodeProject: 'MTPP26-JOINT-01',
+      namaProject: 'Support Project Quality',
+      section: 'MTPP',
+      pic: 'YUDI, NAUFAL, MELIA',
+      picKeys: ['YUDI', 'NAUFAL', 'MELIA'],
+      status: 'Completed',
+      progress: 100,
+      targetPenyelesaian: '2026-02-27',
+    }),
+  });
+
+  // Manager sets Melia's Behavior score to 90 in Jan
+  await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: managerToken,
+    picKey: 'MELIA',
+    year: '2026',
+    month: 'Jan',
+    section: 'MTPP',
+    data: {
+      kaizenEntries: [],
+      slaEntries: [],
+      docScore: 0,
+      behavior: { resp: 90, pos: 90, exc: 90, compas: 90, team: 90 },
+    },
+  });
+
+  // 1. PIC / Staff (Yudi) is blocked (403) from calling importScope: 'section-head'
+  const staffBlocked = await importWorkspaceIPP(db, {
+    bearerToken: yudiToken,
+    picKey: 'MELIA',
+    year: '2026',
+    section: 'MTPP',
+    importScope: 'section-head',
+    projects: [],
+    months: {},
+  });
+  assert.equal(staffBlocked.ok, false);
+  assert.equal(staffBlocked.status, 403);
+
+  // 2. Section Head (Melia) cannot self-edit her own Behavior via saveWorkspaceEmployeeMonthKPI
+  const shSelfSave = await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: meliaToken,
+    picKey: 'MELIA',
+    year: '2026',
+    month: 'Jan',
+    section: 'MTPP',
+    data: {
+      kaizenEntries: [],
+      slaEntries: [],
+      docScore: 0,
+      behavior: { resp: 100, pos: 100, exc: 100, compas: 100, team: 100 },
+      sectionHead: {
+        projectCostItems: [
+          { id: 'c1', pic: 'YUDI', projectName: 'Sedotan Konyaku', budget: 500000, actualCost: 450000 },
+        ],
+      },
+    },
+  });
+  assert.equal(shSelfSave.ok, true);
+  assert.equal(shSelfSave.data?.doc.months['Jan'].behavior?.resp, 90);
+  assert.equal(shSelfSave.data?.doc.months['Jan'].sectionHead?.projectCostItems?.length, 1);
+
+  // 3. Melia imports SH IPP: even if caller passes a staff project or tries to overwrite Behavior,
+  //    server ignores non-sole-PIC projects, keeps Yudi & Joint projects untouched, and preserves Behavior=90!
+  const shImport = await importWorkspaceIPP(db, {
+    bearerToken: meliaToken,
+    picKey: 'MELIA',
+    year: '2026',
+    section: 'MTPP',
+    importScope: 'section-head',
+    projectSyncMode: 'sync-selected',
+    projects: [
+      makeSampleProject({
+        id: 'p-melia-sole-1',
+        kodeProject: 'MTPP26-MELIA-01',
+        namaProject: 'Perhitungan Nutrition Facts Beverage',
+        section: 'MTPP',
+        pic: 'MELIA',
+        picKeys: ['MELIA'],
+        status: 'Completed',
+        progress: 100,
+        targetPenyelesaian: '2026-03-25',
+      }),
+      makeSampleProject({
+        id: 'p-staff-yudi-tamper',
+        kodeProject: 'MTPP26-YUDI-01',
+        namaProject: 'SHOULD BE IGNORED BY SH IMPORT',
+        section: 'MTPP',
+        pic: 'YUDI',
+        picKeys: ['YUDI'],
+        status: 'Completed',
+        progress: 100,
+        targetPenyelesaian: '2026-01-18',
+      }),
+    ],
+    months: {
+      Jan: {
+        kaizenEntries: [],
+        slaEntries: [],
+        docScore: 0,
+        behavior: { resp: 100, pos: 100, exc: 100, compas: 100, team: 100 },
+        costTrials: [],
+        sectionHead: {
+          projectCostItems: [
+            { id: 'pc-1', pic: 'YUDI', projectName: 'Trial Sedotan', budget: 500000, actualCost: 475000 },
+          ],
+          reportingSkillEntries: [
+            { id: 'rs-1', title: 'Exec Summary Jan-Jun', pic: 'MELIA', periodLabel: 'Jan', revisions: 0, sistematikaOk: true },
+          ],
+          alignmentEntries: [
+            { id: 'al-1', label: 'IPP SH', pic: 'MELIA', targetDay: '5', actualDay: '5' },
+          ],
+        },
+      },
+      Oct: {
+        kaizenEntries: [],
+        slaEntries: [],
+        docScore: 0,
+        behavior: { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 },
+        costTrials: [],
+        sectionHead: {
+          docScoreOverride: 100,
+        },
+      },
+    },
+    preserveExistingBehavior: false,
+    sourceFileName: 'IPP_2150136_MELIA_2026.xlsx',
+  });
+
+  assert.equal(shImport.ok, true);
+  assert.equal(shImport.data?.summary.importScope, 'section-head');
+  assert.equal(shImport.data?.summary.behaviorPreserved, true);
+  assert.equal(shImport.data?.summary.projectsAdded, 1);
+  assert.equal(shImport.data?.summary.shProjectCostCount, 1);
+  assert.equal(shImport.data?.summary.shReportingSkillCount, 1);
+  assert.equal(shImport.data?.summary.shAlignmentCount, 1);
+  assert.equal(shImport.data?.doc.months['Jan'].behavior?.resp, 90);
+  assert.equal(shImport.data?.doc.months['Oct'].sectionHead?.docScoreOverride, 100);
+
+  // Verify Yudi's project and Joint project in D1 are 100% untouched (NOT modified, NOT excluded!)
+  const afterProjects = await listWorkspaceProjects(db, {
+    bearerToken: managerToken,
+    year: '2026',
+  });
+  assert.equal(afterProjects.ok, true);
+  const yudiProj = afterProjects.data!.projects.find((p) => p.id === 'p-staff-yudi');
+  const jointProj = afterProjects.data!.projects.find((p) => p.id === 'p-joint-mtpp');
+  const meliaProj = afterProjects.data!.projects.find((p) => p.namaProject === 'Perhitungan Nutrition Facts Beverage');
+  assert.ok(yudiProj, 'Yudi project must still exist');
+  assert.equal(yudiProj.namaProject, 'Pan Hard Anodized Yudi');
+  assert.equal(yudiProj.ippExcludedPics?.length || 0, 0);
+  assert.ok(jointProj, 'Joint project must still exist');
+  assert.equal(jointProj.ippExcludedPics?.length || 0, 0);
+  assert.ok(meliaProj, 'Melia sole-PIC project must be added');
+
+  const logs = await listWorkspaceActivityLogs(db, { bearerToken: managerToken, limit: 10 });
+  assert.ok(logs.data?.logs.some((l) => l.actionType === 'ipp_sh_import'));
+});
+
+test('importWorkspaceIPP defaults to safe kpi-only (0 Project Hub writes) and supports isolated kpi-snapshot without touching projects table', async () => {
+  const db = createTestDb();
+  const managerLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const managerToken = managerLogin.data!.token;
+
+  const beforeProjects = await listWorkspaceProjects(db, {
+    bearerToken: managerToken,
+    year: '2026',
+  });
+  const initialCount = beforeProjects.data!.projects.length;
+
+  // 1. Default call (omitting projectSyncMode) -> MUST default to 'kpi-only' with 0 Hub writes
+  const defaultRes = await importWorkspaceIPP(db, {
+    bearerToken: managerToken,
+    picKey: 'YUDI',
+    year: '2026',
+    section: 'MTPP',
+    projects: [
+      makeSampleProject({
+        id: 'ipp-should-not-write-1',
+        kodeProject: 'MTPP26-NO-WRITE-1',
+        namaProject: 'Should Not Write To Hub',
+        pic: 'YUDI',
+        picKeys: ['YUDI'],
+        status: 'Completed',
+        progress: 100,
+        targetPenyelesaian: '2026-01-20',
+      }),
+    ],
+    months: {
+      Jan: {
+        kaizenEntries: [{ id: 'k-safe', desc: 'Kaizen Safe', impact: '' }],
+        slaEntries: [],
+        docScore: 100,
+        behavior: { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 },
+        costTrials: [],
+      },
+    },
+    sourceFileName: 'IPP_YUDI_SAFE.xlsx',
+  });
+
+  assert.equal(defaultRes.ok, true);
+  assert.equal(defaultRes.data?.summary.projectSyncMode, 'kpi-only');
+  assert.equal(defaultRes.data?.summary.projectsAdded, 0);
+  assert.equal(defaultRes.data?.summary.projectsUpdated, 0);
+
+  const afterDefault = await listWorkspaceProjects(db, {
+    bearerToken: managerToken,
+    year: '2026',
+  });
+  assert.equal(afterDefault.data!.projects.length, initialCount);
+  assert.equal(
+    afterDefault.data!.projects.some((p) => p.id === 'ipp-should-not-write-1'),
+    false
+  );
+
+  // 2. kpi-snapshot mode -> still 0 Hub writes, but saves isolated snapshot inside kpi_yearly.months_json
+  const snapRes = await importWorkspaceIPP(db, {
+    bearerToken: managerToken,
+    picKey: 'YUDI',
+    year: '2026',
+    section: 'MTPP',
+    projectSyncMode: 'kpi-snapshot',
+    projects: [
+      makeSampleProject({
+        id: 'ipp-snapshot-only-1',
+        kodeProject: 'MTPP26-SNAP-1',
+        namaProject: 'Snapshot Only Project',
+        pic: 'YUDI',
+        picKeys: ['YUDI'],
+        status: 'Completed',
+        progress: 100,
+        ippMonth: '2026-02',
+        targetPenyelesaian: '2026-02-18',
+      }),
+    ],
+    months: {
+      Feb: {
+        kaizenEntries: [{ id: 'k-snap', desc: 'Kaizen Snap', impact: '' }],
+        slaEntries: [],
+        docScore: 100,
+        behavior: { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 },
+        costTrials: [],
+      },
+    },
+    sourceFileName: 'IPP_YUDI_SNAP.xlsx',
+  });
+
+  assert.equal(snapRes.ok, true);
+  assert.equal(snapRes.data?.summary.projectSyncMode, 'kpi-snapshot');
+  assert.equal(snapRes.data?.summary.projectsAdded, 0);
+  assert.equal(snapRes.data?.summary.snapshotProjectCount, 1);
+  assert.equal(snapRes.data?.doc.months['Jan'].kpiSnapshotMeta?.totalProjects, 1);
+  assert.equal(snapRes.data?.doc.months['Feb'].kpiSnapshotProjects?.length, 1);
+
+  const afterSnap = await listWorkspaceProjects(db, {
+    bearerToken: managerToken,
+    year: '2026',
+  });
+  assert.equal(afterSnap.data!.projects.length, initialCount);
+  assert.equal(
+    afterSnap.data!.projects.some((p) => p.id === 'ipp-snapshot-only-1'),
+    false
+  );
+});
+
+
 
 
 

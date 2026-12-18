@@ -25,13 +25,16 @@ import {
 } from './types';
 import { ExcelImportMode } from './excelImport';
 import {
+  MONTHS,
   buildYearlyBackup,
   calculateOverallSLACompliance,
   filterManualKPIsForEmployees,
   getEffectiveProjectStatus,
   getMasterPICs,
+  getMonthSupportData,
   getSupportMonthKey,
 } from './utils';
+import { stripKPISnapshotFromMonths } from './ippReconcile';
 import {
   buildActiveBellAlerts,
   classifySheetGroup,
@@ -1257,6 +1260,58 @@ export default function App() {
     }
   };
 
+  const handleClearKPISnapshot = async (picKey: string, year: string) => {
+    if (!currentUser || !picKey || !/^\d{4}$/.test(year)) return;
+    try {
+      setOperationError(null);
+      const cleanPic = picKey.trim().toUpperCase();
+      const matchedUser = teamUsers.find((u) => u.picKey.trim().toUpperCase() === cleanPic);
+      const section: WorkSection =
+        matchedUser && matchedUser.section !== 'All'
+          ? (matchedUser.section as WorkSection)
+          : currentUser.section !== 'All'
+          ? (currentUser.section as WorkSection)
+          : 'MTPP';
+      const existingMonths: Record<string, MonthData> = {};
+      MONTHS.forEach((m) => {
+        const cur = getMonthSupportData(manualKPIs, cleanPic, year, m);
+        existingMonths[m] = cur || { kaizenEntries: [], slaEntries: [], docScore: 0 };
+      });
+      const strippedMonths = stripKPISnapshotFromMonths(existingMonths);
+      await dataStore.importIPPData({
+        picKey: cleanPic,
+        year,
+        section,
+        importScope:
+          matchedUser?.role === 'Section Head'
+            ? 'section-head'
+            : section === 'IMP'
+            ? 'imp-staff'
+            : 'staff',
+        projectSyncMode: 'kpi-only',
+        projects: [],
+        months: strippedMonths,
+        preserveExistingBehavior: true,
+      });
+      invalidateYearCacheEntry(year);
+      const { scopedProjects, scopedKPIs, yearsMeta } = await loadScopedYearData(
+        currentUser,
+        year
+      );
+      syncYearCache(year, scopedProjects, scopedKPIs);
+      setProjects(scopedProjects);
+      setManualKPIs(scopedKPIs);
+      applyYearsMetadata(yearsMeta);
+      notifyWorkspaceMutated(['kpis']);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengembalikan sumber data KPI ke Project Hub.';
+      setOperationError(msg);
+    }
+  };
+
   // Dynamic lazy import keeps exceljs & jspdf out of the initial bundle
   const handleExport = async (format: 'excel' | 'pdf') => {
     if (!currentUser) return;
@@ -1614,6 +1669,7 @@ export default function App() {
               allowedEmployees={visibleKPIEmployees}
               defaultEmployee={selectedKPIEmployee || defaultKPIEmployee}
               canEditBehavior={permissions.canEditBehaviorScore}
+              currentUserRole={currentUser.role}
               onUpdate={handleSaveSupportData}
               initialEmployee={supportTarget?.emp}
               initialMonth={supportTarget?.month}
@@ -1647,6 +1703,7 @@ export default function App() {
               teamUsers={teamUsers}
               onOpenIPPExport={() => setIsKPIExportModalOpen(true)}
               onOpenIPPImport={() => setIsImportIPPModalOpen(true)}
+              onClearKPISnapshot={handleClearKPISnapshot}
               onExport={handleExport}
               isExporting={isExporting}
             />

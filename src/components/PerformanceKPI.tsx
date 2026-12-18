@@ -1,8 +1,13 @@
 import React, { useMemo, useEffect, useRef, useState, useCallback } from 'react';
-import { ChevronLeft, ChevronRight, Upload } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Layers, RotateCcw, Upload } from 'lucide-react';
 import { Project, EmployeeSupportData, UserAccount } from '../types';
 import { buildCumulativeMonthlyKPI, cn, getMasterPICs, MONTHS } from '../utils';
-import { formatEmployeeLabel } from '../auth/users';
+import { formatEmployeeLabel, getUserByPicKey } from '../auth/users';
+import { isSectionHeadUser } from '../sectionHeadKpi';
+import { isImpStaffUser } from '../impStaffKpi';
+import { resolveEffectiveKPIProjects } from '../ippReconcile';
+import { SectionHeadPerformanceView } from './SectionHeadPerformanceView';
+import { ImpStaffPerformanceView } from './ImpStaffPerformanceView';
 import { ExportDropdown, ExportDropdownItem } from './ExportDropdown';
 import {
   KPIPeriodRange,
@@ -23,6 +28,7 @@ interface PerformanceKPIProps {
   teamUsers?: UserAccount[];
   onOpenIPPExport?: () => void;
   onOpenIPPImport?: () => void;
+  onClearKPISnapshot?: (picKey: string, year: string) => void | Promise<void>;
   onExport?: (format: 'excel' | 'pdf') => void;
   isExporting?: boolean;
 }
@@ -154,9 +160,11 @@ export function PerformanceKPI({
   teamUsers,
   onOpenIPPExport,
   onOpenIPPImport,
+  onClearKPISnapshot,
   onExport,
   isExporting = false,
 }: PerformanceKPIProps) {
+  const [isClearingSnapshot, setIsClearingSnapshot] = useState(false);
   const currentMonthIdx = new Date().getMonth();
   const currentMonthName = MONTHS[currentMonthIdx] || 'Jan';
 
@@ -205,9 +213,35 @@ export function PerformanceKPI({
       ? selectedEmployee
       : smartDefaultEmployee || employees[0] || '';
 
+  const activeUserAccount = useMemo(
+    () => (activeEmployee ? getUserByPicKey(activeEmployee, teamUsers) : undefined),
+    [activeEmployee, teamUsers]
+  );
+
+  const isActiveSectionHead = isSectionHeadUser(activeUserAccount);
+  const isActiveImpStaff = isImpStaffUser(activeUserAccount);
+
+  const { projects: effectiveProjects, snapshotInfo } = useMemo(
+    () =>
+      resolveEffectiveKPIProjects(projects, activeEmployee, manualKPIs, selectedYear, {
+        isSectionHead: isActiveSectionHead,
+      }),
+    [projects, activeEmployee, manualKPIs, selectedYear, isActiveSectionHead]
+  );
+
   const dataByMonth = useMemo(() => {
-    return buildCumulativeMonthlyKPI(projects, activeEmployee, manualKPIs, selectedYear);
-  }, [projects, activeEmployee, manualKPIs, selectedYear]);
+    return buildCumulativeMonthlyKPI(effectiveProjects, activeEmployee, manualKPIs, selectedYear);
+  }, [effectiveProjects, activeEmployee, manualKPIs, selectedYear]);
+
+  const handleClearSnapshot = async () => {
+    if (!onClearKPISnapshot || !activeEmployee || selectedYear === 'All' || isClearingSnapshot) return;
+    setIsClearingSnapshot(true);
+    try {
+      await onClearKPISnapshot(activeEmployee, selectedYear);
+    } finally {
+      setIsClearingSnapshot(false);
+    }
+  };
 
   const updateScrollShadow = useCallback(() => {
     const el = tableScrollRef.current;
@@ -290,10 +324,16 @@ export function PerformanceKPI({
           <div className="flex items-center justify-between md:justify-end gap-2.5 py-2 md:py-0">
             <span
               className="text-xs text-slate-500 hidden xl:inline tabular-nums"
-              title="Setiap kolom bulan menunjukkan skor rata-rata kumulatif sejak Januari hingga bulan tersebut (YTD)"
+              title={
+                isActiveSectionHead
+                  ? 'Skor Section Head dihitung kumulatif per semester (Jan–Jun & Jul–Des, reset Juli)'
+                  : 'Setiap kolom bulan menunjukkan skor rata-rata kumulatif sejak Januari hingga bulan tersebut (YTD)'
+              }
             >
-              Kumulatif YTD s.d. bulan terkait ·{' '}
-              {selectedYear === 'All' ? 'Semua Tahun' : `Tahun ${selectedYear}`}
+              {isActiveSectionHead
+                ? 'Kumulatif Semester (Reset Juli)'
+                : 'Kumulatif YTD s.d. bulan terkait'}{' '}
+              · {selectedYear === 'All' ? 'Semua Tahun' : `Tahun ${selectedYear}`}
             </span>
             <div className="flex items-center gap-2 min-w-0 flex-1 md:flex-initial">
               <label
@@ -373,6 +413,54 @@ export function PerformanceKPI({
         </div>
       </div>
 
+      {snapshotInfo.isActive && (
+        <div
+          data-testid="kpi-snapshot-banner"
+          className="bg-amber-50/85 border-b border-amber-200/80 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Layers className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            <span className="truncate">
+              Menampilkan skor dari <strong>Snapshot Excel IPP</strong> (
+              {snapshotInfo.meta?.totalProjects ?? snapshotInfo.snapshotProjects.length} proyek
+              {snapshotInfo.meta?.sourceFileName ? ` · ${snapshotInfo.meta.sourceFileName}` : ''}) — Project Hub tidak diubah.
+            </span>
+          </div>
+          {onClearKPISnapshot && selectedYear !== 'All' && (
+            <button
+              type="button"
+              disabled={isClearingSnapshot}
+              onClick={handleClearSnapshot}
+              data-testid="kpi-clear-snapshot-btn"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 text-[11px] font-semibold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>{isClearingSnapshot ? 'Mengembalikan...' : 'Gunakan Data Project Hub'}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {isActiveSectionHead && activeUserAccount ? (
+        <SectionHeadPerformanceView
+          projects={effectiveProjects}
+          manualKPIs={manualKPIs}
+          sectionHeadUser={activeUserAccount}
+          teamUsers={teamUsers || []}
+          selectedYear={selectedYear}
+          periodRange={periodRange}
+        />
+      ) : isActiveImpStaff ? (
+        <ImpStaffPerformanceView
+          projects={effectiveProjects}
+          manualKPIs={manualKPIs}
+          employeePicKey={activeEmployee}
+          employeeUser={activeUserAccount}
+          selectedYear={selectedYear}
+          periodRange={periodRange}
+        />
+      ) : (
+      <>
       {/* MOBILE CARD EXPERIENCE (< md): Zero 39-column horizontal scroll */}
       <div
         data-testid="kpi-mobile-cards"
@@ -894,6 +982,8 @@ export function PerformanceKPI({
           </div>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }
