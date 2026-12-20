@@ -6,6 +6,7 @@ import {
   buildCumulativeMonthlyKPI,
   getEffectiveProjectStatus,
   getProjectKPI,
+  getWibTodayISO,
 } from './utils';
 
 const formatTargetDate = (dateStr: string) => {
@@ -169,7 +170,7 @@ export function exportToPDF(projects: Project[], role: Role, year: string = 'All
   }
 
   doc.save(
-    `Report_${year}_${role.replace(/[^a-zA-Z0-9]/g, '_')}_${new Date().toISOString().split('T')[0]}.pdf`
+    `Report_${year}_${role.replace(/[^a-zA-Z0-9]/g, '_')}_${getWibTodayISO()}.pdf`
   );
 }
 
@@ -226,5 +227,5 @@ export function exportKPIToPDF(
     },
   });
 
-  doc.save(`KPI_${employee}_${year}_${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`KPI_${employee}_${year}_${getWibTodayISO()}.pdf`);
 }

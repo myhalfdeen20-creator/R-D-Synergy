@@ -27,6 +27,7 @@ import {
   getDefaultTargetDates,
   getEffectiveProjectStatus,
   getProjectKPI,
+  getWibTodayISO,
   getWorkingDaysDelayed,
   normalizeActualDates,
   recalculateProjectMetrics,
@@ -534,7 +535,7 @@ export function ProjectModal({
     if (!nextSteps[index]) {
       delete nextDates[index];
     } else if (!nextDates[index]) {
-      nextDates[index] = new Date().toISOString().split('T')[0];
+      nextDates[index] = getWibTodayISO();
     }
     updateDraftRecalculated({ actualDates: nextDates, steps: nextSteps });
   };

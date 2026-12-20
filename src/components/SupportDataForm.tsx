@@ -493,7 +493,15 @@ export function SupportDataForm({
     }
   };
 
+  const isAllYearsMode = !/^\d{4}$/.test(selectedYear);
+
   const handleSave = async () => {
+    if (isAllYearsMode) {
+      setValidationError(
+        'Pilih tahun spesifik (misalnya 2026) pada Filter Tahun di pojok kiri atas untuk menyimpan Support Data KPI.'
+      );
+      return;
+    }
     const hasEmptyKaizen = draftData.kaizenEntries.some((k) => !k.desc.trim());
     const hasEmptySla = draftData.slaEntries.some((s) => !s.desc.trim());
     const hasEmptyCostTrialProject = (draftData.costTrials || []).some(
@@ -879,6 +887,18 @@ export function SupportDataForm({
       {/* Main Scrollable Full-Width Workspace Canvas */}
       <div className="flex-1 overflow-y-auto min-h-0 px-4 sm:px-6 py-4 sm:py-5">
         <div className="w-full space-y-5">
+          {isAllYearsMode && (
+            <div
+              role="status"
+              data-testid="support-all-years-guard"
+              className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-2 text-xs font-medium text-amber-900"
+            >
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Mode <strong>Semua Tahun</strong> hanya untuk melihat ringkasan. Pilih tahun spesifik pada <strong>Filter Tahun</strong> di atas untuk mengisi atau menyimpan Support Data KPI bulanan.
+              </span>
+            </div>
+          )}
           {hasRemoteUpdate && isDirty && (
             <div
               role="status"
@@ -1675,7 +1695,7 @@ export function SupportDataForm({
             </button>
             <button
               type="button"
-              disabled={!isDirty || isSaving}
+              disabled={!isDirty || isSaving || isAllYearsMode}
               onClick={handleSave}
               className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#D9232E] hover:bg-[#B91C26] disabled:bg-slate-300 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors cursor-pointer"
             >

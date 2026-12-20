@@ -1,6 +1,8 @@
 import { CloudflareEnv, PagesFunctionContext } from '../functions/_shared/d1Types';
 import {
+  buildClearSessionCookieHeader,
   corsPreflightResponse,
+  getAuthTokenWithSource,
   getBearerToken,
   jsonResponse,
   readJsonBody,
@@ -12,6 +14,7 @@ import {
   createWorkspaceProject,
   deleteWorkspaceProject,
   deleteWorkspaceYear,
+  getWorkspaceBootstrap,
   getWorkspacePicProjectCounts,
   getWorkspaceSyncRevision,
   getWorkspaceYearsMetadata,
@@ -452,6 +455,34 @@ async function handleWorkspaceRoute(
     return result.ok && result.data
       ? jsonResponse(request, env, result.data, 200)
       : jsonResponse(request, env, { error: result.error }, result.status);
+  }
+
+  // /api/bootstrap (unified 1-request startup replacing 6-request waterfall)
+  if (pathname === '/api/bootstrap') {
+    if (!env.DB) return dbMissingResponse(request, env);
+    if (method !== 'GET') {
+      return jsonResponse(request, env, { error: 'Metode HTTP tidak didukung.' }, 405);
+    }
+    const isOptional = url.searchParams.get('optional') === '1';
+    const { token, source } = getAuthTokenWithSource(request);
+    const result = await getWorkspaceBootstrap(env.DB, {
+      bearerToken: token,
+      year: url.searchParams.get('year') || undefined,
+      optional: isOptional,
+      envDefaultPassword,
+    });
+    if (!result.ok || !result.data) {
+      const extraHeaders =
+        result.status === 401 && source === 'cookie'
+          ? { 'Set-Cookie': buildClearSessionCookieHeader(request) }
+          : undefined;
+      return jsonResponse(request, env, { error: result.error }, result.status, extraHeaders);
+    }
+    const extraHeaders =
+      !result.data.authenticated && source === 'cookie'
+        ? { 'Set-Cookie': buildClearSessionCookieHeader(request) }
+        : undefined;
+    return jsonResponse(request, env, result.data, 200, extraHeaders);
   }
 
   // /api/sync (1-row D1 revision watermark check for quota-efficient auto-sync)

@@ -29,7 +29,7 @@ import {
   suggestUniqueUsername,
   validateTeamMemberInput,
 } from '../auth/users';
-import { cn, extractPICs, getEffectiveProjectStatus } from '../utils';
+import { cn, extractPICs, getEffectiveProjectStatus, getWibTodayISO } from '../utils';
 import { useIsDesktop } from '../hooks/useIsDesktop';
 
 interface TeamManagementProps {
@@ -373,7 +373,7 @@ export function TeamManagement({
           initials: cleanInitials,
           email: cleanEmail,
           status: 'active',
-          joinedAt: new Date().toISOString().split('T')[0],
+          joinedAt: getWibTodayISO(),
           mustChangePassword: true,
         };
         await onSaveUsers([...users, newUser]);

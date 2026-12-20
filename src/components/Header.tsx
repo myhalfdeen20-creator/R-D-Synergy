@@ -202,6 +202,9 @@ export function Header({
             onChange={(e) => onYearChange(e.target.value)}
             className="hidden sm:block bg-transparent text-xs font-medium text-slate-700 focus:outline-none cursor-pointer tabular-nums"
           >
+            {(availableYears.length > 1 || selectedYear === 'All') && (
+              <option value="All">Semua Tahun</option>
+            )}
             {availableYears.map((yr) => (
               <option key={yr} value={yr}>
                 Tahun {yr}
@@ -214,6 +217,9 @@ export function Header({
             onChange={(e) => onYearChange(e.target.value)}
             className="sm:hidden bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer tabular-nums"
           >
+            {(availableYears.length > 1 || selectedYear === 'All') && (
+              <option value="All">Semua</option>
+            )}
             {availableYears.map((yr) => (
               <option key={yr} value={yr}>
                 {yr}

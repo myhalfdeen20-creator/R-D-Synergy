@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Project, Status } from '../types';
-import { cn, getEffectiveProjectStatus, isValidISODate } from '../utils';
+import { cn, getEffectiveProjectStatus, getWibDateParts, isValidISODate } from '../utils';
 
 interface GanttChartProps {
   projects: Project[];
@@ -146,8 +146,8 @@ export function GanttChart({ projects, onSelectProject }: GanttChartProps) {
   }, [projects]);
 
   const { columns, rangeStartMs, totalWidthPx, pxPerDay, todayOffsetPx } = useMemo(() => {
-    const now = new Date();
-    const todayUtcMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const wibToday = getWibDateParts();
+    const todayUtcMs = Date.UTC(wibToday.year, wibToday.monthIndex, wibToday.day);
 
     const rawMin = rows.length > 0 ? Math.min(...rows.map((r) => r.startMs)) : todayUtcMs;
     const rawMax =

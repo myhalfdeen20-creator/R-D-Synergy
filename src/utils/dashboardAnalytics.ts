@@ -17,6 +17,7 @@ import {
   getExtendDelayDays,
   getMonthSupportData,
   getProjectKPI,
+  getWibDateParts,
   getWorkingDaysDelayed,
   isValidISODate,
   normalizeActualDates,
@@ -81,12 +82,9 @@ export function getDaysUntilDate(
 ): number | null {
   if (!targetDateStr || !isValidISODate(targetDateStr)) return null;
   const target = new Date(`${targetDateStr.slice(0, 10)}T00:00:00Z`);
-  const refUtc = Date.UTC(
-    referenceDate.getUTCFullYear(),
-    referenceDate.getUTCMonth(),
-    referenceDate.getUTCDate()
-  );
-  const diffMs = target.getTime() - refUtc;
+  const { year, monthIndex, day } = getWibDateParts(referenceDate);
+  const refWibMidnightUtc = Date.UTC(year, monthIndex, day);
+  const diffMs = target.getTime() - refWibMidnightUtc;
   return Math.round(diffMs / (1000 * 60 * 60 * 24));
 }
 
@@ -94,7 +92,7 @@ export function getPeriodMonthBounds(
   period: DashboardPeriodFilter,
   referenceDate: Date = new Date()
 ): { startMonth: number; endMonth: number } {
-  const curMonth = referenceDate.getMonth(); // 0..11
+  const curMonth = getWibDateParts(referenceDate).monthIndex; // 0..11
   switch (period) {
     case 'Q1':
       return { startMonth: 0, endMonth: 2 };
@@ -329,7 +327,7 @@ export function resolveTrendCutoffMonthIndex(
   activePICs: string[],
   referenceDate: Date = new Date()
 ): number {
-  const refYear = referenceDate.getFullYear();
+  const { year: refYear, monthIndex: refMonth } = getWibDateParts(referenceDate);
   const parsedYear = /^\d{4}$/.test(selectedYear) ? parseInt(selectedYear, 10) : null;
 
   if (parsedYear !== null && parsedYear < refYear) {
@@ -371,11 +369,11 @@ export function resolveTrendCutoffMonthIndex(
   });
 
   if (parsedYear === refYear) {
-    return Math.min(11, Math.max(referenceDate.getMonth(), latestActivityMonth));
+    return Math.min(11, Math.max(refMonth, latestActivityMonth));
   }
 
   // Future year or 'All'
-  return latestActivityMonth >= 0 ? latestActivityMonth : referenceDate.getMonth();
+  return latestActivityMonth >= 0 ? latestActivityMonth : refMonth;
 }
 
 export interface KPITrendPoint {

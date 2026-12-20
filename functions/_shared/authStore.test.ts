@@ -286,4 +286,32 @@ test('Yudi profile fullName seeds as Yudi Tri Wicaksono and idempotently upgrade
   assert.equal(afterUpgrade?.full_name, 'Yudi Tri Wicaksono');
 });
 
+test('Prioritas 0: Worker cold-start ensureSeeded executes 0 UPDATE writes on already-aligned D1 database', async () => {
+  const { db, sqlite } = createTestDb();
+  await ensureSeeded(db);
+
+  // Wrap a fresh D1 adapter around the already-seeded SQLite (simulates a Cloudflare Worker cold start)
+  const freshAdapter = createNodeSqliteD1Adapter(sqlite);
+  const executedSql: string[] = [];
+  const instrumentedDb = {
+    prepare(sql: string) {
+      executedSql.push(sql.trim());
+      return freshAdapter.prepare(sql);
+    },
+    batch: freshAdapter.batch ? freshAdapter.batch.bind(freshAdapter) : undefined,
+    exec: freshAdapter.exec ? freshAdapter.exec.bind(freshAdapter) : undefined,
+  } as typeof freshAdapter;
+
+  await ensureSeeded(instrumentedDb);
+
+  const writeQueries = executedSql.filter((sql) =>
+    /^(UPDATE|INSERT|DELETE|CREATE|ALTER)\b/i.test(sql)
+  );
+  assert.deepEqual(
+    writeQueries,
+    [],
+    `Expected 0 write statements on cold-start ensureSeeded, got: ${writeQueries.join(' | ')}`
+  );
+});
+
 

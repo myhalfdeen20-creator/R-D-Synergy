@@ -128,6 +128,38 @@ export function resolveProjectStatusForActiveDelay(
   return status;
 }
 
+/** Indonesia Western Time (WIB / Asia/Jakarta = UTC+7, no DST). */
+export const WIB_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+/**
+ * Returns deterministic WIB (UTC+7 / Asia/Jakarta) calendar parts
+ * across browsers, Node, and Cloudflare Workers.
+ */
+export function getWibDateParts(referenceDate: Date = new Date()): {
+  year: number;
+  monthIndex: number;
+  day: number;
+} {
+  const wibDate = new Date(referenceDate.getTime() + WIB_UTC_OFFSET_MS);
+  return {
+    year: wibDate.getUTCFullYear(),
+    monthIndex: wibDate.getUTCMonth(),
+    day: wibDate.getUTCDate(),
+  };
+}
+
+/**
+ * Returns today's calendar date (YYYY-MM-DD) in WIB (UTC+7 / Asia/Jakarta)
+ * deterministically across browsers, Node, and Cloudflare Workers.
+ * Prevents off-by-one dates between 00:00 and 06:59 WIB when using UTC `.toISOString()`.
+ */
+export function getWibTodayISO(referenceDate: Date = new Date()): string {
+  const { year, monthIndex, day } = getWibDateParts(referenceDate);
+  const month = String(monthIndex + 1).padStart(2, '0');
+  const dayStr = String(day).padStart(2, '0');
+  return `${year}-${month}-${dayStr}`;
+}
+
 export function isProjectPastTargetDate(
   project: Pick<Project, 'status' | 'targetPenyelesaian'>,
   referenceDate: Date = new Date()
@@ -138,13 +170,9 @@ export function isProjectPastTargetDate(
   if (!project.targetPenyelesaian || !isValidISODate(project.targetPenyelesaian)) {
     return false;
   }
-  const targetUtc = new Date(`${project.targetPenyelesaian.trim().slice(0, 10)}T00:00:00Z`).getTime();
-  const refUtc = Date.UTC(
-    referenceDate.getUTCFullYear(),
-    referenceDate.getUTCMonth(),
-    referenceDate.getUTCDate()
-  );
-  return targetUtc < refUtc;
+  const targetIso = project.targetPenyelesaian.trim().slice(0, 10);
+  const todayWibIso = getWibTodayISO(referenceDate);
+  return targetIso < todayWibIso;
 }
 
 /**

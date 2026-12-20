@@ -10,6 +10,7 @@ import {
   createWorkspaceProject,
   deleteWorkspaceProject,
   deleteWorkspaceYear,
+  getWorkspaceBootstrap,
   getWorkspacePicProjectCounts,
   getWorkspaceSyncRevision,
   getWorkspaceYearsMetadata,
@@ -1122,6 +1123,400 @@ test('Priority 1: importWorkspaceProjects deletes absorbed legacy ipp-* ghost ro
   assert.equal(mtpp099Rows[0].targetPenyelesaian, '2027-02-15');
   assert.equal(mtpp099Rows[0].benefitResult, 'Efisiensi gas 15%');
 });
+
+test('Prioritas 0: getWorkspaceBootstrap returns 1-request RBAC-scoped startup payload and restricts defaultPasswordConfigured to Manager R&D', async () => {
+  const db = createTestDb();
+  const seeds = [
+    makeSampleProject({ id: 'boot-mtpp-yudi', kodeProject: 'MTPP26-B1', section: 'MTPP', pic: 'YUDI', year: '2026' }),
+    makeSampleProject({ id: 'boot-mtpp-naufal', kodeProject: 'MTPP26-B2', section: 'MTPP', pic: 'NAUFAL', year: '2026' }),
+    makeSampleProject({ id: 'boot-npl-jafar', kodeProject: 'NPL26-B1', section: 'NPL', pic: 'JAFAR', year: '2026' }),
+  ];
+
+  // Unauthenticated optional=true returns 200 authenticated:false; optional=false returns 401
+  const unauthOpt = await getWorkspaceBootstrap(db, { bearerToken: null, optional: true, seedProjects: seeds });
+  assert.equal(unauthOpt.ok, true);
+  assert.equal(unauthOpt.status, 200);
+  assert.equal(unauthOpt.data?.authenticated, false);
+  assert.equal(unauthOpt.data?.user, null);
+
+  const unauthStrict = await getWorkspaceBootstrap(db, { bearerToken: null, optional: false, seedProjects: seeds });
+  assert.equal(unauthStrict.ok, false);
+  assert.equal(unauthStrict.status, 401);
+
+  const mgrLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const shLogin = await loginWithPassword(db, { username: 'melia', password: DEFAULT_PASS });
+  const staffLogin = await loginWithPassword(db, { username: 'yudi', password: DEFAULT_PASS });
+
+  // Seed KPIs for YUDI (MTPP) and JAFAR (NPL)
+  await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: mgrLogin.data!.token,
+    picKey: 'YUDI',
+    year: '2026',
+    month: 'Jan',
+    section: 'MTPP',
+    data: { kaizenEntries: [], slaEntries: [], docScore: 95 },
+    seedProjects: seeds,
+  });
+  await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: mgrLogin.data!.token,
+    picKey: 'JAFAR',
+    year: '2026',
+    month: 'Jan',
+    section: 'NPL',
+    data: { kaizenEntries: [], slaEntries: [], docScore: 88 },
+    seedProjects: seeds,
+  });
+
+  // Manager R&D gets all projects, all KPIs, team directory, syncRevisions, and defaultPasswordConfigured flag
+  const mgrBootUnset = await getWorkspaceBootstrap(db, {
+    bearerToken: mgrLogin.data!.token,
+    year: '2026',
+    envDefaultPassword: '',
+    seedProjects: seeds,
+  });
+  assert.equal(mgrBootUnset.ok, true);
+  assert.equal(mgrBootUnset.data?.authenticated, true);
+  assert.equal(mgrBootUnset.data?.resolvedYear, '2026');
+  assert.equal(mgrBootUnset.data?.projects?.length, 3);
+  assert.ok(mgrBootUnset.data?.manualKPIs?.YUDI?.['2026-Jan']);
+  assert.ok(mgrBootUnset.data?.manualKPIs?.JAFAR?.['2026-Jan']);
+  assert.ok((mgrBootUnset.data?.users?.length || 0) >= 18);
+  assert.ok(mgrBootUnset.data?.syncRevisions?.revision);
+  assert.equal(mgrBootUnset.data?.defaultPasswordConfigured, false);
+
+  const mgrBootConfigured = await getWorkspaceBootstrap(db, {
+    bearerToken: mgrLogin.data!.token,
+    year: '2026',
+    envDefaultPassword: 'ProdSecretPassword2026!',
+    seedProjects: seeds,
+  });
+  assert.equal(mgrBootConfigured.ok, true);
+  assert.equal(mgrBootConfigured.data?.defaultPasswordConfigured, true);
+
+  // Section Head (Melia - MTPP) gets ONLY MTPP projects & MTPP KPIs, and never receives defaultPasswordConfigured
+  const shBoot = await getWorkspaceBootstrap(db, {
+    bearerToken: shLogin.data!.token,
+    year: '2026',
+    seedProjects: seeds,
+  });
+  assert.equal(shBoot.ok, true);
+  assert.deepEqual(
+    shBoot.data?.projects?.map((p) => p.id).sort(),
+    ['boot-mtpp-naufal', 'boot-mtpp-yudi']
+  );
+  assert.ok(shBoot.data?.manualKPIs?.YUDI?.['2026-Jan']);
+  assert.equal(shBoot.data?.manualKPIs?.JAFAR, undefined);
+  assert.equal(shBoot.data?.defaultPasswordConfigured, undefined);
+
+  // PIC / Staff (Yudi) gets ONLY own project & own KPI, and never receives defaultPasswordConfigured
+  const staffBoot = await getWorkspaceBootstrap(db, {
+    bearerToken: staffLogin.data!.token,
+    year: '2026',
+    seedProjects: seeds,
+  });
+  assert.equal(staffBoot.ok, true);
+  assert.deepEqual(
+    staffBoot.data?.projects?.map((p) => p.id),
+    ['boot-mtpp-yudi']
+  );
+  assert.ok(staffBoot.data?.manualKPIs?.YUDI?.['2026-Jan']);
+  assert.equal(staffBoot.data?.manualKPIs?.JAFAR, undefined);
+  assert.equal(staffBoot.data?.defaultPasswordConfigured, undefined);
+});
+
+test('Prioritas 0: cross-year Excel import bumps projectsRev for BOTH source year (2026) and carry-over destination year (2027)', async () => {
+  const db = createTestDb();
+  const mgrLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const token = mgrLogin.data!.token;
+
+  const seed = makeSampleProject({
+    id: 'carry-26-27',
+    kodeProject: 'MTPP26-CARRY-01',
+    namaProject: 'Carry-over Machine Trial',
+    section: 'MTPP',
+    pic: 'YUDI',
+    year: '2026',
+    targetPenyelesaian: '2026-12-20',
+  });
+
+  await createWorkspaceProject(db, { bearerToken: token, project: seed, seedProjects: [] });
+
+  const rev2026Before = await getWorkspaceSyncRevision(db, { bearerToken: token, year: '2026' });
+  const rev2027Before = await getWorkspaceSyncRevision(db, { bearerToken: token, year: '2027' });
+
+  // Re-import in 2026 sheet with target extended into 2027
+  const imp = await importWorkspaceProjects(db, {
+    bearerToken: token,
+    mode: 'merge',
+    section: 'MTPP',
+    year: '2026',
+    projects: [
+      makeSampleProject({
+        id: 'incoming-carry-uuid',
+        kodeProject: 'MTPP26-CARRY-01',
+        namaProject: 'Carry-over Machine Trial',
+        section: 'MTPP',
+        pic: 'YUDI',
+        year: '2027',
+        targetPenyelesaian: '2027-02-10',
+      }),
+    ],
+  });
+  assert.equal(imp.ok, true);
+
+  const rev2026After = await getWorkspaceSyncRevision(db, { bearerToken: token, year: '2026' });
+  const rev2027After = await getWorkspaceSyncRevision(db, { bearerToken: token, year: '2027' });
+
+  assert.notEqual(rev2026After.data?.projectsRev, rev2026Before.data?.projectsRev);
+  assert.notEqual(rev2027After.data?.projectsRev, rev2027Before.data?.projectsRev);
+});
+
+test('Prioritas 1: getWorkspaceYearsMetadata aggregates KPI doc/entry counts and byte sizes in SQL across years', async () => {
+  const db = createTestDb();
+  const mgrLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const token = mgrLogin.data!.token;
+
+  await createWorkspaceProject(db, {
+    bearerToken: token,
+    project: makeSampleProject({ id: 'sql-agg-p1', kodeProject: 'MTPP26-AGG-1', year: '2026' }),
+    seedProjects: [],
+  });
+  await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: token,
+    picKey: 'YUDI',
+    year: '2026',
+    month: 'Jan',
+    section: 'MTPP',
+    data: { kaizenEntries: [{ id: 'k1', desc: 'Kaizen Jan', impact: 'High' }], slaEntries: [], docScore: 95 },
+    seedProjects: [],
+  });
+  await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: token,
+    picKey: 'YUDI',
+    year: '2026',
+    month: 'Feb',
+    section: 'MTPP',
+    data: { kaizenEntries: [], slaEntries: [], docScore: 90 },
+    seedProjects: [],
+  });
+  await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: token,
+    picKey: 'NAUFAL',
+    year: '2026',
+    month: 'Jan',
+    section: 'MTPP',
+    data: { kaizenEntries: [], slaEntries: [], docScore: 85 },
+    seedProjects: [],
+  });
+  await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: token,
+    picKey: 'YUDI',
+    year: '2027',
+    month: 'Jan',
+    section: 'MTPP',
+    data: { kaizenEntries: [], slaEntries: [], docScore: 88 },
+    seedProjects: [],
+  });
+
+  const meta = await getWorkspaceYearsMetadata(db, {
+    bearerToken: token,
+    light: false,
+    seedProjects: [],
+  });
+  assert.equal(meta.ok, true);
+  const stats2026 = meta.data?.metadata.yearStats?.['2026'];
+  const stats2027 = meta.data?.metadata.yearStats?.['2027'];
+  assert.ok(stats2026, '2026 yearStats must exist');
+  assert.equal(stats2026.projectCount, 1);
+  assert.equal(stats2026.kpiDocCount, 2);
+  assert.equal(stats2026.kpiEntryCount, 3);
+  assert.ok(stats2026.rawBytes > 0);
+  assert.ok(stats2027, '2027 yearStats must exist');
+  assert.equal(stats2027.projectCount, 0);
+  assert.equal(stats2027.kpiDocCount, 1);
+  assert.equal(stats2027.kpiEntryCount, 1);
+  assert.ok(stats2027.rawBytes > 0);
+});
+
+test('Prioritas 1: getWorkspaceSyncRevision for year="All" tracks single-year project and KPI mutations', async () => {
+  const db = createTestDb();
+  const mgrLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const token = mgrLogin.data!.token;
+
+  await createWorkspaceProject(db, {
+    bearerToken: token,
+    project: makeSampleProject({ id: 'all-sync-1', kodeProject: 'MTPP26-ALL-1', year: '2026' }),
+    seedProjects: [],
+  });
+
+  const revAllBefore = await getWorkspaceSyncRevision(db, { bearerToken: token, year: 'All' });
+  assert.equal(revAllBefore.ok, true);
+
+  // Single-year project mutation in 2026 must advance projectsRev for year='All'
+  await createWorkspaceProject(db, {
+    bearerToken: token,
+    project: makeSampleProject({ id: 'all-sync-2', kodeProject: 'MTPP26-ALL-2', year: '2026' }),
+    seedProjects: [],
+  });
+  const revAllAfterProj = await getWorkspaceSyncRevision(db, { bearerToken: token, year: 'All' });
+  assert.equal(revAllAfterProj.ok, true);
+  assert.notEqual(revAllAfterProj.data?.projectsRev, revAllBefore.data?.projectsRev);
+
+  // Single-year KPI mutation in 2026 must advance kpisRev for year='All'
+  await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: token,
+    picKey: 'YUDI',
+    year: '2026',
+    month: 'Mar',
+    section: 'MTPP',
+    data: { kaizenEntries: [], slaEntries: [], docScore: 92 },
+    seedProjects: [],
+  });
+  const revAllAfterKpi = await getWorkspaceSyncRevision(db, { bearerToken: token, year: 'All' });
+  assert.equal(revAllAfterKpi.ok, true);
+  assert.notEqual(revAllAfterKpi.data?.kpisRev, revAllAfterProj.data?.kpisRev);
+});
+
+test('Prioritas 1: team section transfer updates kpi_yearly.section in D1 and syncs Section Head visibility + kpisRev', async () => {
+  const db = createTestDb();
+  const mgrLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const riniLogin = await loginWithPassword(db, { username: 'rini', password: DEFAULT_PASS }); // NPL Section Head
+  const meliaLogin = await loginWithPassword(db, { username: 'melia', password: DEFAULT_PASS }); // MTPP Section Head
+  const mgrToken = mgrLogin.data!.token;
+
+  await saveWorkspaceEmployeeMonthKPI(db, {
+    bearerToken: mgrToken,
+    picKey: 'YUDI',
+    year: '2026',
+    month: 'Jan',
+    section: 'MTPP',
+    data: { kaizenEntries: [], slaEntries: [], docScore: 94 },
+    seedProjects: [],
+  });
+
+  // Before transfer: Melia (MTPP) sees Yudi's KPI; Rini (NPL) does NOT
+  const meliaBefore = await listWorkspaceKPIs(db, { bearerToken: meliaLogin.data!.token, year: '2026' });
+  const riniBefore = await listWorkspaceKPIs(db, { bearerToken: riniLogin.data!.token, year: '2026' });
+  assert.ok(meliaBefore.data?.manualKPIs?.YUDI?.['2026-Jan']);
+  assert.equal(riniBefore.data?.manualKPIs?.YUDI, undefined);
+
+  const revBefore = await getWorkspaceSyncRevision(db, { bearerToken: mgrToken, year: '2026' });
+
+  // Transfer YUDI from MTPP -> NPL via syncUsersDirectory
+  const boot = await getWorkspaceBootstrap(db, { bearerToken: mgrToken, year: '2026', seedProjects: [] });
+  const updatedUsers = (boot.data?.users || []).map((u) =>
+    u.username === 'yudi' ? { ...u, section: 'NPL' as const, allowedSections: ['NPL' as const] } : u
+  );
+  const syncRes = await syncUsersDirectory(db, {
+    bearerToken: mgrToken,
+    users: updatedUsers,
+  });
+  assert.equal(syncRes.ok, true);
+
+  // After transfer: kpisRev bumped, Rini (NPL) now sees Yudi's KPI, and Melia (MTPP) no longer does
+  const revAfter = await getWorkspaceSyncRevision(db, { bearerToken: mgrToken, year: '2026' });
+  assert.notEqual(revAfter.data?.kpisRev, revBefore.data?.kpisRev);
+
+  const meliaAfter = await listWorkspaceKPIs(db, { bearerToken: meliaLogin.data!.token, year: '2026' });
+  const riniAfter = await listWorkspaceKPIs(db, { bearerToken: riniLogin.data!.token, year: '2026' });
+  assert.ok(riniAfter.data?.manualKPIs?.YUDI?.['2026-Jan']);
+  assert.equal(meliaAfter.data?.manualKPIs?.YUDI, undefined);
+});
+
+test('Prioritas 2: lightweight getWorkspacePicProjectCounts preserves exact active/closed counts, 100%-progress auto-close, multi-PIC, and RBAC', async () => {
+  const db = createTestDb();
+  const mgrLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const meliaLogin = await loginWithPassword(db, { username: 'melia', password: DEFAULT_PASS });
+  const yudiLogin = await loginWithPassword(db, { username: 'yudi', password: DEFAULT_PASS });
+  const mgrToken = mgrLogin.data!.token;
+
+  await createWorkspaceProject(db, {
+    bearerToken: mgrToken,
+    project: makeSampleProject({
+      id: 'cnt-1',
+      kodeProject: 'MTPP26-CNT-1',
+      section: 'MTPP',
+      pic: 'YUDI, NAUFAL',
+      picKeys: ['YUDI', 'NAUFAL'],
+      status: 'On-Going',
+      progress: 40,
+      steps: Array(14).fill(false),
+    }),
+    seedProjects: [],
+  });
+  await createWorkspaceProject(db, {
+    bearerToken: mgrToken,
+    project: makeSampleProject({
+      id: 'cnt-2',
+      kodeProject: 'MTPP26-CNT-2',
+      section: 'MTPP',
+      pic: 'YUDI',
+      picKeys: ['YUDI'],
+      status: 'Completed',
+      progress: 100,
+      steps: Array(14).fill(true),
+    }),
+    seedProjects: [],
+  });
+  await createWorkspaceProject(db, {
+    bearerToken: mgrToken,
+    project: makeSampleProject({
+      id: 'cnt-3',
+      kodeProject: 'MTPP26-CNT-3',
+      section: 'MTPP',
+      pic: 'NAUFAL',
+      picKeys: ['NAUFAL'],
+      status: 'Hold/Cancel',
+      progress: 20,
+      steps: Array(14).fill(false),
+    }),
+    seedProjects: [],
+  });
+  await createWorkspaceProject(db, {
+    bearerToken: mgrToken,
+    project: makeSampleProject({
+      id: 'cnt-4',
+      kodeProject: 'NPL26-CNT-1',
+      section: 'NPL',
+      pic: 'JAFAR',
+      picKeys: ['JAFAR'],
+      status: 'On-Going',
+      progress: 50,
+      steps: Array(14).fill(false),
+    }),
+    seedProjects: [],
+  });
+
+  // Manager sees all sections
+  const mgrAll = await getWorkspacePicProjectCounts(db, { bearerToken: mgrToken });
+  assert.equal(mgrAll.ok, true);
+  const allMap = mgrAll.data!.counts as Record<string, { active: number; closed: number }>;
+  assert.deepEqual(allMap.YUDI, { active: 1, closed: 1 });
+  assert.deepEqual(allMap.NAUFAL, { active: 1, closed: 1 });
+  assert.deepEqual(allMap.JAFAR, { active: 1, closed: 0 });
+
+  // Single-PIC query matches all-PIC map 1:1
+  const singleYudi = await getWorkspacePicProjectCounts(db, { bearerToken: mgrToken, picKey: 'YUDI' });
+  assert.equal(singleYudi.ok, true);
+  assert.deepEqual(singleYudi.data!.counts, { active: 1, closed: 1 });
+
+  // Section Head (MTPP) sees MTPP PICs only, never NPL's JAFAR
+  const meliaAll = await getWorkspacePicProjectCounts(db, { bearerToken: meliaLogin.data!.token });
+  assert.equal(meliaAll.ok, true);
+  const meliaMap = meliaAll.data!.counts as Record<string, { active: number; closed: number }>;
+  assert.deepEqual(meliaMap.YUDI, { active: 1, closed: 1 });
+  assert.equal(meliaMap.JAFAR, undefined);
+
+  // PIC / Staff (YUDI) sees only projects assigned to YUDI (cannot see NAUFAL's solo Hold/Cancel project)
+  const yudiAll = await getWorkspacePicProjectCounts(db, { bearerToken: yudiLogin.data!.token });
+  assert.equal(yudiAll.ok, true);
+  const yudiMap = yudiAll.data!.counts as Record<string, { active: number; closed: number }>;
+  assert.deepEqual(yudiMap.YUDI, { active: 1, closed: 1 });
+  assert.deepEqual(yudiMap.NAUFAL, { active: 1, closed: 0 }); // Shared project cnt-1 only
+  assert.equal(yudiMap.JAFAR, undefined);
+});
+
+
 
 
 

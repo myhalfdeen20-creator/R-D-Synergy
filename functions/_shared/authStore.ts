@@ -196,39 +196,71 @@ export async function ensureSeeded(
     .first<{ count: number }>();
 
   if (countRow && Number(countRow.count) > 0) {
+    // Check only the 3 legacy alignment candidates via PK lookup (0 D1 writes on already-aligned DBs)
+    const legacyCandidates = await db
+      .prepare(
+        `SELECT id, full_name, nik, title
+         FROM users
+         WHERE id IN ('yudi', 'melia-trirachma', 'rubi')`
+      )
+      .all<{ id: string; full_name: string; nik: string | null; title: string }>();
+
+    const alignStatements: D1PreparedStatement[] = [];
     const alignNow = new Date().toISOString();
-    // Safe idempotent one-time profile alignment for Yudi & Melia on existing D1 databases
-    await runBatch(db, [
-      db
-        .prepare(
-          `UPDATE users
-           SET full_name = ?, updated_at = ?
-           WHERE id = 'yudi' AND full_name = 'Yudi'`
-        )
-        .bind('Yudi Tri Wicaksono', alignNow),
-      db
-        .prepare(
-          `UPDATE users
-           SET full_name = ?,
-               nik = COALESCE(NULLIF(TRIM(nik), ''), ?),
-               title = CASE WHEN title IN ('MTPP Section Head', 'Section Head · MTPP') THEN ? ELSE title END,
-               updated_at = ?
-           WHERE id = 'melia-trirachma'
-             AND (full_name = 'Melia Trirachma' OR nik IS NULL OR TRIM(nik) = '' OR title IN ('MTPP Section Head', 'Section Head · MTPP'))`
-        )
-        .bind('Melia Trirachma Ningtyas', '2150136', 'Machine & Tools SH', alignNow),
-      db
-        .prepare(
-          `UPDATE users
-           SET full_name = ?,
-               nik = COALESCE(NULLIF(TRIM(nik), ''), ?),
-               title = CASE WHEN title IN ('PIC 2 · IMP', 'PIC · IMP') THEN ? ELSE title END,
-               updated_at = ?
-           WHERE id = 'rubi'
-             AND (full_name = 'Rubi' OR nik IS NULL OR TRIM(nik) = '' OR title IN ('PIC 2 · IMP', 'PIC · IMP'))`
-        )
-        .bind('Rubiyatun', '2230571', 'Improvement Research Sr. Staff', alignNow),
-    ]);
+
+    for (const row of legacyCandidates.results || []) {
+      if (row.id === 'yudi' && row.full_name === 'Yudi') {
+        alignStatements.push(
+          db
+            .prepare(`UPDATE users SET full_name = ?, updated_at = ? WHERE id = 'yudi'`)
+            .bind('Yudi Tri Wicaksono', alignNow)
+        );
+      } else if (
+        row.id === 'melia-trirachma' &&
+        (row.full_name === 'Melia Trirachma' ||
+          !row.nik ||
+          !row.nik.trim() ||
+          row.title === 'MTPP Section Head' ||
+          row.title === 'Section Head · MTPP')
+      ) {
+        alignStatements.push(
+          db
+            .prepare(
+              `UPDATE users
+               SET full_name = ?,
+                   nik = COALESCE(NULLIF(TRIM(nik), ''), ?),
+                   title = CASE WHEN title IN ('MTPP Section Head', 'Section Head · MTPP') THEN ? ELSE title END,
+                   updated_at = ?
+               WHERE id = 'melia-trirachma'`
+            )
+            .bind('Melia Trirachma Ningtyas', '2150136', 'Machine & Tools SH', alignNow)
+        );
+      } else if (
+        row.id === 'rubi' &&
+        (row.full_name === 'Rubi' ||
+          !row.nik ||
+          !row.nik.trim() ||
+          row.title === 'PIC 2 · IMP' ||
+          row.title === 'PIC · IMP')
+      ) {
+        alignStatements.push(
+          db
+            .prepare(
+              `UPDATE users
+               SET full_name = ?,
+                   nik = COALESCE(NULLIF(TRIM(nik), ''), ?),
+                   title = CASE WHEN title IN ('PIC 2 · IMP', 'PIC · IMP') THEN ? ELSE title END,
+                   updated_at = ?
+               WHERE id = 'rubi'`
+            )
+            .bind('Rubiyatun', '2230571', 'Improvement Research Sr. Staff', alignNow)
+        );
+      }
+    }
+
+    if (alignStatements.length > 0) {
+      await runBatch(db, alignStatements);
+    }
     seededDbs.add(db);
     return;
   }
@@ -417,6 +449,9 @@ export async function loginWithPassword(
 
   await runBatch(db, [
     db.prepare(`DELETE FROM login_attempts WHERE attempt_key = ?`).bind(attemptKey),
+    db
+      .prepare(`DELETE FROM login_attempts WHERE locked_until < ? AND window_started_at < ?`)
+      .bind(nowMs, nowMs - RATE_LIMIT_WINDOW_MS),
     db.prepare(`DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?`).bind(userRow.id, nowMs),
     db
       .prepare(
@@ -804,6 +839,7 @@ export async function syncUsersDirectory(
   // Compute diff so unchanged accounts incur 0 D1 write operations, then run all writes in 1 batch
   const statements: D1PreparedStatement[] = [];
   const newUsersToHash: UserAccount[] = [];
+  const sectionTransfers: Array<{ picKey: string; nextSection: Section }> = [];
 
   for (const user of sanitizedIncoming) {
     const existing = existingById.get(user.id);
@@ -850,6 +886,10 @@ export async function syncUsersDirectory(
               user.id
             )
         );
+      }
+
+      if (existing.section !== user.section && user.section !== 'All') {
+        sectionTransfers.push({ picKey: user.picKey, nextSection: user.section });
       }
 
       if (nextStatus === 'inactive' && (existing.status !== 'inactive' || hasChanges)) {
@@ -912,15 +952,36 @@ export async function syncUsersDirectory(
   let revision: string | undefined;
   if (statements.length > 0) {
     await runBatch(db, statements);
-    // Bump both workspace_rev and domain-scoped users_rev in app_meta so sessions reload ONLY team directory
+
+    // Keep kpi_yearly.section synchronized in D1 whenever a member transfers to another work section
+    if (sectionTransfers.length > 0) {
+      try {
+        await runBatch(
+          db,
+          sectionTransfers.map((t) =>
+            db
+              .prepare(`UPDATE kpi_yearly SET section = ?, updated_at = ? WHERE pic_key = ?`)
+              .bind(t.nextSection, nowIso, t.picKey)
+          )
+        );
+      } catch {
+        // kpi_yearly may not exist in standalone auth-only tests
+      }
+    }
+
+    // Bump both workspace_rev and domain-scoped users_rev (plus kpis_rev:all on section transfer)
     try {
       const nextRev = `${nowIso}_${Math.random().toString(36).slice(2, 8)}`;
       const upsertRevSql = `INSERT INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`;
-      await runBatch(db, [
+      const revStmts: D1PreparedStatement[] = [
         db.prepare(upsertRevSql).bind('workspace_rev', nextRev, nowIso),
         db.prepare(upsertRevSql).bind('users_rev', nextRev, nowIso),
-      ]);
+      ];
+      if (sectionTransfers.length > 0) {
+        revStmts.push(db.prepare(upsertRevSql).bind('kpis_rev:all', nextRev, nowIso));
+      }
+      await runBatch(db, revStmts);
       revision = nextRev;
     } catch {
       // app_meta may not exist in standalone auth-only tests

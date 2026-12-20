@@ -3,6 +3,7 @@ import { Project, Role, Section, SLA_STEPS } from './types';
 import {
   getEffectiveProjectStatus,
   extractYearFromDate,
+  getWibTodayISO,
   isValidISODate,
 } from './utils';
 import {
@@ -1094,6 +1095,6 @@ export async function exportToExcel(
   const sectionSuffix = sectionScope && sectionScope !== 'All' ? `_${sectionScope}` : '';
   downloadBlob(
     blob,
-    `TIMELINE_SLA_${year}${sectionSuffix}_${role.replace(/[^a-zA-Z0-9]/g, '_')}_${new Date().toISOString().split('T')[0]}.xlsx`
+    `TIMELINE_SLA_${year}${sectionSuffix}_${role.replace(/[^a-zA-Z0-9]/g, '_')}_${getWibTodayISO()}.xlsx`
   );
 }

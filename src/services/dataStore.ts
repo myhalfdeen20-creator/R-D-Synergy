@@ -91,6 +91,18 @@ export interface SyncRevisions {
   usersRev: string;
 }
 
+export interface WorkspaceBootstrapResult {
+  authenticated: boolean;
+  user: UserAccount | null;
+  users?: UserAccount[];
+  resolvedYear?: string;
+  projects?: Project[];
+  manualKPIs?: Record<string, EmployeeSupportData>;
+  yearsMetadata?: YearsMetadataDoc;
+  syncRevisions?: SyncRevisions;
+  defaultPasswordConfigured?: boolean;
+}
+
 export interface DataStoreAdapter {
   // Query methods (mirrors Firestore where() queries — scoped by year & user)
   listProjects(filter?: ProjectQueryFilter): Promise<Project[]>;
@@ -111,6 +123,11 @@ export interface DataStoreAdapter {
     excludeId?: string
   ): Promise<boolean>;
 
+  /** Single-request startup bootstrap (auth + users + scoped projects + KPIs + years + syncRevisions) */
+  bootstrapWorkspace?(options?: {
+    year?: string;
+    optional?: boolean;
+  }): Promise<WorkspaceBootstrapResult>;
   /** Quota-friendly revision watermark check (`GET /api/sync`) for auto-sync */
   getSyncRevision?(year?: string): Promise<string>;
   /** Granular year & domain-scoped sync watermarks (`GET /api/sync?year=...`) to avoid reloading untouched slices */

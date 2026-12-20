@@ -112,6 +112,8 @@ interface ProjectTrackerProps {
   selectedYear: string;
   dashboardFilter?: string | null;
   onClearFilter?: () => void;
+  searchTerm?: string;
+  onClearSearch?: () => void;
   initialPicFilter?: string;
   initialSelectedProjectId?: string | null;
   onConsumeInitialProject?: () => void;
@@ -188,6 +190,8 @@ export function ProjectTracker({
   selectedYear,
   dashboardFilter,
   onClearFilter,
+  searchTerm = '',
+  onClearSearch,
   initialPicFilter = '',
   initialSelectedProjectId,
   onConsumeInitialProject,
@@ -236,6 +240,13 @@ export function ProjectTracker({
     });
     return Array.from(pics).sort();
   }, [projects]);
+
+  // Clear stale PIC filter when switching sections/years so users are never stranded on an empty table
+  useEffect(() => {
+    if (picFilter && picFilter !== initialPicFilter && !uniquePics.includes(picFilter)) {
+      setPicFilter('');
+    }
+  }, [picFilter, initialPicFilter, uniquePics]);
 
   const toggleGroup = (groupName: string) => {
     setExpandedGroups((prev) => ({ ...prev, [groupName]: !(prev[groupName] ?? true) }));
@@ -600,13 +611,14 @@ export function ProjectTracker({
             <option value="Medium">Medium</option>
             <option value="Easy">Easy</option>
           </select>
-          {(statusFilter || picFilter || kategoriFilter) && (
+          {(statusFilter || picFilter || kategoriFilter || searchTerm.trim()) && (
             <button
               type="button"
               onClick={() => {
                 setStatusFilter('');
                 setPicFilter('');
                 setKategoriFilter('');
+                onClearSearch?.();
               }}
               className="text-xs font-medium text-[#D9232E] hover:text-[#B91C26] px-2 py-1 cursor-pointer"
             >
@@ -1125,16 +1137,38 @@ export function ProjectTracker({
                       ? `Belum ada proyek terdaftar pada Section ${currentUser.section} untuk filter saat ini.`
                       : 'Tidak ada proyek yang sesuai dengan filter saat ini.'}
                   </p>
-                  {permissions.canCreateProject && (
-                    <button
-                      type="button"
-                      onClick={() => setIsNewProjectModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Tambah Project Baru
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {(statusFilter ||
+                      picFilter ||
+                      kategoriFilter ||
+                      dashboardFilter ||
+                      searchTerm.trim()) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter('');
+                          setPicFilter('');
+                          setKategoriFilter('');
+                          onClearFilter?.();
+                          onClearSearch?.();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Reset Filter
+                      </button>
+                    )}
+                    {permissions.canCreateProject && (
+                      <button
+                        type="button"
+                        onClick={() => setIsNewProjectModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Tambah Project Baru
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </>

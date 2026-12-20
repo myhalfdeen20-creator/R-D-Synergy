@@ -20,6 +20,7 @@ import {
   deleteWorkspaceProject,
   deleteWorkspaceYear,
   ensureWorkspaceSeeded,
+  getWorkspaceBootstrap,
   getWorkspacePicProjectCounts,
   getWorkspaceSyncRevision,
   getWorkspaceYearsMetadata,
@@ -664,6 +665,32 @@ async function startServer() {
       res.status(200).json(result.data);
     } catch {
       res.status(500).json({ error: 'Terjadi kesalahan saat mencatat riwayat backup.' });
+    }
+  });
+
+  app.get('/api/bootstrap', async (req, res) => {
+    try {
+      const isOptional = req.query.optional === '1';
+      const { token, source } = extractAuthTokenWithSource(req);
+      const result = await getWorkspaceBootstrap(db, {
+        bearerToken: token,
+        year: typeof req.query.year === 'string' ? req.query.year : undefined,
+        optional: isOptional,
+        envDefaultPassword,
+      });
+      if (!result.ok || !result.data) {
+        if (result.status === 401 && source === 'cookie') {
+          res.setHeader('Set-Cookie', buildExpressClearSessionCookie(req));
+        }
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      if (!result.data.authenticated && source === 'cookie') {
+        res.setHeader('Set-Cookie', buildExpressClearSessionCookie(req));
+      }
+      res.status(200).json(result.data);
+    } catch {
+      res.status(500).json({ error: 'Terjadi kesalahan saat memuat data awal aplikasi.' });
     }
   });
 

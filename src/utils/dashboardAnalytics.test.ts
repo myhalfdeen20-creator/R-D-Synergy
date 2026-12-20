@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Project, EmployeeSupportData, SLA_STEPS } from '../types';
 import { USER_ACCOUNTS } from '../auth/users';
+import { isProjectPastTargetDate } from '../utils';
 import {
   classifySheetGroup,
   filterProjectsByScopeAndPeriod,
+  getDaysUntilDate,
+  getPeriodMonthBounds,
   buildActionWatchlist,
   buildActiveBellAlerts,
   buildExecutiveSummaryInsight,
@@ -484,5 +487,34 @@ test('BOD Audit: buildSectionHealthScorecard matches buildTeamWorkloadMatrix PIC
       : 0;
   assert.equal(rtlRow.avgKpiYtd, expectedRtlAvgKpi);
 });
+
+test('Prioritas 1: WIB timezone parity across UTC/WIB midnight boundary (00:30 WIB = 17:30Z previous day)', () => {
+  // 2026-06-30T17:30:00Z is 2026-07-01 00:30 WIB (July 1 in Jakarta, June 30 in UTC)
+  const wibMidnightBoundary = new Date('2026-06-30T17:30:00Z');
+
+  // Target 2026-06-30 is already 1 day past due in WIB (consistent with isProjectPastTargetDate)
+  assert.equal(getDaysUntilDate('2026-06-30', wibMidnightBoundary), -1);
+  assert.equal(getDaysUntilDate('2026-07-01', wibMidnightBoundary), 0);
+  assert.equal(
+    isProjectPastTargetDate(
+      { status: 'On-Going', targetPenyelesaian: '2026-06-30' },
+      wibMidnightBoundary
+    ),
+    true
+  );
+
+  // CURRENT_MONTH resolves to July (index 6), NOT June (index 5)
+  assert.deepEqual(getPeriodMonthBounds('CURRENT_MONTH', wibMidnightBoundary), {
+    startMonth: 6,
+    endMonth: 6,
+  });
+
+  // KPI trend cutoff resolves to July (index 6)
+  const trend = buildKPITrendSeries([], {}, '2026', ['NAUFAL'], 'cumulative', wibMidnightBoundary);
+  assert.equal(trend.cutoffMonthIndex, 6);
+  assert.equal(trend.points[6].isFuture, false);
+  assert.equal(trend.points[7].isFuture, true);
+});
+
 
 

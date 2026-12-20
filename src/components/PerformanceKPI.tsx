@@ -1,7 +1,7 @@
 import React, { useMemo, useEffect, useRef, useState, useCallback } from 'react';
 import { ChevronLeft, ChevronRight, Layers, RotateCcw, Upload } from 'lucide-react';
 import { Project, EmployeeSupportData, UserAccount } from '../types';
-import { buildCumulativeMonthlyKPI, cn, getMasterPICs, MONTHS } from '../utils';
+import { buildCumulativeMonthlyKPI, cn, getMasterPICs, getWibDateParts, MONTHS } from '../utils';
 import { formatEmployeeLabel, getUserByPicKey } from '../auth/users';
 import { isSectionHeadUser } from '../sectionHeadKpi';
 import { isImpStaffUser } from '../impStaffKpi';
@@ -165,7 +165,7 @@ export function PerformanceKPI({
   isExporting = false,
 }: PerformanceKPIProps) {
   const [isClearingSnapshot, setIsClearingSnapshot] = useState(false);
-  const currentMonthIdx = new Date().getMonth();
+  const currentMonthIdx = getWibDateParts().monthIndex;
   const currentMonthName = MONTHS[currentMonthIdx] || 'Jan';
 
   // Desktop period filter

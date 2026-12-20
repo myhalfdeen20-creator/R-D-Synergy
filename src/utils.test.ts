@@ -29,6 +29,8 @@ import {
   getExtendDelayDays,
   applyTargetDateChange,
   getCompletedKpiProjectsForMonth,
+  getWibTodayISO,
+  isProjectPastTargetDate,
 } from './utils';
 import {
   buildActionWatchlist,
@@ -1307,6 +1309,32 @@ test('Priority 2: applyExcelImport merges linked -AUTO- duplicate rows in-place 
   assert.equal(replaceRes.projects[0].sensoricResult, 'Accepted');
   assert.equal(replaceRes.projects[0].ippMonth, '2026-05');
   assert.equal(replaceRes.projects[0].reportDocuments?.length, 1);
+});
+
+test('Prioritas 0: getWibTodayISO and isProjectPastTargetDate evaluate calendar dates in WIB (UTC+7) rather than UTC', () => {
+  // 2026-06-14T16:59:59Z is 2026-06-14 23:59:59 WIB -> still on target date (NOT overdue)
+  const beforeWibMidnight = new Date('2026-06-14T16:59:59Z');
+  assert.equal(getWibTodayISO(beforeWibMidnight), '2026-06-14');
+  assert.equal(
+    isProjectPastTargetDate({ status: 'On-Going', targetPenyelesaian: '2026-06-14' }, beforeWibMidnight),
+    false
+  );
+
+  // 2026-06-14T17:00:01Z is 2026-06-15 00:00:01 WIB (even though UTC is still June 14!) -> OVERDUE
+  const afterWibMidnight = new Date('2026-06-14T17:00:01Z');
+  assert.equal(getWibTodayISO(afterWibMidnight), '2026-06-15');
+  assert.equal(
+    isProjectPastTargetDate({ status: 'On-Going', targetPenyelesaian: '2026-06-14' }, afterWibMidnight),
+    true
+  );
+  assert.equal(
+    isProjectPastTargetDate({ status: 'On-Going', targetPenyelesaian: '2026-06-15' }, afterWibMidnight),
+    false
+  );
+  assert.equal(
+    isProjectPastTargetDate({ status: 'Completed', targetPenyelesaian: '2026-06-14' }, afterWibMidnight),
+    false
+  );
 });
 
 

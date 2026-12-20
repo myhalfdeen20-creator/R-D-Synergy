@@ -29,6 +29,15 @@ export default defineConfig(() => {
             if (/\/node_modules\/lucide-react\//.test(id)) {
               return 'vendor-icons';
             }
+            if (/\/node_modules\/(exceljs|jszip|fast-csv|saxes|tmp|archiver)\//.test(id)) {
+              return 'vendor-excel';
+            }
+            if (/\/node_modules\/(jspdf|jspdf-autotable|fflate|html2canvas|canvg)\//.test(id)) {
+              return 'vendor-pdf';
+            }
+            if (/\/node_modules\/pptxgenjs\//.test(id)) {
+              return 'vendor-pptx';
+            }
           },
         },
       },

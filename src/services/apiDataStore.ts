@@ -22,8 +22,10 @@ import {
   ProjectQueryFilter,
   StorageBackend,
   SyncRevisions,
+  WorkspaceBootstrapResult,
   createLocalDataStore,
 } from './dataStore';
+import { setAuthToken } from './authClient';
 import { normalizeYearsMetadata, parseJsonApiPayload } from '../utils/apiResponseGuard';
 
 const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '')
@@ -80,6 +82,7 @@ async function workspaceApiRequest<T>(
 export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
   const localPrefs = createLocalDataStore(storage, []);
   let latestMutationRevision: string | null = null;
+  const inFlightBootstrapRequests = new Map<string, Promise<WorkspaceBootstrapResult>>();
 
   const recordMutationRevision = (payload: { revision?: unknown } | null | undefined) => {
     if (payload && typeof payload.revision === 'string' && payload.revision.trim()) {
@@ -185,6 +188,49 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
         `/api/projects?${qs.toString()}`
       );
       return Boolean(data.duplicate);
+    },
+
+    async bootstrapWorkspace(
+      options: { year?: string; optional?: boolean } = {}
+    ): Promise<WorkspaceBootstrapResult> {
+      const qs = new URLSearchParams();
+      if (options.year && options.year.trim()) {
+        qs.set('year', options.year.trim());
+      }
+      if (options.optional) {
+        qs.set('optional', '1');
+      }
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      const inflightKey = `/api/bootstrap${suffix}`;
+      const existingInflight = inFlightBootstrapRequests.get(inflightKey);
+      if (existingInflight) {
+        return existingInflight;
+      }
+
+      const promise = (async (): Promise<WorkspaceBootstrapResult> => {
+        const data = await workspaceApiRequest<WorkspaceBootstrapResult>(inflightKey);
+        if (!data.authenticated || !data.user) {
+          setAuthToken(null);
+          return { authenticated: false, user: null };
+        }
+        const normalizedMeta = normalizeYearsMetadata(data.yearsMetadata);
+        return {
+          authenticated: true,
+          user: data.user,
+          users: Array.isArray(data.users) ? data.users : [],
+          resolvedYear: data.resolvedYear,
+          projects: Array.isArray(data.projects) ? data.projects : [],
+          manualKPIs: data.manualKPIs || {},
+          yearsMetadata: normalizedMeta || undefined,
+          syncRevisions: data.syncRevisions,
+          defaultPasswordConfigured: data.defaultPasswordConfigured,
+        };
+      })().finally(() => {
+        inFlightBootstrapRequests.delete(inflightKey);
+      });
+
+      inFlightBootstrapRequests.set(inflightKey, promise);
+      return promise;
     },
 
     async getSyncRevisions(year?: string): Promise<SyncRevisions> {

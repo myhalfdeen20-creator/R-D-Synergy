@@ -60,3 +60,102 @@ export function shouldReloadForRevision(
   if (lastKnownRevision === null) return false;
   return cleanIncoming !== lastKnownRevision;
 }
+
+export interface SyncRevisionsShape {
+  revision: string;
+  projectsRev: string;
+  kpisRev: string;
+  yearsRev: string;
+  usersRev: string;
+}
+
+export type SyncMutationScope = 'projects' | 'kpis' | 'years' | 'users';
+
+function updateScopedRevisionWatermark(
+  prevScoped: string,
+  nextRev: string,
+  target: 'year' | 'all' | 'both'
+): string {
+  let prevYear = '0';
+  let prevAll = '0';
+  if (prevScoped && prevScoped !== '0') {
+    const sepIdx = prevScoped.indexOf('|');
+    if (sepIdx >= 0) {
+      prevYear = prevScoped.slice(0, sepIdx) || '0';
+      prevAll = prevScoped.slice(sepIdx + 1) || '0';
+    } else {
+      prevYear = prevScoped;
+      prevAll = '0';
+    }
+  }
+  const nextYear = target === 'year' || target === 'both' ? nextRev : prevYear;
+  const nextAll = target === 'all' || target === 'both' ? nextRev : prevAll;
+  return `${nextYear}|${nextAll}`;
+}
+
+/**
+ * Updates the client-side sync watermark immediately after a local mutation,
+ * preserving the server's exact `${yearRev}|${allRev}` format for projectsRev & kpisRev
+ * so subsequent `/api/sync` polls never trigger false-positive full reloads on untouched domains.
+ */
+export function applyLocalMutationRevision(
+  prev: SyncRevisionsShape,
+  piggybackedRev: string,
+  scopes: SyncMutationScope[],
+  selectedYear: string,
+  options: { yearScope?: 'year' | 'all' | 'both' } = {}
+): SyncRevisionsShape {
+  const cleanRev = piggybackedRev.trim();
+  if (!cleanRev) return prev;
+  const scopeSet = new Set(scopes);
+  const resolvedTarget: 'year' | 'all' | 'both' =
+    options.yearScope ?? (/^\d{4}$/.test(selectedYear.trim()) ? 'year' : 'all');
+
+  return {
+    revision: cleanRev,
+    projectsRev: scopeSet.has('projects')
+      ? updateScopedRevisionWatermark(prev.projectsRev, cleanRev, resolvedTarget)
+      : prev.projectsRev,
+    kpisRev: scopeSet.has('kpis')
+      ? updateScopedRevisionWatermark(prev.kpisRev, cleanRev, resolvedTarget)
+      : prev.kpisRev,
+    yearsRev: scopeSet.has('years') ? cleanRev : prev.yearsRev,
+    usersRev: scopeSet.has('users') ? cleanRev : prev.usersRev,
+  };
+}
+
+/**
+ * Computes all cached year keys that must be invalidated alongside a mutation so
+ * switching between a specific year (e.g. "2026"), "All", and adjacent carry-over years
+ * never serves stale data.
+ */
+export function getRelatedYearsToInvalidate(params: {
+  selectedYear: string;
+  mutatedYears?: Array<string | undefined | null>;
+  includeAdjacent?: boolean;
+}): string[] {
+  const result = new Set<string>();
+  const active = params.selectedYear.trim();
+
+  if (active !== 'All') {
+    result.add('All');
+  }
+
+  for (const rawYr of params.mutatedYears || []) {
+    const yr = typeof rawYr === 'string' ? rawYr.trim() : '';
+    if (!yr) continue;
+    if (yr !== active) {
+      result.add(yr);
+    }
+    if (params.includeAdjacent && /^\d{4}$/.test(yr)) {
+      const yrNum = parseInt(yr, 10);
+      const prevYr = String(yrNum - 1);
+      const nextYr = String(yrNum + 1);
+      if (prevYr !== active) result.add(prevYr);
+      if (nextYr !== active) result.add(nextYr);
+    }
+  }
+
+  return Array.from(result);
+}
+
