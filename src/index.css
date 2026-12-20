@@ -8,6 +8,18 @@
 
 @layer base {
   html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  @supports not (height: 100dvh) {
+    .h-dvh {
+      height: 100%;
+    }
+  }
+
+  html,
   body {
     font-family: var(--font-sans);
     background-color: #f7f8fa;

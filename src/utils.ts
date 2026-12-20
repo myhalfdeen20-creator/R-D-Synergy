@@ -1663,11 +1663,103 @@ export function deleteYearData(
 
 export type ExcelImportMode = 'merge' | 'replace';
 
+function normalizeHubMergeNameKey(value: string): string {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/—/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function hasOverlappingPic(a: Project, b: Project): boolean {
+  const picsA = a.picKeys && a.picKeys.length > 0 ? a.picKeys : extractPICs(a.pic);
+  const picsB = b.picKeys && b.picKeys.length > 0 ? b.picKeys : extractPICs(b.pic);
+  if (picsA.length === 0 || picsB.length === 0) return true;
+  if (picsA.includes('TBD') || picsB.includes('TBD')) return true;
+  return picsA.some((p) => picsB.includes(p));
+}
+
+function mergePreservedKpiFields(incoming: Project, existing: Project): Project {
+  return normalizeProject({
+    ...incoming,
+    benefitResult: incoming.benefitResult || existing.benefitResult,
+    sensoricResult: incoming.sensoricResult || existing.sensoricResult,
+    documentRevisions:
+      incoming.documentRevisions !== undefined
+        ? incoming.documentRevisions
+        : existing.documentRevisions,
+    reportDocuments:
+      incoming.reportDocuments && incoming.reportDocuments.length > 0
+        ? incoming.reportDocuments
+        : existing.reportDocuments,
+    ippMonth: incoming.ippMonth || existing.ippMonth,
+    ippAliasName: incoming.ippAliasName || existing.ippAliasName,
+    ippSpeedStdDays:
+      incoming.ippSpeedStdDays !== undefined ? incoming.ippSpeedStdDays : existing.ippSpeedStdDays,
+    ippSpeedActualDays:
+      incoming.ippSpeedActualDays !== undefined
+        ? incoming.ippSpeedActualDays
+        : existing.ippSpeedActualDays,
+    ippComplianceStageIndices:
+      incoming.ippComplianceStageIndices || existing.ippComplianceStageIndices,
+    ippCompliancePt2Index:
+      incoming.ippCompliancePt2Index !== undefined
+        ? incoming.ippCompliancePt2Index
+        : existing.ippCompliancePt2Index,
+    ippExcludedPics:
+      incoming.ippExcludedPics && incoming.ippExcludedPics.length > 0
+        ? incoming.ippExcludedPics
+        : existing.ippExcludedPics,
+  });
+}
+
+export function hasEmbeddedYearInProjectCode(kodeProject: string): boolean {
+  return /\b[A-Z]{2,5}\d{2}-/i.test(String(kodeProject || '').trim());
+}
+
+export function canMatchCrossYearByCode(existing: Project, incoming: Project): boolean {
+  if (existing.section !== incoming.section) return false;
+  const exCode = existing.kodeProject.trim().toUpperCase();
+  const incCode = incoming.kodeProject.trim().toUpperCase();
+  if (!exCode || exCode !== incCode) return false;
+  if (/-AUTO-/i.test(incCode)) return false;
+
+  const exYearStr = extractYearFromDate(existing.targetPenyelesaian) || existing.year || '';
+  const incYearStr = extractYearFromDate(incoming.targetPenyelesaian) || incoming.year || '';
+  if (exYearStr && incYearStr) {
+    const exYear = parseInt(exYearStr, 10);
+    const incYear = parseInt(incYearStr, 10);
+    if (!Number.isNaN(exYear) && !Number.isNaN(incYear) && Math.abs(exYear - incYear) > 1) {
+      return false;
+    }
+  }
+
+  // If the code explicitly embeds a 2-digit year (e.g. MTPP26-015), it uniquely identifies the project across a carry-over/extend year boundary
+  if (hasEmbeddedYearInProjectCode(incCode)) {
+    return true;
+  }
+
+  // For generic codes without an embedded year (e.g. PRJ-001), require matching name/alias so next year's new project isn't overwritten
+  const exName = normalizeHubMergeNameKey(existing.namaProject);
+  const incName = normalizeHubMergeNameKey(incoming.namaProject);
+  const exAlias = existing.ippAliasName ? normalizeHubMergeNameKey(existing.ippAliasName) : '';
+  return (
+    (exName.length >= 3 && exName === incName) ||
+    (exAlias.length >= 3 && exAlias === incName)
+  );
+}
+
 export function applyExcelImport(
   currentProjects: Project[],
   importedProjects: Project[],
-  options: { mode: ExcelImportMode; section: Project['section']; year: string }
-): { projects: Project[]; added: number; updated: number } {
+  options: {
+    mode: ExcelImportMode;
+    section: Project['section'];
+    year: string;
+    /** Optional map of incomingProject.id -> existingHubProject.id to merge duplicate/AUTO rows in-place */
+    linkToExistingMap?: Record<string, string>;
+  }
+): { projects: Project[]; added: number; updated: number; removedGhostIds: string[] } {
   const normalizedImported = importedProjects.map((p) =>
     normalizeProject({
       ...p,
@@ -1678,14 +1770,68 @@ export function applyExcelImport(
   );
 
   if (options.mode === 'replace') {
-    const kept = currentProjects.filter((p) => {
+    const kept: Project[] = [];
+    const replacedScope: Project[] = [];
+    for (const p of currentProjects) {
       const pYear = extractYearFromDate(p.targetPenyelesaian) || p.year || '';
-      return !(p.section === options.section && (options.year === 'All' || pYear === options.year));
+      const inTargetScope =
+        p.section === options.section && (options.year === 'All' || pYear === options.year);
+      const isCrossYearDuplicateOfIncoming =
+        !inTargetScope &&
+        p.section === options.section &&
+        normalizedImported.some((inc) => canMatchCrossYearByCode(p, inc));
+      if (inTargetScope || isCrossYearDuplicateOfIncoming) {
+        replacedScope.push(p);
+      } else {
+        kept.push(p);
+      }
+    }
+
+    // Even in Replace mode, carry over KPI review fields (Benefit, Sensorik, LHP, ippMonth, ippAliasName)
+    // for projects that still exist by exact kodeProject or normalized title + overlapping PIC!
+    const priorByCode = new Map<string, Project>();
+    replacedScope.forEach((p) => {
+      const codeKey = p.kodeProject.trim().toUpperCase();
+      if (codeKey && !priorByCode.has(codeKey)) priorByCode.set(codeKey, p);
     });
+    const usedPriorIds = new Set<string>();
+    const keptIdSet = new Set(kept.map((p) => p.id));
+    const enrichedImported = normalizedImported.map((inc) => {
+      const codeKey = inc.kodeProject.trim().toUpperCase();
+      let prior = priorByCode.get(codeKey);
+      if (prior && usedPriorIds.has(prior.id)) prior = undefined;
+      if (!prior) {
+        const incNameKey = normalizeHubMergeNameKey(inc.namaProject);
+        if (incNameKey.length >= 3) {
+          prior = replacedScope.find((cand) => {
+            if (usedPriorIds.has(cand.id)) return false;
+            if (!hasOverlappingPic(cand, inc)) return false;
+            const cKey = normalizeHubMergeNameKey(cand.namaProject);
+            const cAlias = cand.ippAliasName ? normalizeHubMergeNameKey(cand.ippAliasName) : '';
+            return cKey === incNameKey || (cAlias.length >= 3 && cAlias === incNameKey);
+          });
+        }
+      }
+      if (!prior) {
+        if (keptIdSet.has(inc.id)) {
+          const safeId = `${inc.id}-${inc.year || options.year}-${Math.random().toString(36).slice(2, 6)}`;
+          keptIdSet.add(safeId);
+          return { ...inc, id: safeId };
+        }
+        keptIdSet.add(inc.id);
+        return inc;
+      }
+      usedPriorIds.add(prior.id);
+      const merged = mergePreservedKpiFields({ ...inc, id: prior.id }, prior);
+      keptIdSet.add(merged.id);
+      return merged;
+    });
+
     return {
-      projects: [...kept, ...normalizedImported],
-      added: normalizedImported.length,
+      projects: [...kept, ...enrichedImported],
+      added: enrichedImported.length,
       updated: 0,
+      removedGhostIds: [],
     };
   }
 
@@ -1695,41 +1841,160 @@ export function applyExcelImport(
     return `${p.section}|${yr}|${p.kodeProject.trim().toUpperCase()}`;
   };
   const indexByScopeCode = new Map<string, number>();
-  result.forEach((p, idx) => {
+  const indexById = new Map<string, number>();
+  const indicesBySectionCode = new Map<string, number[]>();
+  const registerIndex = (p: Project, idx: number) => {
     indexByScopeCode.set(makeMergeKey(p), idx);
-  });
+    indexById.set(p.id, idx);
+    const secCodeKey = `${p.section}|${p.kodeProject.trim().toUpperCase()}`;
+    const list = indicesBySectionCode.get(secCodeKey) || [];
+    if (!list.includes(idx)) {
+      list.push(idx);
+      indicesBySectionCode.set(secCodeKey, list);
+    }
+  };
+  result.forEach((p, idx) => registerIndex(p, idx));
+
+  const linkMap = options.linkToExistingMap || {};
+  const removedGhostIdSet = new Set<string>();
+  const findCrossYearCodeMatchIndex = (incoming: Project): number | undefined => {
+    const secCodeKey = `${incoming.section}|${incoming.kodeProject.trim().toUpperCase()}`;
+    const candidates = indicesBySectionCode.get(secCodeKey);
+    if (!candidates || candidates.length === 0) return undefined;
+    // Prefer official (non-ipp) projects first
+    const ordered = [...candidates].sort((a, b) => {
+      const aGhost = result[a]?.id.startsWith('ipp-') ? 1 : 0;
+      const bGhost = result[b]?.id.startsWith('ipp-') ? 1 : 0;
+      return aGhost - bGhost;
+    });
+    for (const idx of ordered) {
+      const cand = result[idx];
+      if (!cand || removedGhostIdSet.has(cand.id)) continue;
+      if (canMatchCrossYearByCode(cand, incoming)) {
+        return idx;
+      }
+    }
+    return undefined;
+  };
+  const findMatchingSyntheticIppIndex = (incoming: Project): number => {
+    if (incoming.id.startsWith('ipp-')) return -1;
+    const incYear = extractYearFromDate(incoming.targetPenyelesaian) || incoming.year || options.year;
+    const incKey = normalizeHubMergeNameKey(incoming.namaProject);
+    if (incKey.length < 3) return -1;
+    return result.findIndex((cand) => {
+      if (!cand || !cand.id.startsWith('ipp-') || removedGhostIdSet.has(cand.id)) return false;
+      if (cand.section !== incoming.section) return false;
+      const candYear = extractYearFromDate(cand.targetPenyelesaian) || cand.year || '';
+      if (candYear && incYear && candYear !== incYear) return false;
+      if (!hasOverlappingPic(cand, incoming)) return false;
+      const candNameKey = normalizeHubMergeNameKey(cand.namaProject);
+      const candAliasKey = cand.ippAliasName ? normalizeHubMergeNameKey(cand.ippAliasName) : '';
+      return candNameKey === incKey || (candAliasKey.length >= 3 && candAliasKey === incKey);
+    });
+  };
 
   let added = 0;
   let updated = 0;
 
   normalizedImported.forEach((incoming) => {
     const key = makeMergeKey(incoming);
-    const existingIdx = indexByScopeCode.get(key);
+    const linkedHubId = linkMap[incoming.id];
+    const linkedIdx =
+      typeof linkedHubId === 'string' && linkedHubId.trim()
+        ? indexById.get(linkedHubId.trim())
+        : undefined;
+    const existingIdx =
+      linkedIdx !== undefined
+        ? linkedIdx
+        : indexByScopeCode.get(key) ?? findCrossYearCodeMatchIndex(incoming);
+    const matchingGhostIdx = findMatchingSyntheticIppIndex(incoming);
+
     if (existingIdx !== undefined) {
       const existing = result[existingIdx];
-      result[existingIdx] = normalizeProject({
-        ...incoming,
-        id: existing.id,
-        benefitResult: incoming.benefitResult || existing.benefitResult,
-        sensoricResult: incoming.sensoricResult || existing.sensoricResult,
-        documentRevisions:
-          incoming.documentRevisions !== undefined
-            ? incoming.documentRevisions
-            : existing.documentRevisions,
-        reportDocuments:
-          incoming.reportDocuments && incoming.reportDocuments.length > 0
-            ? incoming.reportDocuments
-            : existing.reportDocuments,
-      });
+      // If linked via duplicate guard and incoming code is auto-generated (-AUTO-), keep official Hub kodeProject!
+      const incomingIsAuto = /-AUTO-/i.test(incoming.kodeProject);
+      const existingIsOfficial = !existing.id.startsWith('ipp-') && !/-AUTO-/i.test(existing.kodeProject);
+      const effectiveCode =
+        linkedIdx !== undefined && incomingIsAuto && existingIsOfficial
+          ? existing.kodeProject
+          : incoming.kodeProject;
+      const namesDiffer =
+        normalizeHubMergeNameKey(incoming.namaProject) !==
+        normalizeHubMergeNameKey(existing.namaProject);
+      let merged = mergePreservedKpiFields(
+        {
+          ...incoming,
+          id: existing.id,
+          kodeProject: effectiveCode,
+          // Keep existing official name when an -AUTO- duplicate row merges into it, saving variant as alias
+          namaProject:
+            linkedIdx !== undefined && incomingIsAuto && existingIsOfficial
+              ? existing.namaProject
+              : incoming.namaProject,
+          ippAliasName:
+            namesDiffer && !existing.ippAliasName
+              ? linkedIdx !== undefined && incomingIsAuto && existingIsOfficial
+                ? incoming.namaProject
+                : existing.namaProject
+              : existing.ippAliasName,
+        },
+        existing
+      );
+      if (matchingGhostIdx !== -1 && matchingGhostIdx !== existingIdx) {
+        const ghost = result[matchingGhostIdx];
+        merged = mergePreservedKpiFields(merged, ghost);
+        removedGhostIdSet.add(ghost.id);
+      }
+      result[existingIdx] = merged;
+      registerIndex(merged, existingIdx);
+      updated++;
+    } else if (matchingGhostIdx !== -1) {
+      // Absorb legacy synthetic `ipp-*` row into official Project Hub code & remove duplicate ghost
+      const ghost = result[matchingGhostIdx];
+      const safeIncomingId = indexById.has(incoming.id)
+        ? `${incoming.id}-${incoming.year || options.year}-${Math.random().toString(36).slice(2, 6)}`
+        : incoming.id;
+      const merged = mergePreservedKpiFields(
+        {
+          ...incoming,
+          id: safeIncomingId,
+          ippAliasName:
+            normalizeHubMergeNameKey(ghost.namaProject) !== normalizeHubMergeNameKey(incoming.namaProject)
+              ? ghost.namaProject
+              : ghost.ippAliasName,
+        },
+        ghost
+      );
+      removedGhostIdSet.add(ghost.id);
+      const nextIdx = result.length;
+      result.push(merged);
+      registerIndex(merged, nextIdx);
       updated++;
     } else {
-      indexByScopeCode.set(key, result.length);
-      result.push(incoming);
+      const safeIncoming = indexById.has(incoming.id)
+        ? {
+            ...incoming,
+            id: `${incoming.id}-${incoming.year || options.year}-${Math.random().toString(36).slice(2, 6)}`,
+          }
+        : incoming;
+      const nextIdx = result.length;
+      result.push(safeIncoming);
+      registerIndex(safeIncoming, nextIdx);
       added++;
     }
   });
 
-  return { projects: result, added, updated };
+  const finalProjects =
+    removedGhostIdSet.size > 0
+      ? result.filter((p) => !removedGhostIdSet.has(p.id))
+      : result;
+
+  return {
+    projects: finalProjects,
+    added,
+    updated,
+    removedGhostIds: Array.from(removedGhostIdSet),
+  };
 }
 
 

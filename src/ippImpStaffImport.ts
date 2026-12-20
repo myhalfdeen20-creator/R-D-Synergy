@@ -19,6 +19,11 @@ import {
   IMP_COMPLIANCE_STAGES,
   normalizeImpSensoryResult,
 } from './impStaffKpi';
+import {
+  SYNERGY_META_SHEET_NAME,
+  matchSynergyMetaEntry,
+  readSynergyMetaSheet,
+} from './ippHelpers';
 
 export interface ImpStaffIPPParseResult {
   format: 'imp-staff';
@@ -304,7 +309,11 @@ export async function parseImpStaffIPPWorkbook(
 
   const ignoredHiddenSheets: string[] = [];
   const sheetsRead: string[] = [];
+  const synergyMetaEntries = readSynergyMetaSheet(wb);
+  const usedMetaIds = new Set<string>();
+
   wb.worksheets.forEach((ws) => {
+    if (ws.name.trim().toUpperCase() === SYNERGY_META_SHEET_NAME) return;
     if (ws.state === 'hidden' || ws.state === 'veryHidden') {
       ignoredHiddenSheets.push(ws.name);
     }
@@ -835,9 +844,19 @@ export async function parseImpStaffIPPWorkbook(
     const delayDiff = diffCalendarDays(targetEnd, actualEnd);
     const delayDays = delayDiff !== null && delayDiff > 0 ? delayDiff : 0;
 
+    const metaMatch = matchSynergyMetaEntry(
+      synergyMetaEntries,
+      usedMetaIds,
+      draft.namaProject,
+      ippMonth
+    );
+
     return normalizeProject({
-      id: `ipp-imp-${detectedYear}-${detectedPicKey.toLowerCase()}-${String(draft.seqNo).padStart(3, '0')}`,
-      kodeProject: `IMP-${detectedYear}-${String(draft.seqNo).padStart(3, '0')}`,
+      id:
+        metaMatch?.projectId ||
+        `ipp-imp-${detectedYear}-${detectedPicKey.toLowerCase()}-${String(draft.seqNo).padStart(3, '0')}`,
+      kodeProject:
+        metaMatch?.kodeProject || `IMP-${detectedYear}-${String(draft.seqNo).padStart(3, '0')}`,
       namaProject: draft.namaProject,
       section: targetSection,
       kategori: 'Medium',

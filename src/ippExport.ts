@@ -25,6 +25,7 @@ import {
   resolveProjectActualCompletionDate,
   resolveProjectBriefingDate,
   selectIppProjects,
+  writeSynergyMetaSheet,
 } from './ippHelpers';
 
 export {
@@ -2197,6 +2198,19 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
 
   buildSemesterTable(9, 1); // Jan–Jun (Rows 9–31)
   buildSemesterTable(34, 7); // Jul–Des (Rows 34–56)
+
+  writeSynergyMetaSheet(
+    workbook,
+    ippProjects.map((item) => ({
+      projectId: item.project.id,
+      kodeProject: item.project.kodeProject,
+      namaProject: item.project.namaProject,
+      section: item.project.section,
+      year: item.completionYear || resolvedYear,
+      monthKey: `${item.completionYear || resolvedYear}-${String(item.completionMonth).padStart(2, '0')}`,
+      picKey: picKey.trim().toUpperCase(),
+    }))
+  );
 
   return workbook;
 }

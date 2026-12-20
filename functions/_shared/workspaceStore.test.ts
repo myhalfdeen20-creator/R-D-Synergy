@@ -966,6 +966,165 @@ test('importWorkspaceIPP defaults to safe kpi-only (0 Project Hub writes) and su
   );
 });
 
+test('Priority 1: importWorkspaceProjects deletes absorbed legacy ipp-* ghost rows in D1 and preserves KPI review data', async () => {
+  const db = createTestDb();
+  const managerLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const managerToken = managerLogin.data!.token;
+
+  const ghostSeed = makeSampleProject({
+    id: 'ipp-2026-yudi-99',
+    kodeProject: 'MTPP-2026-IPP-YUDI-99',
+    namaProject: 'Trial Wajan Induksi 30 cm',
+    section: 'MTPP',
+    pic: 'YUDI',
+    picKeys: ['YUDI'],
+    year: '2026',
+    ippMonth: '2026-04',
+    benefitResult: 'Efisiensi gas 15%',
+    sensoricResult: 'Pass',
+    status: 'Completed',
+    progress: 100,
+  });
+
+  const firstImport = await importWorkspaceProjects(db, {
+    bearerToken: managerToken,
+    projects: [
+      makeSampleProject({
+        id: 'official-wajan-30',
+        kodeProject: 'MTPP26-099',
+        namaProject: 'Trial Wajan Induksi 30 cm',
+        section: 'MTPP',
+        pic: 'YUDI',
+        picKeys: ['YUDI'],
+        year: '2026',
+        benefitResult: '',
+        sensoricResult: '',
+        status: 'Completed',
+        progress: 100,
+      }),
+    ],
+    mode: 'merge',
+    section: 'MTPP',
+    year: '2026',
+    seedProjects: [ghostSeed],
+  });
+
+  assert.equal(firstImport.ok, true);
+  assert.equal(firstImport.data?.removedGhostCount, 1);
+  const listed = await listWorkspaceProjects(db, {
+    bearerToken: managerToken,
+    year: '2026',
+  });
+  assert.equal(listed.ok, true);
+  assert.equal(
+    listed.data!.projects.some((p) => p.id === 'ipp-2026-yudi-99'),
+    false,
+    'Absorbed synthetic ipp-* row must be deleted from D1'
+  );
+  const official = listed.data!.projects.find((p) => p.kodeProject === 'MTPP26-099');
+  assert.ok(official, 'Official Hub project must exist in D1');
+  assert.equal(official.benefitResult, 'Efisiensi gas 15%');
+  assert.equal(official.sensoricResult, 'Pass');
+  assert.equal(official.ippMonth, '2026-04');
+
+  // Re-import an -AUTO- duplicate row linked via linkToExistingMap -> merges into official-wajan-30 without duplicating!
+  const linkedRes = await importWorkspaceProjects(db, {
+    bearerToken: managerToken,
+    projects: [
+      makeSampleProject({
+        id: 'excel-auto-wajan',
+        kodeProject: 'MTPP26-AUTO-01',
+        namaProject: 'Trial Wajan Induksi 30cm',
+        section: 'MTPP',
+        pic: 'YUDI',
+        picKeys: ['YUDI'],
+        year: '2026',
+        benefitResult: '',
+        sensoricResult: '',
+        status: 'Completed',
+        progress: 100,
+      }),
+    ],
+    mode: 'merge',
+    section: 'MTPP',
+    year: '2026',
+    linkToExistingMap: { 'excel-auto-wajan': official.id },
+  });
+  assert.equal(linkedRes.ok, true);
+  assert.equal(linkedRes.data?.added, 0);
+  assert.equal(linkedRes.data?.updated, 1);
+
+  const afterLink = await listWorkspaceProjects(db, {
+    bearerToken: managerToken,
+    year: '2026',
+  });
+  assert.equal(afterLink.data!.projects.length, 1);
+  assert.equal(afterLink.data!.projects[0].kodeProject, 'MTPP26-099');
+  assert.equal(afterLink.data!.projects[0].benefitResult, 'Efisiensi gas 15%');
+
+  // Section Head must be blocked (403) from calling mode: 'replace' (Ganti Semua Project / Reset)
+  const shLogin = await loginWithPassword(db, { username: 'rini', password: DEFAULT_PASS });
+  assert.equal(shLogin.ok, true);
+  const shReplaceAttempt = await importWorkspaceProjects(db, {
+    bearerToken: shLogin.data!.token,
+    mode: 'replace',
+    section: 'NPL',
+    year: '2026',
+    projects: [
+      makeSampleProject({
+        id: 'proj-npl-test-1',
+        kodeProject: 'NPL26-01',
+        namaProject: 'Test Reset Block',
+        section: 'NPL',
+        pic: 'JAFAR',
+        picKeys: ['JAFAR'],
+        year: '2026',
+        targetPenyelesaian: '2026-08-10',
+        status: 'On-Going',
+        progress: 20,
+      }),
+    ],
+  });
+  assert.equal(shReplaceAttempt.ok, false);
+  assert.equal(shReplaceAttempt.status, 403);
+
+  // Cross-year extended project (MTPP26-099 moving 2026 -> 2027) updates in-place in D1 without creating duplicate rows
+  const crossYearRes = await importWorkspaceProjects(db, {
+    bearerToken: managerToken,
+    mode: 'merge',
+    section: 'MTPP',
+    year: '2026',
+    projects: [
+      makeSampleProject({
+        id: 'proj-new-uuid-099',
+        kodeProject: 'MTPP26-099',
+        namaProject: 'Trial Wajan Induksi 30 cm',
+        section: 'MTPP',
+        pic: 'YUDI',
+        picKeys: ['YUDI'],
+        year: '2027',
+        targetPenyelesaian: '2027-02-15',
+        status: 'On-Going',
+        progress: 75,
+        benefitResult: '',
+      }),
+    ],
+  });
+  assert.equal(crossYearRes.ok, true);
+  assert.equal(crossYearRes.data!.updated, 1);
+  assert.equal(crossYearRes.data!.added, 0);
+
+  const allAfterCrossYear = await listWorkspaceProjects(db, {
+    bearerToken: managerToken,
+  });
+  const mtpp099Rows = allAfterCrossYear.data!.projects.filter((p) => p.kodeProject === 'MTPP26-099');
+  assert.equal(mtpp099Rows.length, 1);
+  assert.equal(mtpp099Rows[0].targetPenyelesaian, '2027-02-15');
+  assert.equal(mtpp099Rows[0].benefitResult, 'Efisiensi gas 15%');
+});
+
+
+
 
 
 

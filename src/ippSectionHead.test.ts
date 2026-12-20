@@ -116,12 +116,15 @@ test('Section Head 1-sheet SH Export builds exact structure with formulas and ro
     managerName: 'Dyah Ayu Paramitha',
   });
 
-  // Verify 1 visible worksheet named SH + official filename
-  assert.equal(workbook.worksheets.length, 1);
-  assert.equal(workbook.worksheets[0].name, 'SH');
+  // Verify 1 visible worksheet named SH + hidden _SYNERGY_META + official filename
+  const visibleSheets = workbook.worksheets.filter((s) => s.state !== 'veryHidden');
+  assert.equal(visibleSheets.length, 1);
+  assert.equal(visibleSheets[0].name, 'SH');
+  const metaSheet = workbook.getWorksheet('_SYNERGY_META');
+  assert.ok(metaSheet && metaSheet.state === 'veryHidden');
   assert.match(filename, /IPP_2150136_-_MELIA_TRIRACHMA_NINGTYAS_-_PR_-_SECT_HEAD_-_JAN-OKT_2026\.xlsx/);
 
-  const ws = workbook.worksheets[0];
+  const ws = visibleSheets[0];
   // Verify header metadata & Pengesahan
   assert.equal(ws.getCell('F5').value, ': Melia Trirachma Ningtyas');
   assert.equal(ws.getCell('F6').value, ': Machine & Tools SH');
@@ -175,6 +178,8 @@ test('Section Head 1-sheet SH Export builds exact structure with formulas and ro
   // CRITICAL STAFF PROTECTION: ONLY Melia's sole-PIC project is returned in shOwnProjects!
   // Yudi's, Naufal's, and Joint projects must be counted in skippedStaffProjectsCount, NOT in shOwnProjects!
   assert.equal(parsed.shOwnProjects.length, 1);
+  assert.equal(parsed.shOwnProjects[0].id, 'p-melia-sole');
+  assert.equal(parsed.shOwnProjects[0].kodeProject, 'MTPP-003');
   assert.equal(parsed.shOwnProjects[0].namaProject, 'PERHITUNGAN NUTRITION FACTS ALL MENU BEVERAGE');
   assert.deepEqual(parsed.shOwnProjects[0].picKeys, ['MELIA']);
   assert.ok(parsed.skippedStaffProjectsCount >= 3, 'Yudi, Naufal, and Joint projects must be protected');

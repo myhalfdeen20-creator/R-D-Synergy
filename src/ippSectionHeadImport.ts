@@ -15,6 +15,11 @@ import {
   WorkSection,
 } from './types';
 import { MONTHS, extractPICs, normalizeProject } from './utils';
+import {
+  SYNERGY_META_SHEET_NAME,
+  matchSynergyMetaEntry,
+  readSynergyMetaSheet,
+} from './ippHelpers';
 
 export interface IPPParseWarning {
   code: string;
@@ -239,6 +244,9 @@ function findVisibleSectionHeadSheet(wb: ExcelJS.Workbook): {
   const skippedHidden: string[] = [];
   const visible: ExcelJS.Worksheet[] = [];
   for (const ws of wb.worksheets) {
+    if (ws.name.trim().toUpperCase() === SYNERGY_META_SHEET_NAME) {
+      continue;
+    }
     if (ws.state === 'hidden' || ws.state === 'veryHidden') {
       skippedHidden.push(ws.name);
       continue;
@@ -377,6 +385,9 @@ export async function parseSectionHeadIPPWorkbook(
   const wb = new ExcelJS.Workbook();
   const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   await wb.xlsx.load(data as unknown as ArrayBuffer);
+
+  const synergyMetaEntries = readSynergyMetaSheet(wb);
+  const usedMetaIds = new Set<string>();
 
   const { sheet: ws, skippedHidden } = findVisibleSectionHeadSheet(wb);
   if (!ws) {
@@ -607,6 +618,7 @@ export async function parseSectionHeadIPPWorkbook(
 
     const seqIdx = shProjectMap.size + 1;
     const ippMonth = `${detectedYear}-${String(monthNum).padStart(2, '0')}`;
+    const metaMatch = matchSynergyMetaEntry(synergyMetaEntries, usedMetaIds, title, ippMonth);
     const steps = Array(SLA_STEPS.length).fill(false);
     steps[0] = true;
     steps[9] = true;
@@ -617,8 +629,10 @@ export async function parseSectionHeadIPPWorkbook(
     }
 
     const proj = normalizeProject({
-      id: `ipp-${detectedYear}-${detectedPicKey.toLowerCase()}-sh-${seqIdx}`,
-      kodeProject: `IPP-${detectedYear}-${detectedPicKey}-SH-${String(seqIdx).padStart(2, '0')}`,
+      id: metaMatch?.projectId || `ipp-${detectedYear}-${detectedPicKey.toLowerCase()}-sh-${seqIdx}`,
+      kodeProject:
+        metaMatch?.kodeProject ||
+        `IPP-${detectedYear}-${detectedPicKey}-SH-${String(seqIdx).padStart(2, '0')}`,
       namaProject: title,
       section: targetSection,
       kategori: 'Medium',

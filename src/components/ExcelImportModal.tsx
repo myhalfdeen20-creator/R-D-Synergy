@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   X,
   Upload,
@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   Sparkles,
   Info,
+  Link2,
+  ShieldCheck,
 } from 'lucide-react';
 import { Project, Section, WorkSection } from '../types';
 import { WORK_SECTIONS } from '../auth/users';
@@ -17,6 +19,10 @@ import {
   ExcelImportResult,
 } from '../excelImport';
 import { cn } from '../utils';
+import {
+  previewHubReplaceImpact,
+  reconcileHubExcelImport,
+} from '../utils/hubImportReconcile';
 
 interface ExcelImportModalProps {
   isOpen: boolean;
@@ -24,10 +30,17 @@ interface ExcelImportModalProps {
   accessibleSections: Section[];
   currentSection: Section;
   selectedYear: string;
+  existingProjects?: Project[];
+  canReplaceImport?: boolean;
   onConfirmImport: (
     projects: Project[],
-    options: { mode: ExcelImportMode; section: WorkSection; year: string }
-  ) => Promise<{ added: number; updated: number; total: number }>;
+    options: {
+      mode: ExcelImportMode;
+      section: WorkSection;
+      year: string;
+      linkToExistingMap?: Record<string, string>;
+    }
+  ) => Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }>;
 }
 
 export function ExcelImportModal({
@@ -36,6 +49,8 @@ export function ExcelImportModal({
   accessibleSections,
   currentSection,
   selectedYear,
+  existingProjects = [],
+  canReplaceImport = true,
   onConfirmImport,
 }: ExcelImportModalProps) {
   const allowedWorkSections: WorkSection[] = accessibleSections.includes('All')
@@ -55,7 +70,8 @@ export function ExcelImportModal({
   const [normalizeCodePrefix, setNormalizeCodePrefix] = useState(true);
   const [treatHoldNotesAsHold, setTreatHoldNotesAsHold] = useState(true);
   const [fillCompletedActualDates, setFillCompletedActualDates] = useState(true);
-  const [fixObviousYearTypos, setFixObviousYearTypos] = useState(true);
+  const [fixObviousYearTypos, setFixObviousYearTypos] = useState(false);
+  const [confirmResetDeletion, setConfirmResetDeletion] = useState(false);
 
   const [fileName, setFileName] = useState('');
   const [fileBuffer, setFileBuffer] = useState<ArrayBuffer | null>(null);
@@ -65,18 +81,75 @@ export function ExcelImportModal({
   const [downloadingType, setDownloadingType] = useState<'sla' | 'simple' | null>(null);
   const [parseError, setParseError] = useState('');
   const [preview, setPreview] = useState<ExcelImportResult | null>(null);
+  const [linkToExistingMap, setLinkToExistingMap] = useState<Record<string, string>>({});
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const userPickedSectionRef = useRef(false);
+  const userPickedYearRef = useRef(false);
+  const autoDetectedFileRef = useRef<ArrayBuffer | null>(null);
+
+  const effectiveImportMode: ExcelImportMode = canReplaceImport ? importMode : 'merge';
+
+  const hubReconcile = useMemo(() => {
+    if (!preview || preview.projects.length === 0) return null;
+    return reconcileHubExcelImport(existingProjects, preview.projects, {
+      section: targetSection,
+      year: defaultYear,
+    });
+  }, [preview, existingProjects, targetSection, defaultYear]);
+
+  const replaceImpact = useMemo(() => {
+    if (!preview || preview.projects.length === 0 || effectiveImportMode !== 'replace') return null;
+    return previewHubReplaceImpact(existingProjects, preview.projects, {
+      section: targetSection,
+      year: defaultYear,
+    });
+  }, [preview, existingProjects, targetSection, defaultYear, effectiveImportMode]);
+
+  useEffect(() => {
+    setConfirmResetDeletion(false);
+  }, [effectiveImportMode, preview, targetSection, defaultYear]);
+
+  useEffect(() => {
+    if (!canReplaceImport && importMode === 'replace') {
+      setImportMode('merge');
+    }
+  }, [canReplaceImport, importMode]);
+
+  // Auto-seed high-confidence duplicate links so -AUTO- or slightly renamed rows merge cleanly instead of creating duplicates
+  useEffect(() => {
+    if (!hubReconcile) {
+      setLinkToExistingMap({});
+      return;
+    }
+    const nextLinks: Record<string, string> = {};
+    hubReconcile.items.forEach((item) => {
+      if (item.kind === 'potential-duplicate' && item.suggestedLinkHubId) {
+        nextLinks[item.incomingId] = item.suggestedLinkHubId;
+      }
+    });
+    setLinkToExistingMap(nextLinks);
+  }, [hubReconcile]);
 
   useEffect(() => {
     if (isOpen) {
+      userPickedSectionRef.current = false;
+      userPickedYearRef.current = false;
+      autoDetectedFileRef.current = null;
+      setImportMode('merge');
+      setConfirmResetDeletion(false);
       setTargetSection(defaultWorkSection);
       setDefaultYear(/^\d{4}$/.test(selectedYear) ? selectedYear : String(new Date().getFullYear()));
       setParseError('');
     } else {
+      userPickedSectionRef.current = false;
+      userPickedYearRef.current = false;
+      autoDetectedFileRef.current = null;
       setFileName('');
       setFileBuffer(null);
       setPreview(null);
+      setLinkToExistingMap({});
+      setConfirmResetDeletion(false);
       setParseError('');
       setIsDragging(false);
     }
@@ -103,6 +176,54 @@ export function ExcelImportModal({
       .then((res) => {
         if (cancelled) return;
         if (res.ok === true) {
+          if (autoDetectedFileRef.current !== fileBuffer) {
+            autoDetectedFileRef.current = fileBuffer;
+            const haystacks = [...res.sheetNames, fileName];
+            let nextDetectedSection: WorkSection | null = null;
+            let nextDetectedYear: string | null = null;
+
+            if (currentSection === 'All' && !userPickedSectionRef.current) {
+              const foundSections = new Set<WorkSection>();
+              for (const text of haystacks) {
+                const matches = text.toUpperCase().match(/\b(NPL|RTL|IMP|MTPP|LAB|ADM)\b/g);
+                if (matches) {
+                  for (const m of matches) {
+                    if (allowedWorkSections.includes(m as WorkSection)) {
+                      foundSections.add(m as WorkSection);
+                    }
+                  }
+                }
+              }
+              if (foundSections.size === 1) {
+                const detected = Array.from(foundSections)[0];
+                if (detected !== targetSection) {
+                  nextDetectedSection = detected;
+                }
+              }
+            }
+
+            if (!userPickedYearRef.current) {
+              const foundYears = new Set<string>();
+              for (const text of haystacks) {
+                const yrMatches = text.match(/\b(20[2-3]\d)\b/g);
+                if (yrMatches) {
+                  for (const y of yrMatches) foundYears.add(y);
+                }
+              }
+              if (foundYears.size === 1) {
+                const detectedYear = Array.from(foundYears)[0];
+                if (detectedYear !== defaultYear) {
+                  nextDetectedYear = detectedYear;
+                }
+              }
+            }
+
+            if (nextDetectedSection || nextDetectedYear) {
+              if (nextDetectedSection) setTargetSection(nextDetectedSection);
+              if (nextDetectedYear) setDefaultYear(nextDetectedYear);
+              return;
+            }
+          }
           setPreview(res);
           setParseError('');
         } else {
@@ -133,6 +254,11 @@ export function ExcelImportModal({
     fillCompletedActualDates,
     fixObviousYearTypos,
   ]);
+
+  const existingById = useMemo(
+    () => new Map(existingProjects.map((p) => [p.id, p])),
+    [existingProjects]
+  );
 
   if (!isOpen) return null;
 
@@ -199,15 +325,21 @@ export function ExcelImportModal({
     }
   };
 
+  const needsResetDeletionConfirm =
+    effectiveImportMode === 'replace' &&
+    Boolean(replaceImpact && replaceImpact.willDeleteProjects.length > 0);
+
   const handleConfirm = async () => {
     if (!preview || preview.projects.length === 0 || isImporting) return;
+    if (needsResetDeletionConfirm && !confirmResetDeletion) return;
     setIsImporting(true);
     setParseError('');
     try {
       await onConfirmImport(preview.projects, {
-        mode: importMode,
+        mode: effectiveImportMode,
         section: targetSection,
         year: defaultYear,
+        linkToExistingMap: effectiveImportMode === 'merge' ? linkToExistingMap : undefined,
       });
       onClose();
     } catch (err) {
@@ -217,6 +349,18 @@ export function ExcelImportModal({
       setIsImporting(false);
     }
   };
+
+  const activeLinkedDuplicateCount = hubReconcile
+    ? hubReconcile.items.filter(
+        (item) => item.kind === 'potential-duplicate' && Boolean(linkToExistingMap[item.incomingId])
+      ).length
+    : 0;
+
+  const flaggedDuplicateItems = hubReconcile
+    ? hubReconcile.items.filter(
+        (item) => item.kind === 'potential-duplicate' || Boolean(item.inFileDuplicateOfCode)
+      )
+    : [];
 
   const getStatusBadge = (status: Project['status']) => {
     if (status === 'Completed') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
@@ -298,7 +442,10 @@ export function ExcelImportModal({
               <select
                 id="import-target-section"
                 value={targetSection}
-                onChange={(e) => setTargetSection(e.target.value as WorkSection)}
+                onChange={(e) => {
+                  userPickedSectionRef.current = true;
+                  setTargetSection(e.target.value as WorkSection);
+                }}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20 focus:border-[#D9232E]"
               >
                 {allowedWorkSections.map((sec) => (
@@ -322,7 +469,10 @@ export function ExcelImportModal({
                 inputMode="numeric"
                 maxLength={4}
                 value={defaultYear}
-                onChange={(e) => setDefaultYear(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                onChange={(e) => {
+                  userPickedYearRef.current = true;
+                  setDefaultYear(e.target.value.replace(/\D/g, '').slice(0, 4));
+                }}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20 focus:border-[#D9232E]"
               />
             </div>
@@ -336,12 +486,14 @@ export function ExcelImportModal({
               </label>
               <select
                 id="import-mode-select"
-                value={importMode}
+                value={effectiveImportMode}
                 onChange={(e) => setImportMode(e.target.value as ExcelImportMode)}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20 focus:border-[#D9232E]"
               >
-                <option value="merge">Merge / Update per Kode</option>
-                <option value="replace">Ganti Data Section &amp; Tahun</option>
+                <option value="merge">Update Timeline</option>
+                {canReplaceImport && (
+                  <option value="replace">Ganti Semua Project (Reset)</option>
+                )}
               </select>
             </div>
           </div>
@@ -356,8 +508,8 @@ export function ExcelImportModal({
                 className="rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E]"
               />
               <span>
-                Seragamkan awalan kode ke{' '}
-                <strong className="font-mono">{targetSection}{defaultYear.slice(-2)}-</strong>
+                Seragamkan awalan section kode ke{' '}
+                <strong className="font-mono">{targetSection}</strong> (tahun kode dijaga)
               </span>
             </label>
 
@@ -388,7 +540,11 @@ export function ExcelImportModal({
                 onChange={(e) => setFixObviousYearTypos(e.target.checked)}
                 className="rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E]"
               />
-              <span>Perbaiki otomatis typo tahun (mis. 2025 &rarr; {defaultYear})</span>
+              <span>
+                Perbaiki otomatis typo tahun tahap (mis.{' '}
+                {/^\d{4}$/.test(defaultYear) ? Number(defaultYear) - 1 : new Date().getFullYear() - 1}{' '}
+                &rarr; {/^\d{4}$/.test(defaultYear) ? defaultYear : new Date().getFullYear()})
+              </span>
             </label>
           </div>
 
@@ -567,6 +723,237 @@ export function ExcelImportModal({
                 </div>
               )}
 
+              {preview.inFileDuplicateCodes.length > 0 && (
+                <div
+                  data-testid="hub-import-infile-dup-codes"
+                  className="p-3 rounded-xl bg-amber-50 border border-amber-300/80 text-xs text-amber-900 space-y-1"
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>
+                      {preview.inFileDuplicateCodes.length} kode project muncul lebih dari sekali di dalam file Excel ini:
+                    </span>
+                  </div>
+                  <div className="space-y-0.5 text-[11px] text-amber-800 pl-5">
+                    {preview.inFileDuplicateCodes.slice(0, 4).map((dup, idx) => (
+                      <p key={`dupcode-${idx}`}>
+                        <span className="font-mono font-semibold">{dup.kodeProject}</span>:{' '}
+                        {dup.droppedName !== dup.keptName
+                          ? `"${dup.droppedName.slice(0, 45)}" tertimpa oleh "${dup.keptName.slice(0, 45)}"`
+                          : 'baris terakhir yang dipakai'}
+                      </p>
+                    ))}
+                    {preview.inFileDuplicateCodes.length > 4 && (
+                      <p className="font-medium">
+                        +{preview.inFileDuplicateCodes.length - 4} kode dobel lainnya
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Reset Mode Impact & Deletion Safety Panel */}
+              {effectiveImportMode === 'replace' && replaceImpact && (
+                <section
+                  data-testid="hub-import-replace-impact"
+                  className={cn(
+                    'rounded-xl border overflow-hidden',
+                    replaceImpact.willDeleteProjects.length > 0
+                      ? 'border-rose-300 bg-rose-50/40'
+                      : 'border-slate-200 bg-white'
+                  )}
+                >
+                  <div className="px-3.5 py-2.5 border-b border-rose-200/70 bg-rose-50/70 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <div className="min-w-0">
+                        <h3 className="text-xs font-semibold text-rose-950">
+                          Dampak Mode Ganti Semua Project (Reset) — Section {targetSection} ({defaultYear})
+                        </h3>
+                        <p className="text-[11px] text-rose-800 tabular-nums mt-0.5">
+                          {replaceImpact.willUpdateCount} diperbarui (KPI dijaga) ·{' '}
+                          {replaceImpact.willAddCount} proyek baru ·{' '}
+                          <strong className="font-semibold">
+                            {replaceImpact.willDeleteProjects.length} proyek lama akan dihapus permanen
+                          </strong>
+                          {replaceImpact.crossYearIncomingCount > 0
+                            ? ` · ${replaceImpact.crossYearIncomingCount} proyek target lintas tahun`
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {replaceImpact.willDeleteProjects.length > 0 && (
+                    <div className="px-3.5 py-2.5 space-y-2 text-xs">
+                      <div className="text-[11px] text-slate-700 space-y-1">
+                        <p className="font-semibold text-rose-900">
+                          Proyek lama di Hub yang tidak ada di Excel dan akan terhapus:
+                        </p>
+                        <ul className="space-y-0.5 pl-3 list-disc text-slate-700">
+                          {replaceImpact.willDeleteProjects.slice(0, 5).map((delProj) => {
+                            const hasKpiData = Boolean(
+                              delProj.benefitResult ||
+                                delProj.sensoricResult ||
+                                (delProj.documentRevisions && delProj.documentRevisions > 0) ||
+                                delProj.ippMonth !== undefined
+                            );
+                            return (
+                              <li key={delProj.id}>
+                                <span className="font-mono font-semibold text-slate-800">
+                                  {delProj.kodeProject}
+                                </span>{' '}
+                                — {delProj.namaProject}
+                                {hasKpiData && (
+                                  <span className="ml-1.5 text-[10px] font-semibold text-rose-700">
+                                    (memiliki data KPI/IPP)
+                                  </span>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        {replaceImpact.willDeleteProjects.length > 5 && (
+                          <p className="text-[11px] font-medium text-rose-700">
+                            +{replaceImpact.willDeleteProjects.length - 5} proyek lainnya akan dihapus.
+                          </p>
+                        )}
+                      </div>
+
+                      <label className="flex items-start gap-2 pt-1.5 border-t border-rose-200/70 cursor-pointer select-none text-[11.5px] font-medium text-rose-950">
+                        <input
+                          type="checkbox"
+                          checked={confirmResetDeletion}
+                          onChange={(e) => setConfirmResetDeletion(e.target.checked)}
+                          className="mt-0.5 rounded border-rose-300 text-[#D9232E] focus:ring-[#D9232E]"
+                        />
+                        <span>
+                          Saya memahami {replaceImpact.willDeleteProjects.length} proyek lama pada
+                          Section {targetSection} ({defaultYear}) yang tidak ada di file ini akan
+                          dihapus permanen.
+                        </span>
+                      </label>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Duplicate Guard & KPI Sync Reconciliation Panel */}
+              {hubReconcile && effectiveImportMode === 'merge' && (
+                <section
+                  data-testid="hub-import-reconciliation-panel"
+                  className="rounded-xl border border-slate-200/90 bg-white overflow-hidden"
+                >
+                  <div className="px-3.5 py-2.5 border-b border-slate-200/80 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <div className="min-w-0">
+                        <h3 className="text-xs font-semibold text-slate-900">
+                          Proteksi Duplikat &amp; Sinkronisasi Hub ↔ KPI
+                        </h3>
+                        <p className="text-[11px] text-slate-600 tabular-nums mt-0.5">
+                          {hubReconcile.exactCodeCount} update kode cocok
+                          {hubReconcile.crossYearShiftCount > 0
+                            ? ` (${hubReconcile.crossYearShiftCount} lintas tahun)`
+                            : ''}{' '}
+                          · {hubReconcile.absorbGhostCount} serap IPP lama ·{' '}
+                          {hubReconcile.potentialDuplicateCount} potensi duplikat nama
+                          {activeLinkedDuplicateCount > 0
+                            ? ` (${activeLinkedDuplicateCount} digabung otomatis)`
+                            : ''}{' '}
+                          · {hubReconcile.newProjectCount} proyek baru
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[10.5px] font-medium text-emerald-700">
+                      Review KPI Benefit/Sensorik/LHP tetap dijaga
+                    </span>
+                  </div>
+
+                  {flaggedDuplicateItems.length > 0 && (
+                    <div className="divide-y divide-slate-200/75 max-h-48 overflow-y-auto">
+                      {flaggedDuplicateItems.map((item) => {
+                        const selectedHubId = linkToExistingMap[item.incomingId] || '';
+                        const selectedHub = selectedHubId ? existingById.get(selectedHubId) : undefined;
+                        const isAutoLinked =
+                          Boolean(selectedHubId) && selectedHubId === item.suggestedLinkHubId;
+
+                        return (
+                          <div
+                            key={`dup-${item.incomingId}`}
+                            className="px-3.5 py-2.5 text-xs space-y-1.5 bg-white"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="font-mono text-[11px] font-semibold text-slate-600">
+                                  {item.incomingProject.kodeProject}
+                                </span>
+                                <span className="font-semibold text-slate-900 break-words">
+                                  {item.incomingProject.namaProject}
+                                </span>
+                                {item.isAutoCode && (
+                                  <span className="text-[10px] font-semibold text-amber-700">
+                                    · Kode AUTO
+                                  </span>
+                                )}
+                                {selectedHub && (
+                                  <span className="text-[10.5px] font-semibold text-emerald-700">
+                                    · {isAutoLinked ? 'Digabung otomatis ke' : 'Digabung ke'}{' '}
+                                    {selectedHub.kodeProject}
+                                  </span>
+                                )}
+                                {item.inFileDuplicateOfCode && (
+                                  <span className="text-[10.5px] font-semibold text-amber-700">
+                                    · Duplikat dalam file dengan {item.inFileDuplicateOfCode}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {item.candidates.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                                  <Link2 className="w-3 h-3 text-slate-400" />
+                                  Proyek mirip di Hub:
+                                </span>
+                                <select
+                                  aria-label={`Aksi duplikat untuk ${item.incomingProject.namaProject}`}
+                                  value={selectedHubId}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setLinkToExistingMap((prev) => {
+                                      const next = { ...prev };
+                                      if (!val) delete next[item.incomingId];
+                                      else next[item.incomingId] = val;
+                                      return next;
+                                    });
+                                  }}
+                                  className={cn(
+                                    'max-w-full sm:max-w-lg px-2 py-1 rounded-md border text-[11px] focus:outline-none focus:border-[#D9232E]',
+                                    selectedHubId
+                                      ? 'border-emerald-300 bg-emerald-50/60 text-emerald-950 font-medium'
+                                      : 'border-amber-300 bg-amber-50/60 text-slate-800'
+                                  )}
+                                >
+                                  <option value="">
+                                    Tetap buat sebagai proyek baru (tidak digabung)
+                                  </option>
+                                  {item.candidates.map((cand) => (
+                                    <option key={cand.hubProjectId} value={cand.hubProjectId}>
+                                      Gabungkan ke {cand.kodeProject} ({cand.similarityPct}% mirip · PIC {cand.pic}): {cand.namaProject}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
+
               {/* Preview Table */}
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] text-slate-600">
@@ -583,7 +970,7 @@ export function ExcelImportModal({
                       <tr>
                         <th className="px-2.5 py-2 font-semibold">Kode</th>
                         <th className="px-2.5 py-2 font-semibold">Nama Project</th>
-                        <th className="px-2.5 py-2 font-semibold">Kat</th>
+                        <th className="px-2.5 py-2 font-semibold">Aksi Hub</th>
                         <th className="px-2.5 py-2 font-semibold">PIC</th>
                         <th className="px-2.5 py-2 font-semibold">Target</th>
                         <th className="px-2.5 py-2 font-semibold">Progress</th>
@@ -593,6 +980,9 @@ export function ExcelImportModal({
                     <tbody className="divide-y divide-slate-100">
                       {preview.projects.slice(0, 50).map((p) => {
                         const stageCount = countActiveStages(p);
+                        const recItem = hubReconcile?.byIncomingId[p.id];
+                        const linkedHubId = linkToExistingMap[p.id];
+                        const linkedHub = linkedHubId ? existingById.get(linkedHubId) : undefined;
                         return (
                           <tr key={p.id} className="hover:bg-slate-50/70">
                             <td className="px-2.5 py-1.5 font-mono text-slate-600 whitespace-nowrap">
@@ -602,7 +992,31 @@ export function ExcelImportModal({
                               {p.namaProject}
                             </td>
                             <td className="px-2.5 py-1.5 whitespace-nowrap">
-                              <span className="font-semibold text-slate-600">{p.kategori}</span>
+                              {effectiveImportMode === 'replace' ? (
+                                <span className="text-[10.5px] font-semibold text-slate-600">
+                                  Reset (KPI dijaga)
+                                </span>
+                              ) : recItem?.kind === 'exact-code' ? (
+                                <span className="text-[10.5px] font-semibold text-slate-700">
+                                  {recItem.isCrossYearShift ? 'Update (Lintas Tahun)' : 'Update'}
+                                </span>
+                              ) : recItem?.kind === 'absorb-ipp-ghost' ? (
+                                <span className="text-[10.5px] font-semibold text-emerald-700">
+                                  Serap IPP
+                                </span>
+                              ) : linkedHub ? (
+                                <span className="text-[10.5px] font-semibold text-emerald-700">
+                                  Gabung → {linkedHub.kodeProject}
+                                </span>
+                              ) : recItem?.kind === 'potential-duplicate' ? (
+                                <span className="text-[10.5px] font-semibold text-amber-700">
+                                  Mirip di Hub
+                                </span>
+                              ) : (
+                                <span className="text-[10.5px] font-semibold text-[#B91C26]">
+                                  Baru
+                                </span>
+                              )}
                             </td>
                             <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{p.pic}</td>
                             <td className="px-2.5 py-1.5 text-slate-600 tabular-nums whitespace-nowrap">
@@ -640,9 +1054,9 @@ export function ExcelImportModal({
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/80 flex items-center justify-between gap-3 shrink-0">
           <p className="text-[11px] text-slate-500">
-            {importMode === 'replace'
-              ? `Mode Ganti: hanya data Section ${targetSection} Tahun ${defaultYear} yang diganti.`
-              : `Mode Merge: project berkode sama diperbarui, data KPI Benefit/Sensorik tetap terjaga.`}
+            {effectiveImportMode === 'replace'
+              ? `Mode Ganti Semua Project (Reset): data Section ${targetSection} Tahun ${defaultYear} diganti penuh; review KPI proyek cocok tetap dijaga.`
+              : `Mode Update Timeline: proyek cocok diperbarui in-place, proyek baru ditambahkan, dan proyek lama yang tidak ada di Excel tetap aman.`}
           </p>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -655,14 +1069,22 @@ export function ExcelImportModal({
             <button
               type="button"
               onClick={handleConfirm}
-              disabled={!preview || preview.projects.length === 0 || isParsing || isImporting}
+              disabled={
+                !preview ||
+                preview.projects.length === 0 ||
+                isParsing ||
+                isImporting ||
+                (needsResetDeletionConfirm && !confirmResetDeletion)
+              }
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               {isImporting
                 ? 'Mengimpor...'
                 : preview
-                ? `Import ${preview.projects.length} Project`
+                ? effectiveImportMode === 'replace'
+                  ? `Reset & Import ${preview.projects.length} Project`
+                  : `Update ${preview.projects.length} Project`
                 : 'Import Project'}
             </button>
           </div>

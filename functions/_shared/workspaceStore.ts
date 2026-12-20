@@ -896,7 +896,11 @@ function validateProjectPayloadWithReason(
   if (typeof candidate.targetPenyelesaian !== 'string') {
     return { ok: false, reason: 'Format Target Penyelesaian tidak valid.' };
   }
-  return { ok: true, project: normalizeProject(candidate as Project) };
+  const sanitizedCandidate: Partial<Project> =
+    typeof candidate.ippAliasName === 'string'
+      ? { ...candidate, ippAliasName: candidate.ippAliasName.trim().slice(0, 500) || undefined }
+      : candidate;
+  return { ok: true, project: normalizeProject(sanitizedCandidate as Project) };
 }
 
 function validateProjectPayload(raw: unknown): Project | null {
@@ -2892,10 +2896,19 @@ export async function importWorkspaceProjects(
     mode: unknown;
     section: unknown;
     year: unknown;
+    linkToExistingMap?: unknown;
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<{ added: number; updated: number; total: number; revision: string }>> {
+): Promise<
+  AuthActionResult<{
+    added: number;
+    updated: number;
+    total: number;
+    removedGhostCount: number;
+    revision: string;
+  }>
+> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -2929,6 +2942,15 @@ export async function importWorkspaceProjects(
     };
   }
 
+  if (mode === 'replace' && user.role !== 'Manager R&D' && user.role !== 'Admin R&D') {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'Mode "Ganti Semua Project (Reset)" hanya dapat digunakan oleh Manager R&D atau Admin R&D.',
+    };
+  }
+
   if (!Array.isArray(params.projects) || params.projects.length === 0 || params.projects.length > 2000) {
     return { ok: false, status: 400, error: 'Daftar proyek import kosong atau melebihi batas (2000).' };
   }
@@ -2951,9 +2973,43 @@ export async function importWorkspaceProjects(
     importedProjects.push({ ...validated.project, section });
   }
 
-  // Query ONLY the target (year, section) slice instead of scanning all years & all sections
-  const existingProjects = await fetchAllProjectsFromDb(db, year, section);
-  const result = applyExcelImport(existingProjects, importedProjects, { mode, section, year });
+  // Sanitize optional linkToExistingMap (incomingId -> existingHubId)
+  const cleanLinkMap: Record<string, string> = {};
+  if (
+    params.linkToExistingMap &&
+    typeof params.linkToExistingMap === 'object' &&
+    !Array.isArray(params.linkToExistingMap)
+  ) {
+    const entries = Object.entries(params.linkToExistingMap as Record<string, unknown>).slice(0, 2000);
+    for (const [k, v] of entries) {
+      if (typeof k === 'string' && typeof v === 'string') {
+        const ck = k.trim();
+        const cv = v.trim();
+        if (ck && cv && ck.length <= 128 && cv.length <= 128) {
+          cleanLinkMap[ck] = cv;
+        }
+      }
+    }
+  }
+
+  // Load target section across adjacent years (+-1) so carry-over/extended projects (e.g. 2026 -> 2027)
+  // update in-place instead of duplicating or colliding on ID.
+  const yearNum = /^\d{4}$/.test(year) ? parseInt(year, 10) : null;
+  const sectionProjects = await fetchAllProjectsFromDb(db, undefined, section);
+  const existingProjects = sectionProjects.filter((p) => {
+    if (yearNum === null) return true;
+    const pYrStr = p.year || (p.targetPenyelesaian ? p.targetPenyelesaian.slice(0, 4) : '');
+    const pYr = /^\d{4}$/.test(pYrStr) ? parseInt(pYrStr, 10) : null;
+    if (pYr === null) return true;
+    return Math.abs(pYr - yearNum) <= 1;
+  });
+
+  const result = applyExcelImport(existingProjects, importedProjects, {
+    mode,
+    section,
+    year,
+    linkToExistingMap: cleanLinkMap,
+  });
   const nowIso = new Date().toISOString();
 
   if (mode === 'replace') {
@@ -2965,29 +3021,46 @@ export async function importWorkspaceProjects(
 
   const nextNormalized = result.projects.map((p) => normalizeProject(p));
   const existingSerializedById = new Map<string, string>();
-  if (mode !== 'replace') {
-    for (const prev of existingProjects) {
-      existingSerializedById.set(prev.id, JSON.stringify(prev));
-    }
+  for (const prev of existingProjects) {
+    existingSerializedById.set(prev.id, JSON.stringify(prev));
   }
 
   const affectedProjects =
     mode === 'replace'
-      ? nextNormalized.filter((p) => p.section === section && (p.year || year) === year)
+      ? nextNormalized.filter((p) => {
+          const prevJson = existingSerializedById.get(p.id);
+          // Re-insert everything in target year (just deleted above) + any newly inserted/modified cross-year carry-over rows
+          if (p.section === section && (p.year || year) === year) return true;
+          return prevJson === undefined || prevJson !== JSON.stringify(p);
+        })
       : nextNormalized.filter((p) => {
           const prevJson = existingSerializedById.get(p.id);
           return prevJson === undefined || prevJson !== JSON.stringify(p);
         });
 
-  await runChunkedBatch(
-    db,
-    affectedProjects.map((proj) => buildProjectUpsertStatement(db, proj, user.id, nowIso))
-  );
+  const statementsToRun: D1PreparedStatement[] = [];
+  if (mode !== 'replace' && Array.isArray(result.removedGhostIds) && result.removedGhostIds.length > 0) {
+    for (const ghostId of result.removedGhostIds) {
+      statementsToRun.push(db.prepare(`DELETE FROM projects WHERE id = ?`).bind(ghostId));
+    }
+  }
+  for (const proj of affectedProjects) {
+    statementsToRun.push(buildProjectUpsertStatement(db, proj, user.id, nowIso));
+  }
 
-  await db
-    .prepare(`INSERT OR IGNORE INTO app_years (year, is_custom, created_at) VALUES (?, 0, ?)`)
-    .bind(year, nowIso)
-    .run();
+  await runChunkedBatch(db, statementsToRun);
+
+  const yearsToRegister = new Set<string>([year]);
+  for (const proj of affectedProjects) {
+    const py = proj.year || (proj.targetPenyelesaian ? proj.targetPenyelesaian.slice(0, 4) : '');
+    if (/^\d{4}$/.test(py)) yearsToRegister.add(py);
+  }
+  for (const yr of yearsToRegister) {
+    await db
+      .prepare(`INSERT OR IGNORE INTO app_years (year, is_custom, created_at) VALUES (?, 0, ?)`)
+      .bind(yr, nowIso)
+      .run();
+  }
 
   await recordActivityLog(db, {
     actionType: 'excel_import',
@@ -2998,6 +3071,8 @@ export async function importWorkspaceProjects(
       mode,
       added: result.added,
       updated: result.updated,
+      removedGhostCount: result.removedGhostIds.length,
+      linkedDuplicates: Object.keys(cleanLinkMap).length,
       total: importedProjects.length,
     },
   });
@@ -3014,6 +3089,7 @@ export async function importWorkspaceProjects(
       added: result.added,
       updated: result.updated,
       total: importedProjects.length,
+      removedGhostCount: result.removedGhostIds.length,
       revision,
     },
   };

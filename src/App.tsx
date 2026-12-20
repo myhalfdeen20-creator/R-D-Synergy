@@ -1188,9 +1188,14 @@ export default function App() {
 
   const handleImportExcelProjects = async (
     importedProjects: Project[],
-    options: { mode: ExcelImportMode; section: WorkSection; year: string }
-  ): Promise<{ added: number; updated: number; total: number }> => {
-    if (!currentUser) return { added: 0, updated: 0, total: 0 };
+    options: {
+      mode: ExcelImportMode;
+      section: WorkSection;
+      year: string;
+      linkToExistingMap?: Record<string, string>;
+    }
+  ): Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }> => {
+    if (!currentUser) return { added: 0, updated: 0, total: 0, removedGhostCount: 0 };
     try {
       setOperationError(null);
       const result = await dataStore.importProjects(importedProjects, options);
@@ -1494,7 +1499,7 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-screen h-dvh w-full bg-[#F7F8FA] font-sans text-slate-800 overflow-hidden">
+    <div className="flex h-dvh w-full bg-[#F7F8FA] font-sans text-slate-800 overflow-hidden">
       <Sidebar
         activeView={activeView}
         onViewChange={handleViewChange}
@@ -1505,7 +1510,7 @@ export default function App() {
         canOpenYearManager={permissions.canExportBackupJSON}
         onOpenYearManager={() => setIsYearModalOpen(true)}
       />
-      <main className="flex-1 flex flex-col overflow-hidden w-full min-w-0">
+      <main className="flex-1 flex flex-col overflow-hidden w-full min-w-0 pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:pb-0">
         <Header
           currentUser={currentUser}
           permissions={permissions}
@@ -1709,12 +1714,12 @@ export default function App() {
             />
           )}
         </Suspense>
-        <MobileBottomNav
-          activeView={activeView}
-          canManageTeam={permissions.canManageTeam}
-          onViewChange={handleViewChange}
-        />
       </main>
+      <MobileBottomNav
+        activeView={activeView}
+        canManageTeam={permissions.canManageTeam}
+        onViewChange={handleViewChange}
+      />
       <Suspense fallback={null}>
         {isChangePasswordOpen && (
           <ChangePasswordModal

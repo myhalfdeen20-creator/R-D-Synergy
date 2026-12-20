@@ -115,23 +115,35 @@ export function mergeIPPProjectsWithExisting(
         const candMonth =
           cand.ippMonth ||
           (cand.targetPenyelesaian ? cand.targetPenyelesaian.slice(0, 7) : '');
-        return normalizeProjectMatchKey(cand.namaProject) === incKey && candMonth === incMonth;
+        return (
+          (normalizeProjectMatchKey(cand.namaProject) === incKey ||
+            (cand.ippAliasName ? normalizeProjectMatchKey(cand.ippAliasName) === incKey : false)) &&
+          candMonth === incMonth
+        );
       });
     }
 
-    // Priority 3: exact normalized name + same PIC (any month in same year)
+    // Priority 3: exact normalized name or alias + same PIC (any month in same year)
     if (!matched) {
       matched = existingCandidates.find((cand) => {
         if (matchedExistingIds.has(cand.id)) return false;
         const candPics =
           cand.picKeys && cand.picKeys.length > 0 ? cand.picKeys : extractPICs(cand.pic);
         if (!candPics.includes(normPic)) return false;
-        return normalizeProjectMatchKey(cand.namaProject) === incKey;
+        return (
+          normalizeProjectMatchKey(cand.namaProject) === incKey ||
+          (cand.ippAliasName ? normalizeProjectMatchKey(cand.ippAliasName) === incKey : false)
+        );
       });
     }
 
     if (matched) {
       matchedExistingIds.add(matched.id);
+      const isOfficialHub = !matched.id.startsWith('ipp-');
+      const titleDiffers =
+        Boolean(incoming.namaProject) &&
+        normalizeProjectMatchKey(incoming.namaProject) !==
+          normalizeProjectMatchKey(matched.namaProject);
       const mergedPics = solePicOnly
         ? [normPic]
         : Array.from(new Set([...(matched.picKeys || extractPICs(matched.pic)), normPic]));
@@ -140,7 +152,14 @@ export function mergeIPPProjectsWithExisting(
         : undefined;
       const mergedProject = normalizeProject({
         ...matched,
-        namaProject: incoming.namaProject || matched.namaProject,
+        namaProject: isOfficialHub
+          ? matched.namaProject
+          : incoming.namaProject || matched.namaProject,
+        ippAliasName: isOfficialHub
+          ? titleDiffers
+            ? incoming.namaProject
+            : matched.ippAliasName
+          : matched.ippAliasName,
         section: matched.section || targetSection,
         pic: solePicOnly
           ? normPic
@@ -161,7 +180,7 @@ export function mergeIPPProjectsWithExisting(
           ? { ippCompliancePt2Index: incoming.ippCompliancePt2Index }
           : {}),
         ippExcludedPics: nextExcluded && nextExcluded.length > 0 ? nextExcluded : undefined,
-        status: 'Completed',
+        status: matched.status === 'Hold/Cancel' ? 'Hold/Cancel' : 'Completed',
         progress: 100,
         delayDays: incoming.delayDays,
         steps: incoming.steps,
@@ -174,10 +193,16 @@ export function mergeIPPProjectsWithExisting(
           incoming.extendHistory && incoming.extendHistory.length > 0
             ? incoming.extendHistory
             : matched.extendHistory,
-        benefitResult: incoming.benefitResult,
-        sensoricResult: incoming.sensoricResult,
-        documentRevisions: incoming.documentRevisions,
-        reportDocuments: incoming.reportDocuments,
+        benefitResult: incoming.benefitResult || matched.benefitResult,
+        sensoricResult: incoming.sensoricResult || matched.sensoricResult,
+        documentRevisions:
+          incoming.documentRevisions !== undefined
+            ? incoming.documentRevisions
+            : matched.documentRevisions,
+        reportDocuments:
+          incoming.reportDocuments && incoming.reportDocuments.length > 0
+            ? incoming.reportDocuments
+            : matched.reportDocuments,
         updatedAt: nowIso,
       });
 

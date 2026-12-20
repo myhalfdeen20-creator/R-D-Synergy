@@ -17,6 +17,7 @@ import {
   resolveProjectStatusForActiveDelay,
 } from './utils';
 import { buildTimelineWorkbook } from './exportUtils';
+import { generateUniqueProjectId } from './utils/draftSyncGuard';
 
 export { applyExcelImport };
 export type { ExcelImportMode };
@@ -39,6 +40,12 @@ export interface FixedDateTypo {
   stageLabel: string;
   from: string;
   to: string;
+}
+
+export interface InFileDuplicateCode {
+  kodeProject: string;
+  droppedName: string;
+  keptName: string;
 }
 
 export interface SkippedImportRow {
@@ -70,6 +77,7 @@ export interface ExcelImportResult {
   projects: Project[];
   summary: ExcelImportSummary;
   fixedTypos: FixedDateTypo[];
+  inFileDuplicateCodes: InFileDuplicateCode[];
   warnings: string[];
 }
 
@@ -266,7 +274,53 @@ function expandTwoDigitYear(yr: string): string {
   return num >= 70 ? `19${yr.padStart(2, '0')}` : `20${yr.padStart(2, '0')}`;
 }
 
-export function parseFlexibleDate(raw: unknown, defaultYear?: string): string {
+/**
+ * Safely corrects an obvious 1-year typo on a stage S2–S14 date relative to the project's S1 date
+ * (instead of blindly jumping to `defaultYear`), preventing false multi-year jumps on carry-over projects.
+ */
+export function resolveSafeYearTypoFix(dt: string, s1Date: string): string | null {
+  if (!isValidISODate(dt as unknown) || !isValidISODate(s1Date as unknown)) return null;
+  if (dt >= s1Date) return null;
+
+  const s1Year = parseInt(s1Date.slice(0, 4), 10);
+  const s1Month = parseInt(s1Date.slice(5, 7), 10);
+  const dtYear = parseInt(dt.slice(0, 4), 10);
+  const dtMonth = parseInt(dt.slice(5, 7), 10);
+  if (
+    Number.isNaN(s1Year) ||
+    Number.isNaN(s1Month) ||
+    Number.isNaN(dtYear) ||
+    Number.isNaN(dtMonth)
+  ) {
+    return null;
+  }
+
+  // Case 1: Stage date accidentally typed with previous year (s1Year - 1), e.g. S1 = 2026-03-01, S4 = 2025-04-15 -> 2026-04-15
+  if (dtYear === s1Year - 1) {
+    const bumped = `${s1Year}-${dt.slice(5)}`;
+    if (bumped >= s1Date && isValidISODate(bumped as unknown)) {
+      return bumped;
+    }
+    return null;
+  }
+
+  // Case 2: Late-year S1 (Sep–Dec) carrying over into early next year (Jan–Apr), where user forgot to roll the year
+  // e.g. S1 = 2026-11-10, S6 = 2026-02-15 -> 2027-02-15. Never bumps minor out-of-order dates in the same quarter.
+  if (dtYear === s1Year && s1Month >= 9 && dtMonth <= 4) {
+    const bumped = `${s1Year + 1}-${dt.slice(5)}`;
+    if (bumped >= s1Date && isValidISODate(bumped as unknown)) {
+      return bumped;
+    }
+  }
+
+  return null;
+}
+
+export function parseFlexibleDate(
+  raw: unknown,
+  defaultYear?: string,
+  referenceAfterDate?: string
+): string {
   if (raw === null || raw === undefined || raw === '') return '';
   if (isExcelErrorValue(raw)) return '';
   if (raw instanceof Date) {
@@ -335,14 +389,33 @@ export function parseFlexibleDate(raw: unknown, defaultYear?: string): string {
     }
   }
 
-  // Day Month without year (e.g. "15-Jan", "8 Jun") ONLY when defaultYear is valid 4 digits
-  if (defaultYear && /^\d{4}$/.test(defaultYear)) {
+  // Day Month without year (e.g. "15-Jan", "8 Jun") ONLY when defaultYear or referenceAfterDate is valid
+  const baseYear =
+    referenceAfterDate && isValidISODate(referenceAfterDate as unknown)
+      ? referenceAfterDate.slice(0, 4)
+      : defaultYear && /^\d{4}$/.test(defaultYear)
+      ? defaultYear
+      : '';
+  if (baseYear) {
     const dMon = stripped.match(/^(\d{1,2})[\s/.-]+([A-Za-z]+)$/);
     if (dMon) {
       const mon = MONTHS_ID_EN[dMon[2].toLowerCase()];
       if (mon) {
         const day = dMon[1].padStart(2, '0');
-        const candidate = `${defaultYear}-${mon}-${day}`;
+        let yrNum = parseInt(baseYear, 10);
+        let candidate = `${yrNum}-${mon}-${day}`;
+        if (
+          referenceAfterDate &&
+          isValidISODate(referenceAfterDate as unknown) &&
+          candidate < referenceAfterDate
+        ) {
+          const refMonth = parseInt(referenceAfterDate.slice(5, 7), 10);
+          const monNum = parseInt(mon, 10);
+          if (refMonth >= 9 && monNum <= 4) {
+            yrNum += 1;
+            candidate = `${yrNum}-${mon}-${day}`;
+          }
+        }
         if (isValidISODate(candidate as unknown)) return candidate;
       }
     }
@@ -1203,13 +1276,17 @@ function parseMappedSheet(
 
       for (const sc of colMap.stageCols) {
         const cell = row.getCell(sc.col);
-        const dt = parseFlexibleDate(cellRawValue(cell), options.defaultYear);
+        const dt = parseFlexibleDate(
+          cellRawValue(cell),
+          options.defaultYear,
+          sc.idx > 0 ? s1Date : undefined
+        );
         const note = readCellNote(cell);
         if (dt) {
           let finalDt = dt;
-          if (options.fixObviousYearTypos && sc.idx > 0 && s1Date && dt < s1Date) {
-            const bumped = `${options.defaultYear}-${dt.slice(5)}`;
-            if (bumped >= s1Date && dt.slice(0, 4) < options.defaultYear) {
+          if (options.fixObviousYearTypos && sc.idx > 0 && s1Date) {
+            const bumped = resolveSafeYearTypoFix(dt, s1Date);
+            if (bumped) {
               fixedTypos.push({
                 kodeProject: lastProject.kodeProject,
                 stageLabel: `${sc.label} (${revName})`,
@@ -1351,24 +1428,21 @@ function parseMappedSheet(
     for (const sc of colMap.stageCols) {
       const cell = row.getCell(sc.col);
       const raw = cellRawValue(cell);
-      const dt = parseFlexibleDate(raw, options.defaultYear);
+      const dt = parseFlexibleDate(raw, options.defaultYear, sc.idx > 0 ? s1Raw : undefined);
       const note = readCellNote(cell);
 
       if (dt) {
         let finalDt = dt;
-        if (options.fixObviousYearTypos && sc.idx > 0 && s1Raw && dt < s1Raw) {
-          const dtYear = dt.slice(0, 4);
-          if (dtYear < options.defaultYear) {
-            const bumped = `${options.defaultYear}-${dt.slice(5)}`;
-            if (bumped >= s1Raw) {
-              fixedTypos.push({
-                kodeProject: kodeProject || `ROW-${r}`,
-                stageLabel: sc.label,
-                from: dt,
-                to: bumped,
-              });
-              finalDt = bumped;
-            }
+        if (options.fixObviousYearTypos && sc.idx > 0 && s1Raw) {
+          const bumped = resolveSafeYearTypoFix(dt, s1Raw);
+          if (bumped) {
+            fixedTypos.push({
+              kodeProject: kodeProject || `ROW-${r}`,
+              stageLabel: sc.label,
+              from: dt,
+              to: bumped,
+            });
+            finalDt = bumped;
           }
         }
         activeStageSet.add(sc.idx);
@@ -1623,7 +1697,7 @@ function parseMappedSheet(
         : sheetType;
 
     const proj: Project = normalizeProject({
-      id: kodeProject.slice(0, 120),
+      id: generateUniqueProjectId(),
       kodeProject,
       namaProject,
       section: options.targetSection,
@@ -1759,11 +1833,22 @@ export async function parseExcelWorkbook(
       .replace(/[^a-z0-9]+/g, ' ')
       .trim();
 
+  const inFileDuplicateCodes: InFileDuplicateCode[] = [];
   const seen = new Map<string, Project>();
   allProjects.forEach((p) => {
     const key = p.kodeProject.toUpperCase();
-    if (seen.has(key)) {
-      warnings.push(`Kode duplikat di dalam file (${p.kodeProject}) — baris terakhir digunakan.`);
+    const prev = seen.get(key);
+    if (prev) {
+      inFileDuplicateCodes.push({
+        kodeProject: p.kodeProject,
+        droppedName: prev.namaProject,
+        keptName: p.namaProject,
+      });
+      warnings.push(
+        prev.namaProject !== p.namaProject
+          ? `Kode duplikat di dalam file (${p.kodeProject}): "${prev.namaProject.slice(0, 40)}" ditimpa oleh "${p.namaProject.slice(0, 40)}".`
+          : `Kode duplikat di dalam file (${p.kodeProject}) — baris terakhir digunakan.`
+      );
     }
     seen.set(key, p);
   });
@@ -1827,6 +1912,7 @@ export async function parseExcelWorkbook(
     projects: deduped,
     summary,
     fixedTypos,
+    inFileDuplicateCodes,
     warnings,
   };
 }

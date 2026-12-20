@@ -315,12 +315,18 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
 
     async importProjects(
       importedProjects: Project[],
-      options: { mode: ExcelImportMode; section: WorkSection; year: string }
-    ): Promise<{ added: number; updated: number; total: number }> {
+      options: {
+        mode: ExcelImportMode;
+        section: WorkSection;
+        year: string;
+        linkToExistingMap?: Record<string, string>;
+      }
+    ): Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }> {
       const res = await workspaceApiRequest<{
         added: number;
         updated: number;
         total: number;
+        removedGhostCount?: number;
         revision?: string;
       }>('/api/projects/import', {
         method: 'POST',
@@ -329,10 +335,16 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
           mode: options.mode,
           section: options.section,
           year: options.year,
+          linkToExistingMap: options.linkToExistingMap,
         },
       });
       recordMutationRevision(res);
-      return { added: res.added, updated: res.updated, total: res.total };
+      return {
+        added: res.added,
+        updated: res.updated,
+        total: res.total,
+        removedGhostCount: res.removedGhostCount,
+      };
     },
 
     async importIPPData(payload: IPPImportPayload): Promise<IPPImportResultSummary> {

@@ -27,6 +27,11 @@ import {
   mergeIPPProjectsWithExisting,
   normalizeProjectMatchKey,
 } from './ippMerge';
+import {
+  SYNERGY_META_SHEET_NAME,
+  matchSynergyMetaEntry,
+  readSynergyMetaSheet,
+} from './ippHelpers';
 export {
   mergeIPPProjectsWithExisting,
   normalizeProjectMatchKey,
@@ -613,8 +618,14 @@ export async function parseIPPWorkbook(
   const visibleSheets: ExcelJS.Worksheet[] = [];
   const ignoredHiddenSheets: string[] = [];
 
+  const synergyMetaEntries = readSynergyMetaSheet(workbook);
+  const usedMetaIds = new Set<string>();
+
   workbook.worksheets.forEach((ws) => {
     const state = (ws as { state?: string }).state;
+    if (ws.name.trim().toUpperCase() === SYNERGY_META_SHEET_NAME) {
+      return;
+    }
     if (state === 'hidden' || state === 'veryHidden') {
       ignoredHiddenSheets.push(ws.name);
     } else {
@@ -1739,9 +1750,20 @@ export async function parseIPPWorkbook(
         new Set([...extractPICs(pic), ...(detectedPicKey ? [detectedPicKey] : [])])
       );
 
+      const metaMatch = matchSynergyMetaEntry(
+        synergyMetaEntries,
+        usedMetaIds,
+        draft.name,
+        ippMonth
+      );
+
       const proj: Project = normalizeProject({
-        id: `ipp-${detectedYear}-${resolvedSection.toLowerCase()}-${(detectedPicKey || 'pic').toLowerCase()}-${mm}-${seq}`,
-        kodeProject: `${resolvedSection}${detectedYear.slice(-2)}-IPP-${mm}-${seq}`,
+        id:
+          metaMatch?.projectId ||
+          `ipp-${detectedYear}-${resolvedSection.toLowerCase()}-${(detectedPicKey || 'pic').toLowerCase()}-${mm}-${seq}`,
+        kodeProject:
+          metaMatch?.kodeProject ||
+          `${resolvedSection}${detectedYear.slice(-2)}-IPP-${mm}-${seq}`,
         namaProject: draft.name,
         section: resolvedSection,
         kategori: 'Medium',

@@ -185,9 +185,106 @@ test('buildProjectedProjectsForSyncMode leaves Hub untouched in kpi-only, isolat
   assert.deepEqual(syncRes.removedStaleIds, ['ipp-stale-1']);
   assert.equal(syncRes.mergedAllProjects.some((p) => p.id === 'ipp-stale-1'), false);
   const linked = syncRes.mergedAllProjects.find((p) => p.id === 'hub-fuzzy')!;
-  assert.equal(linked.namaProject, 'Teriyaki Sauce Trial New');
+  // Official Hub project name is preserved; differing IPP title is stored as ippAliasName for future auto-matching
+  assert.equal(linked.namaProject, 'Teriyaki Sauce Trial');
+  assert.equal(linked.ippAliasName, 'Teriyaki Sauce Trial New');
   const excluded = syncRes.mergedAllProjects.find((p) => p.id === 'hub-1')!;
   assert.deepEqual(excluded.ippExcludedPics, ['YUDI']);
+
+  // Re-importing the exact same IPP variant title auto-matches hub-fuzzy via ippAliasName with zero duplicates!
+  const recheckReport = reconcileIPPProjectsWithHub(syncRes.mergedAllProjects, ippProjects, {
+    picKey: 'YUDI',
+    section: 'MTPP',
+    year: '2026',
+    importScope: 'staff',
+  });
+  assert.equal(recheckReport.onlyInIppCount, 0);
+  assert.equal(recheckReport.syncedCount + recheckReport.mismatchCount, 1);
+});
+
+test('Priority 1: suggestedAutoLinkHubId triggers on high-confidence title variants and applySelectiveHubSync preserves 14-stage operational history & Hold/Cancel', () => {
+  const hubProjects = [
+    makeProject({
+      id: 'hub-panci',
+      kodeProject: 'MTPP26-064',
+      namaProject: 'Alternatif Panci 26 cm',
+      ippMonth: '2026-04',
+      status: 'Hold/Cancel',
+      steps: [true, true, true, true, false, false, false, false, false, false, false, false, false, false],
+      targetDates: { 0: '2026-04-01', 1: '2026-04-04', 2: '2026-04-08', 3: '2026-04-12' },
+      actualDates: { 0: '2026-04-01', 1: '2026-04-05', 2: '2026-04-08' },
+      skippedSteps: {},
+      stageComments: { 2: 'Menunggu approval vendor' },
+      benefitResult: 'Cost saving 12%',
+    }),
+    makeProject({
+      id: 'hub-saikoro',
+      kodeProject: 'NPL26-011',
+      namaProject: 'Saikoro Katsu',
+      ippMonth: '2026-05',
+    }),
+  ];
+
+  const ippProjects = [
+    makeProject({
+      id: 'ipp-panci-variant',
+      kodeProject: 'MTPP-2026-IPP-YUDI-01',
+      namaProject: 'Alt Panci 26cm',
+      ippMonth: '2026-04',
+      status: 'Completed',
+      steps: [true, false, false, false, false, false, false, false, false, true, false, false, true, false],
+      skippedSteps: { 1: true, 2: true, 3: true },
+      benefitResult: '',
+      sensoricResult: 'Pass',
+    }),
+    makeProject({
+      id: 'ipp-saikoro-variant',
+      kodeProject: 'MTPP-2026-IPP-YUDI-02',
+      namaProject: 'NPL Saikoro Katsu',
+      ippMonth: '2026-05',
+    }),
+    makeProject({
+      id: 'ipp-brand-new',
+      kodeProject: 'MTPP-2026-IPP-YUDI-03',
+      namaProject: 'Pengembangan Saus Wasabi Mayo',
+      ippMonth: '2026-06',
+    }),
+  ];
+
+  const report = reconcileIPPProjectsWithHub(hubProjects, ippProjects, {
+    picKey: 'YUDI',
+    section: 'MTPP',
+    year: '2026',
+    importScope: 'staff',
+  });
+
+  const panciItem = report.items.find((i) => i.ippProject?.id === 'ipp-panci-variant')!;
+  const saikoroItem = report.items.find((i) => i.ippProject?.id === 'ipp-saikoro-variant')!;
+  const newItem = report.items.find((i) => i.ippProject?.id === 'ipp-brand-new')!;
+
+  assert.equal(panciItem.suggestedAutoLinkHubId, 'hub-panci');
+  assert.equal(saikoroItem.suggestedAutoLinkHubId, 'hub-saikoro');
+  assert.equal(newItem.suggestedAutoLinkHubId, undefined);
+
+  // Syncing linked panciItem preserves official Hub name, Hold/Cancel status, 14-stage history, stageComments, and non-empty benefitResult
+  const synced = applySelectiveHubSync(hubProjects, [ippProjects[0]], {
+    picKey: 'YUDI',
+    section: 'MTPP',
+    year: '2026',
+    hubLinkMap: { 'ipp-panci-variant': 'hub-panci' },
+  });
+  const mergedPanci = synced.mergedAllProjects.find((p) => p.id === 'hub-panci')!;
+  assert.equal(mergedPanci.namaProject, 'Alternatif Panci 26 cm');
+  assert.equal(mergedPanci.ippAliasName, 'Alt Panci 26cm');
+  assert.equal(mergedPanci.status, 'Hold/Cancel');
+  assert.equal(mergedPanci.steps[1], true);
+  assert.equal(mergedPanci.steps[2], true);
+  assert.equal(mergedPanci.targetDates?.[1], '2026-04-04');
+  assert.equal(mergedPanci.actualDates?.[1], '2026-04-05');
+  assert.equal(mergedPanci.skippedSteps?.[1], undefined);
+  assert.equal(mergedPanci.stageComments?.[2], 'Menunggu approval vendor');
+  assert.equal(mergedPanci.benefitResult, 'Cost saving 12%');
+  assert.equal(mergedPanci.sensoricResult, 'Pass');
 });
 
 test('KPI snapshot helpers attach, resolve, and strip cleanly without touching other PICs', () => {

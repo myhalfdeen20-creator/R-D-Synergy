@@ -232,9 +232,9 @@ test('buildIPPWorkbook generates exact 5-sheet IPP workbook with live formulas, 
     employee: yudi,
   });
 
-  // 1. Exact 5 sheets in exact tab order (first tab adapts to Yudi's Jabatan -> "Sr Staff")
+  // 1. Exact 5 visible sheets in exact tab order (first tab adapts to Yudi's Jabatan -> "Sr Staff")
   assert.deepEqual(
-    wb.worksheets.map((ws) => ws.name),
+    wb.worksheets.filter((ws) => ws.state !== 'veryHidden').map((ws) => ws.name),
     [
       'Sr Staff',
       '1. Quality of MTRI',
@@ -339,7 +339,11 @@ test('buildIPPWorkbook generates exact 5-sheet IPP workbook with live formulas, 
   assert.ok(buf.byteLength > 10000);
   const reloaded = new ExcelJS.Workbook();
   await reloaded.xlsx.load(buf);
-  assert.equal(reloaded.worksheets.length, 5);
+  const visibleSheets = reloaded.worksheets.filter((ws) => ws.state !== 'veryHidden');
+  assert.equal(visibleSheets.length, 5);
+  const metaSheet = reloaded.getWorksheet('_SYNERGY_META');
+  assert.ok(metaSheet, 'Exported workbook must embed veryHidden _SYNERGY_META sheet for round-trip linking');
+  assert.equal(metaSheet.state, 'veryHidden');
 });
 
 test('P0 KPI & IPP parity: Hold/Cancel counts in Productivity only, multi-doc 3B syncs, 3A has no fake actual=plan, and cumulative skips empty months', async () => {
@@ -439,4 +443,77 @@ test('P0 KPI & IPP parity: Hold/Cancel counts in Productivity only, multi-doc 3B
   });
   assert.equal(foundHoldInQuality, false, 'Hold/Cancel project must NOT appear in Sheet 1 Quality tables');
 });
+
+test('Priority 1 round-trip: _SYNERGY_META recovers canonical id and kodeProject even after project title is edited in Excel', async () => {
+  const { parseIPPWorkbook } = await import('./ippImport');
+  const { SLA_STEPS } = await import('./types');
+  const yudiUser = USER_ACCOUNTS.find((u) => u.picKey === 'YUDI')!;
+
+  const hubProj: Project = {
+    id: 'hub-mtpp-panci-26',
+    kodeProject: 'MTPP26-088',
+    namaProject: 'Alternatif Panci Stainless 26 cm',
+    section: 'MTPP',
+    kategori: 'Medium',
+    requestBy: 'Purchasing',
+    pic: 'YUDI',
+    picKeys: ['YUDI'],
+    year: '2026',
+    ippMonth: '2026-03',
+    status: 'Completed',
+    progress: 100,
+    delayDays: 0,
+    notes: 'Official Hub note',
+    targetPenyelesaian: '2026-03-20',
+    initialTargetDate: '2026-03-20',
+    benefitResult: 'Sesuai',
+    sensoricResult: '-',
+    documentRevisions: 1,
+    reportDocuments: [{ id: 'doc-panci', name: 'LHP Panci', revisions: 1 }],
+    steps: SLA_STEPS.map((_, i) => i === 0 || i === 13),
+    targetDates: { 0: '2026-03-05', 13: '2026-03-20' },
+    initialTargetDates: { 0: '2026-03-05', 13: '2026-03-20' },
+    actualDates: { 0: '2026-03-05', 13: '2026-03-19' },
+  };
+
+  const wb = buildIPPWorkbook({
+    picKey: 'YUDI',
+    employee: yudiUser,
+    year: '2026',
+    upToMonth: 11,
+    projects: [hubProj],
+    manualKPIs: {},
+  });
+
+  // Simulate user editing the project name slightly in Excel Sheet 1 before re-importing
+  const s1 = wb.getWorksheet('1. Quality of MTRI')!;
+  let editedCount = 0;
+  s1.eachRow((row) => {
+    if (String(row.getCell(3).value || '').trim() === 'Alternatif Panci Stainless 26 cm') {
+      row.getCell(3).value = 'Alt Panci 26cm';
+      editedCount += 1;
+    }
+  });
+  assert.ok(editedCount >= 1, 'Expected project title cell in Sheet 1');
+
+  const buf = await wb.xlsx.writeBuffer();
+  const parsed = await parseIPPWorkbook(buf as ArrayBuffer, {
+    fileName: 'IPP_YUDI_2026.xlsx',
+    fallbackPicKey: 'YUDI',
+    fallbackSection: 'MTPP',
+    fallbackYear: '2026',
+    teamUsers: USER_ACCOUNTS,
+  });
+
+  assert.equal(parsed.projects.length, 1);
+  assert.equal(parsed.projects[0].id, 'hub-mtpp-panci-26');
+  assert.equal(parsed.projects[0].kodeProject, 'MTPP26-088');
+  assert.equal(parsed.projects[0].namaProject, 'Alt Panci 26cm');
+  assert.equal(
+    parsed.metadata.ignoredHiddenSheets.includes('_SYNERGY_META'),
+    false,
+    '_SYNERGY_META must not produce a hidden-sheet warning'
+  );
+});
+
 

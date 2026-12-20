@@ -88,8 +88,13 @@ interface ProjectTrackerProps {
   onDeleteProject?: (projectId: string) => Promise<void> | void;
   onImportExcelProjects?: (
     projects: Project[],
-    options: { mode: ExcelImportMode; section: WorkSection; year: string }
-  ) => Promise<{ added: number; updated: number; total: number }>;
+    options: {
+      mode: ExcelImportMode;
+      section: WorkSection;
+      year: string;
+      linkToExistingMap?: Record<string, string>;
+    }
+  ) => Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }>;
   onValidateDuplicateCode?: (
     kodeProject: string,
     section: Section,
@@ -1174,10 +1179,16 @@ export function ProjectTracker({
           accessibleSections={accessibleSections}
           currentSection={currentSection}
           selectedYear={selectedYear}
+          existingProjects={allProjects}
+          canReplaceImport={permissions.canReplaceExcelImport}
           onConfirmImport={async (importedProjects, options) => {
             const res = await onImportExcelProjects(importedProjects, options);
+            const ghostNote =
+              res.removedGhostCount && res.removedGhostCount > 0
+                ? `, ${res.removedGhostCount} duplikat IPP lama diserap otomatis`
+                : '';
             setImportNotice(
-              `Import Excel berhasil untuk Section ${options.section} (${options.year}): ${res.added} baru, ${res.updated} diperbarui.`
+              `Import Excel berhasil untuk Section ${options.section} (${options.year}): ${res.added} baru, ${res.updated} diperbarui${ghostNote}.`
             );
             return res;
           }}

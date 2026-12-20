@@ -10,7 +10,7 @@ import {
   UserAccount,
 } from './types';
 import { MONTHS, getMonthSupportData, isValidISODate } from './utils';
-import { IPP_MONTHS_ID } from './ippHelpers';
+import { IPP_MONTHS_ID, writeSynergyMetaSheet } from './ippHelpers';
 import {
   IMP_COMPLIANCE_STAGES,
   ImpResolvedProject,
@@ -2500,6 +2500,19 @@ export async function buildImpStaffIPPWorkbook(
       fitToHeight: 0,
     };
   });
+
+  writeSynergyMetaSheet(
+    wb,
+    closedProjects.map((item) => ({
+      projectId: item.project.id,
+      kodeProject: item.project.kodeProject,
+      namaProject: item.project.namaProject,
+      section: item.project.section,
+      year,
+      monthKey: `${year}-${String(item.monthIndex + 1).padStart(2, '0')}`,
+      picKey: normPic,
+    }))
+  );
 
   const rawBuffer: unknown = await wb.xlsx.writeBuffer();
   const buffer: ArrayBuffer =

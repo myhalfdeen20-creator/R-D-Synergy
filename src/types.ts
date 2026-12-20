@@ -27,6 +27,7 @@ export interface UserPermissions {
   canViewAllSections: boolean;
   canCreateProject: boolean;
   canImportExcel: boolean;
+  canReplaceExcelImport: boolean;
   canDeleteProject: boolean;
   canEditSupportData: boolean;
   canEditBehaviorScore: boolean;
@@ -129,6 +130,8 @@ export interface Project {
   ippCompliancePt2Index?: 0 | 1;
   /** Optional list of uppercase PIC keys for which this legacy/Tracker project is excluded from KPI scoring after IPP final sync */
   ippExcludedPics?: string[];
+  /** Optional IPP Excel title alias remembered when an IPP row is linked to an official Hub project with a slightly different name */
+  ippAliasName?: string;
   updatedAt?: string;
 }
 

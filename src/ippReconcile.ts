@@ -52,6 +52,8 @@ export interface ReconciliationItem {
   hubProject?: Project;
   diffs: ReconciliationFieldDiff[];
   fuzzyCandidates: FuzzyHubCandidate[];
+  /** High-confidence Hub project ID recommended for automatic linking (prevents accidental duplicate creation) */
+  suggestedAutoLinkHubId?: string;
   /** True when an only-in-hub item looks like a leftover `ipp-*` ghost/duplicate from an earlier import */
   isStaleIppGhost: boolean;
   /** True when this only-in-hub item can safely be deleted (sole-PIC `ipp-*` row) vs only excluded from KPI */
@@ -113,23 +115,100 @@ function formatMonthShort(ym: string): string {
   return mIdx >= 0 && mIdx < 12 ? `${MONTHS[mIdx]} ${ym.slice(0, 4)}` : ym;
 }
 
-export function calculateProjectTitleSimilarity(nameA: string, nameB: string): number {
-  const na = normalizeProjectMatchKey(nameA);
-  const nb = normalizeProjectMatchKey(nameB);
-  if (!na || !nb) return 0;
-  if (na === nb) return 1;
-  if (na.includes(nb) || nb.includes(na)) {
-    const ratio = Math.min(na.length, nb.length) / Math.max(na.length, nb.length);
-    return Math.max(0.72, ratio);
+function computeBigramDice(a: string, b: string): number {
+  const ca = a.replace(/\s+/g, '');
+  const cb = b.replace(/\s+/g, '');
+  if (ca.length < 2 || cb.length < 2) return 0;
+  const counts = new Map<string, number>();
+  for (let i = 0; i < ca.length - 1; i++) {
+    const bg = ca.slice(i, i + 2);
+    counts.set(bg, (counts.get(bg) || 0) + 1);
   }
+  let matches = 0;
+  for (let i = 0; i < cb.length - 1; i++) {
+    const bg = cb.slice(i, i + 2);
+    const prev = counts.get(bg) || 0;
+    if (prev > 0) {
+      matches++;
+      counts.set(bg, prev - 1);
+    }
+  }
+  return (2 * matches) / (ca.length - 1 + (cb.length - 1));
+}
+
+const RD_TITLE_ABBREVIATIONS: Record<string, string> = {
+  alt: 'alternatif',
+  std: 'standar',
+  spec: 'spesifikasi',
+  spek: 'spesifikasi',
+  pkg: 'packaging',
+  pack: 'packaging',
+  dev: 'development',
+  rev: 'revisi',
+  prod: 'produksi',
+  eq: 'equipment',
+  equip: 'equipment',
+  mat: 'material',
+  supp: 'supplier',
+};
+
+function expandRdTitleForSimilarity(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/—/g, ' ')
+    .replace(/(\d)([a-z])/g, '$1 $2')
+    .replace(/([a-z])(\d)/g, '$1 $2')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((tok) => RD_TITLE_ABBREVIATIONS[tok] || tok)
+    .join(' ');
+}
+
+export function calculateProjectTitleSimilarity(nameA: string, nameB: string): number {
+  const na = expandRdTitleForSimilarity(nameA);
+  const nb = expandRdTitleForSimilarity(nameB);
+  if (!na || !nb) return 0;
+  if (na === nb) return 0.99;
+
+  // Compact space-stripped check catches spacing variants like "26cm" vs "26 cm"
+  const compactA = na.replace(/\s+/g, '');
+  const compactB = nb.replace(/\s+/g, '');
+  if (compactA === compactB) return 0.98;
+
+  if (na.includes(nb) || nb.includes(na) || compactA.includes(compactB) || compactB.includes(compactA)) {
+    const ratio = Math.min(compactA.length, compactB.length) / Math.max(compactA.length, compactB.length);
+    return Math.max(0.76, ratio);
+  }
+
   const tokensA = new Set(na.split(' ').filter((t) => t.length >= 2));
   const tokensB = new Set(nb.split(' ').filter((t) => t.length >= 2));
-  if (tokensA.size === 0 || tokensB.size === 0) return 0;
-  let overlap = 0;
-  tokensA.forEach((t) => {
-    if (tokensB.has(t)) overlap++;
-  });
-  return (2 * overlap) / (tokensA.size + tokensB.size);
+  let tokenDice = 0;
+  let tokenContainment = 0;
+  if (tokensA.size > 0 && tokensB.size > 0) {
+    let overlap = 0;
+    tokensA.forEach((t) => {
+      if (tokensB.has(t)) overlap++;
+    });
+    tokenDice = (2 * overlap) / (tokensA.size + tokensB.size);
+    const minSize = Math.min(tokensA.size, tokensB.size);
+    if (minSize >= 2 && overlap / minSize >= 0.8) {
+      tokenContainment = (overlap / minSize) * 0.85;
+    }
+  }
+
+  const bigramDice = computeBigramDice(na, nb);
+  return Math.max(tokenDice, tokenContainment, bigramDice * 0.92);
+}
+
+function matchesProjectTitleOrAlias(hubProject: Project, targetKey: string): boolean {
+  if (!targetKey) return false;
+  if (normalizeProjectMatchKey(hubProject.namaProject) === targetKey) return true;
+  if (hubProject.ippAliasName && normalizeProjectMatchKey(hubProject.ippAliasName) === targetKey) {
+    return true;
+  }
+  return false;
 }
 
 function compareProjectFields(hubProj: Project, ippProj: Project): ReconciliationFieldDiff[] {
@@ -234,6 +313,7 @@ export function reconcileIPPProjectsWithHub(
   });
 
   const matchedHubIds = new Set<string>();
+  const suggestedAutoLinkHubIds = new Set<string>();
   const items: ReconciliationItem[] = [];
 
   for (const rawInc of incomingProjects) {
@@ -245,30 +325,40 @@ export function reconcileIPPProjectsWithHub(
     const incKey = normalizeProjectMatchKey(inc.namaProject);
     const incMonth = getProjectMonthKey(inc);
 
-    // 1. Exact ID or kodeProject match
-    let matchedHub = relevantHub.find(
-      (h) =>
-        !matchedHubIds.has(h.id) &&
-        (h.id === inc.id ||
-          (h.kodeProject &&
-            inc.kodeProject &&
-            h.kodeProject.trim().toUpperCase() === inc.kodeProject.trim().toUpperCase()))
-    );
+    // 1. Exact ID or kodeProject match (works reliably via _SYNERGY_META round-trip!)
+    let matchedHub =
+      relevantHub.find(
+        (h) =>
+          !matchedHubIds.has(h.id) &&
+          (h.id === inc.id ||
+            (h.kodeProject &&
+              inc.kodeProject &&
+              h.kodeProject.trim().toUpperCase() === inc.kodeProject.trim().toUpperCase()))
+      ) ||
+      fuzzyPool.find(
+        (h) =>
+          !matchedHubIds.has(h.id) &&
+          (h.id === inc.id ||
+            (h.kodeProject &&
+              inc.kodeProject &&
+              !inc.kodeProject.toUpperCase().includes('-IPP-') &&
+              h.kodeProject.trim().toUpperCase() === inc.kodeProject.trim().toUpperCase()))
+      );
 
-    // 2. Exact normalized title + same month
+    // 2. Exact normalized title or remembered ippAliasName + same month
     if (!matchedHub) {
       matchedHub = relevantHub.find(
         (h) =>
           !matchedHubIds.has(h.id) &&
-          normalizeProjectMatchKey(h.namaProject) === incKey &&
+          matchesProjectTitleOrAlias(h, incKey) &&
           getProjectMonthKey(h) === incMonth
       );
     }
 
-    // 3. Exact normalized title (any month in same year)
+    // 3. Exact normalized title or remembered ippAliasName (any month in same year)
     if (!matchedHub) {
       matchedHub = relevantHub.find(
-        (h) => !matchedHubIds.has(h.id) && normalizeProjectMatchKey(h.namaProject) === incKey
+        (h) => !matchedHubIds.has(h.id) && matchesProjectTitleOrAlias(h, incKey)
       );
     }
 
@@ -287,33 +377,67 @@ export function reconcileIPPProjectsWithHub(
       });
     } else {
       // Collect top 3 fuzzy suggestions from unmatched Hub projects
-      const candidates: FuzzyHubCandidate[] = [];
+      const scoredCandidates: {
+        candidate: FuzzyHubCandidate;
+        baseSim: number;
+        sameMonth: boolean;
+        samePic: boolean;
+      }[] = [];
+
       for (const h of fuzzyPool) {
         if (matchedHubIds.has(h.id)) continue;
-        const baseSim = calculateProjectTitleSimilarity(inc.namaProject, h.namaProject);
-        const sameMonthBonus = getProjectMonthKey(h) === incMonth && incMonth ? 0.1 : 0;
+        const simTitle = calculateProjectTitleSimilarity(inc.namaProject, h.namaProject);
+        const simAlias = h.ippAliasName
+          ? calculateProjectTitleSimilarity(inc.namaProject, h.ippAliasName)
+          : 0;
+        const baseSim = Math.max(simTitle, simAlias);
+        const sameMonth = Boolean(incMonth && getProjectMonthKey(h) === incMonth);
         const pics = h.picKeys && h.picKeys.length > 0 ? h.picKeys : extractPICs(h.pic);
-        const samePicBonus = pics.includes(normPic) ? 0.05 : 0;
+        const samePic = pics.includes(normPic);
+        const sameMonthBonus = sameMonth ? 0.1 : 0;
+        const samePicBonus = samePic ? 0.05 : 0;
         const score = Math.min(0.99, baseSim + sameMonthBonus + samePicBonus);
         if (baseSim >= 0.35) {
-          candidates.push({
-            hubProjectId: h.id,
-            kodeProject: h.kodeProject,
-            namaProject: h.namaProject,
-            month: formatMonthShort(getProjectMonthKey(h)),
-            status: getEffectiveProjectStatus(h),
-            similarityPct: Math.round(score * 100),
+          scoredCandidates.push({
+            candidate: {
+              hubProjectId: h.id,
+              kodeProject: h.kodeProject,
+              namaProject: h.namaProject,
+              month: formatMonthShort(getProjectMonthKey(h)),
+              status: getEffectiveProjectStatus(h),
+              similarityPct: Math.round(score * 100),
+            },
+            baseSim,
+            sameMonth,
+            samePic,
           });
         }
       }
-      candidates.sort((a, b) => b.similarityPct - a.similarityPct);
+      scoredCandidates.sort(
+        (a, b) => b.candidate.similarityPct - a.candidate.similarityPct || b.baseSim - a.baseSim
+      );
+
+      // High-confidence auto-link suggestion so minor title edits link automatically instead of creating duplicates
+      let suggestedAutoLinkHubId: string | undefined;
+      const top = scoredCandidates[0];
+      const runnerUp = scoredCandidates[1];
+      if (
+        top &&
+        !suggestedAutoLinkHubIds.has(top.candidate.hubProjectId) &&
+        (top.baseSim >= 0.78 || (top.baseSim >= 0.68 && top.sameMonth && top.samePic)) &&
+        (!runnerUp || top.candidate.similarityPct - runnerUp.candidate.similarityPct >= 5)
+      ) {
+        suggestedAutoLinkHubId = top.candidate.hubProjectId;
+        suggestedAutoLinkHubIds.add(top.candidate.hubProjectId);
+      }
 
       items.push({
         key: `ipp-only-${inc.id}`,
         status: 'only-in-ipp',
         ippProject: inc,
         diffs: [],
-        fuzzyCandidates: candidates.slice(0, 3),
+        fuzzyCandidates: scoredCandidates.slice(0, 3).map((s) => s.candidate),
+        suggestedAutoLinkHubId,
         isStaleIppGhost: false,
         canDeleteFromHub: false,
       });
@@ -422,6 +546,13 @@ export function applySelectiveHubSync(
     const explicitLinkId = hubLinkMap[rawInc.id] || hubLinkMap[incoming.id];
     let targetExisting = explicitLinkId ? nextById.get(explicitLinkId) : nextById.get(incoming.id);
 
+    if (!targetExisting && incoming.kodeProject && !incoming.kodeProject.toUpperCase().includes('-IPP-')) {
+      const incCodeUpper = incoming.kodeProject.trim().toUpperCase();
+      targetExisting = Array.from(nextById.values()).find(
+        (cand) => cand.kodeProject && cand.kodeProject.trim().toUpperCase() === incCodeUpper
+      );
+    }
+
     if (!targetExisting) {
       const incKey = normalizeProjectMatchKey(incoming.namaProject);
       const incMonth = getProjectMonthKey(incoming);
@@ -430,20 +561,80 @@ export function applySelectiveHubSync(
         if (cYear && targetYear && cYear !== targetYear) return false;
         const cPics = cand.picKeys && cand.picKeys.length > 0 ? cand.picKeys : extractPICs(cand.pic);
         if (!cPics.includes(normPic)) return false;
-        return normalizeProjectMatchKey(cand.namaProject) === incKey && getProjectMonthKey(cand) === incMonth;
+        return matchesProjectTitleOrAlias(cand, incKey) && getProjectMonthKey(cand) === incMonth;
+      });
+    }
+
+    if (!targetExisting) {
+      const incKey = normalizeProjectMatchKey(incoming.namaProject);
+      targetExisting = Array.from(nextById.values()).find((cand) => {
+        const cYear = cand.year || (cand.targetPenyelesaian ? cand.targetPenyelesaian.slice(0, 4) : '');
+        if (cYear && targetYear && cYear !== targetYear) return false;
+        const cPics = cand.picKeys && cand.picKeys.length > 0 ? cand.picKeys : extractPICs(cand.pic);
+        if (!cPics.includes(normPic)) return false;
+        return matchesProjectTitleOrAlias(cand, incKey);
       });
     }
 
     if (targetExisting) {
+      const isOfficialHubProject = !targetExisting.id.startsWith('ipp-');
       const mergedPics = solePicOnly
         ? [normPic]
         : Array.from(new Set([...(targetExisting.picKeys || extractPICs(targetExisting.pic)), normPic]));
       const nextExcluded = Array.isArray(targetExisting.ippExcludedPics)
         ? targetExisting.ippExcludedPics.filter((p) => p.trim().toUpperCase() !== normPic)
         : undefined;
+
+      // Field Ownership Boundary:
+      // - Official Hub projects KEEP their canonical `namaProject` and 14-stage operational history;
+      //   different IPP titles are stored in `ippAliasName` for future auto-matching.
+      const incomingTitleDiffers =
+        Boolean(incoming.namaProject) &&
+        normalizeProjectMatchKey(incoming.namaProject) !==
+          normalizeProjectMatchKey(targetExisting.namaProject);
+
+      const hubHasOperationalStages =
+        isOfficialHubProject &&
+        (Object.keys(targetExisting.targetDates || {}).length > 0 ||
+          Object.keys(targetExisting.stageComments || {}).length > 0 ||
+          (targetExisting.actualDates &&
+            !Array.isArray(targetExisting.actualDates) &&
+            Object.keys(targetExisting.actualDates).length > 0));
+
+      const mergedSteps = hubHasOperationalStages
+        ? targetExisting.steps.map((done, idx) => Boolean(done || incoming.steps[idx]))
+        : incoming.steps;
+      const mergedSkippedSteps = hubHasOperationalStages
+        ? targetExisting.skippedSteps
+        : incoming.skippedSteps;
+      const mergedTargetDates = hubHasOperationalStages
+        ? { ...(incoming.targetDates || {}), ...(targetExisting.targetDates || {}) }
+        : incoming.targetDates;
+      const mergedInitialTargetDates = hubHasOperationalStages
+        ? { ...(incoming.initialTargetDates || {}), ...(targetExisting.initialTargetDates || {}) }
+        : incoming.initialTargetDates;
+      const existingActualRecord =
+        targetExisting.actualDates && !Array.isArray(targetExisting.actualDates)
+          ? targetExisting.actualDates
+          : {};
+      const incomingActualRecord =
+        incoming.actualDates && !Array.isArray(incoming.actualDates)
+          ? incoming.actualDates
+          : {};
+      const mergedActualDates = hubHasOperationalStages
+        ? { ...incomingActualRecord, ...existingActualRecord }
+        : incoming.actualDates;
+
       const mergedProject = normalizeProject({
         ...targetExisting,
-        namaProject: incoming.namaProject || targetExisting.namaProject,
+        namaProject: isOfficialHubProject
+          ? targetExisting.namaProject
+          : incoming.namaProject || targetExisting.namaProject,
+        ippAliasName: isOfficialHubProject
+          ? incomingTitleDiffers
+            ? incoming.namaProject
+            : targetExisting.ippAliasName
+          : targetExisting.ippAliasName,
         section: targetExisting.section || targetSection,
         pic: solePicOnly
           ? normPic
@@ -452,11 +643,20 @@ export function applySelectiveHubSync(
             : mergedPics.join(', '),
         picKeys: mergedPics,
         year: targetYear,
-        targetPenyelesaian: incoming.targetPenyelesaian,
-        initialTargetDate: incoming.initialTargetDate || incoming.targetPenyelesaian,
-        ippMonth: incoming.ippMonth,
-        ippSpeedStdDays: incoming.ippSpeedStdDays,
-        ippSpeedActualDays: incoming.ippSpeedActualDays,
+        targetPenyelesaian: incoming.targetPenyelesaian || targetExisting.targetPenyelesaian,
+        initialTargetDate:
+          incoming.initialTargetDate ||
+          incoming.targetPenyelesaian ||
+          targetExisting.initialTargetDate,
+        ippMonth: incoming.ippMonth || targetExisting.ippMonth,
+        ippSpeedStdDays:
+          incoming.ippSpeedStdDays !== undefined
+            ? incoming.ippSpeedStdDays
+            : targetExisting.ippSpeedStdDays,
+        ippSpeedActualDays:
+          incoming.ippSpeedActualDays !== undefined
+            ? incoming.ippSpeedActualDays
+            : targetExisting.ippSpeedActualDays,
         ...(incoming.ippComplianceStageIndices
           ? { ippComplianceStageIndices: incoming.ippComplianceStageIndices }
           : {}),
@@ -464,23 +664,29 @@ export function applySelectiveHubSync(
           ? { ippCompliancePt2Index: incoming.ippCompliancePt2Index }
           : {}),
         ippExcludedPics: nextExcluded && nextExcluded.length > 0 ? nextExcluded : undefined,
-        status: 'Completed',
+        status: targetExisting.status === 'Hold/Cancel' ? 'Hold/Cancel' : 'Completed',
         progress: 100,
         delayDays: incoming.delayDays,
-        steps: incoming.steps,
-        targetDates: incoming.targetDates,
-        initialTargetDates: incoming.initialTargetDates,
-        actualDates: incoming.actualDates,
-        skippedSteps: incoming.skippedSteps,
+        steps: mergedSteps,
+        targetDates: mergedTargetDates,
+        initialTargetDates: mergedInitialTargetDates,
+        actualDates: mergedActualDates,
+        skippedSteps: mergedSkippedSteps,
         pt2TargetDate: incoming.pt2TargetDate ?? targetExisting.pt2TargetDate,
         extendHistory:
           incoming.extendHistory && incoming.extendHistory.length > 0
             ? incoming.extendHistory
             : targetExisting.extendHistory,
-        benefitResult: incoming.benefitResult,
-        sensoricResult: incoming.sensoricResult,
-        documentRevisions: incoming.documentRevisions,
-        reportDocuments: incoming.reportDocuments,
+        benefitResult: incoming.benefitResult || targetExisting.benefitResult,
+        sensoricResult: incoming.sensoricResult || targetExisting.sensoricResult,
+        documentRevisions:
+          incoming.documentRevisions !== undefined
+            ? incoming.documentRevisions
+            : targetExisting.documentRevisions,
+        reportDocuments:
+          incoming.reportDocuments && incoming.reportDocuments.length > 0
+            ? incoming.reportDocuments
+            : targetExisting.reportDocuments,
         updatedAt: nowIso,
       });
 

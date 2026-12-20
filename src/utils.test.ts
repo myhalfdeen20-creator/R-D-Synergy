@@ -1122,6 +1122,195 @@ test('BOD Audit: projects at 100% progress auto-close to Completed across getEff
   assert.equal(getEffectiveProjectStatus(partialActive, refDate), 'On-Going');
 });
 
+test('Priority 1: applyExcelImport preserves KPI/IPP evaluation fields on merge and absorbs legacy synthetic ipp-* duplicate rows', () => {
+  const existingOfficial = makeProject({
+    id: 'hub-mtpp-01',
+    kodeProject: 'MTPP26-01',
+    namaProject: 'Trial Blender Heavy Duty',
+    section: 'MTPP',
+    pic: 'YUDI',
+    picKeys: ['YUDI'],
+    year: '2026',
+    ippMonth: '2026-02',
+    ippAliasName: 'Trial Blender HD',
+    ippSpeedStdDays: 14,
+    ippSpeedActualDays: 11,
+    ippComplianceStageIndices: [1, 0, 1],
+    ippCompliancePt2Index: 1,
+    ippExcludedPics: ['NAUFAL'],
+    benefitResult: 'Saving Rp 25jt/tahun',
+    sensoricResult: '-',
+    documentRevisions: 1,
+    reportDocuments: [{ id: 'doc-1', name: 'LHP Blender', revisions: 1 }],
+    status: 'On-Going',
+    progress: 50,
+  });
+
+  const legacyIppGhost = makeProject({
+    id: 'ipp-2026-yudi-02',
+    kodeProject: 'MTPP-2026-IPP-YUDI-02',
+    namaProject: 'Alternatif Panci 26 cm',
+    section: 'MTPP',
+    pic: 'YUDI',
+    picKeys: ['YUDI'],
+    year: '2026',
+    ippMonth: '2026-03',
+    ippSpeedStdDays: 10,
+    ippSpeedActualDays: 9,
+    benefitResult: 'Tersedia data',
+    sensoricResult: 'Pass',
+    documentRevisions: 0,
+    reportDocuments: [{ id: 'doc-ghost', name: 'LHP Panci', revisions: 0 }],
+    status: 'Completed',
+    progress: 100,
+  });
+
+  const incomingHubExcel = [
+    // Re-import of existingOfficial with updated progress but blank KPI fields (typical Project Hub Excel)
+    makeProject({
+      id: 'excel-row-1',
+      kodeProject: 'MTPP26-01',
+      namaProject: 'Trial Blender Heavy Duty',
+      section: 'MTPP',
+      pic: 'YUDI',
+      picKeys: ['YUDI'],
+      year: '2026',
+      status: 'Completed',
+      progress: 100,
+      benefitResult: '',
+      sensoricResult: '',
+      reportDocuments: [],
+    }),
+    // New official Hub row whose normalized title + PIC match legacyIppGhost -> should absorb ghost KPI & delete ghost!
+    makeProject({
+      id: 'excel-row-2',
+      kodeProject: 'MTPP26-064',
+      namaProject: 'Alternatif Panci 26 cm',
+      section: 'MTPP',
+      pic: 'YUDI',
+      picKeys: ['YUDI'],
+      year: '2026',
+      status: 'Completed',
+      progress: 100,
+      benefitResult: '',
+      sensoricResult: '',
+      reportDocuments: [],
+    }),
+  ];
+
+  const res = applyExcelImport([existingOfficial, legacyIppGhost], incomingHubExcel, {
+    mode: 'merge',
+    section: 'MTPP',
+    year: '2026',
+  });
+  assert.equal(res.updated, 2);
+  assert.equal(res.added, 0);
+  assert.deepEqual(res.removedGhostIds, ['ipp-2026-yudi-02']);
+  assert.equal(res.projects.length, 2, 'Legacy ipp-* ghost must be absorbed without leaving duplicates');
+
+  const mergedBlender = res.projects.find((p) => p.kodeProject === 'MTPP26-01')!;
+  assert.equal(mergedBlender.status, 'Completed');
+  assert.equal(mergedBlender.ippMonth, '2026-02');
+  assert.equal(mergedBlender.ippAliasName, 'Trial Blender HD');
+  assert.equal(mergedBlender.ippSpeedStdDays, 14);
+  assert.equal(mergedBlender.ippSpeedActualDays, 11);
+  assert.deepEqual(mergedBlender.ippComplianceStageIndices, [1, 0, 1]);
+  assert.equal(mergedBlender.ippCompliancePt2Index, 1);
+  assert.deepEqual(mergedBlender.ippExcludedPics, ['NAUFAL']);
+  assert.equal(mergedBlender.benefitResult, 'Saving Rp 25jt/tahun');
+  assert.equal(mergedBlender.sensoricResult, '-');
+  assert.equal(mergedBlender.reportDocuments?.length, 1);
+
+  const absorbedPanci = res.projects.find((p) => p.kodeProject === 'MTPP26-064')!;
+  assert.equal(absorbedPanci.ippMonth, '2026-03');
+  assert.equal(absorbedPanci.ippSpeedStdDays, 10);
+  assert.equal(absorbedPanci.benefitResult, 'Tersedia data');
+  assert.equal(absorbedPanci.sensoricResult, 'Pass');
+  assert.equal(absorbedPanci.reportDocuments?.length, 1);
+});
+
+test('Priority 2: applyExcelImport merges linked -AUTO- duplicate rows in-place without losing official code/KPI, and preserves KPI fields even in Replace mode', () => {
+  const existingOfficial = makeProject({
+    id: 'hub-nampan',
+    kodeProject: 'NPL26-ADD047',
+    namaProject: 'Nampan HokBen Melamine',
+    section: 'NPL',
+    pic: 'JAFAR',
+    picKeys: ['JAFAR'],
+    year: '2026',
+    ippMonth: '2026-05',
+    benefitResult: 'Cost reduction 8%',
+    sensoricResult: 'Accepted',
+    reportDocuments: [{ id: 'doc-nampan', name: 'LHP Nampan', revisions: 1 }],
+    status: 'On-Going',
+    progress: 60,
+  });
+
+  const incomingAutoDup = makeProject({
+    id: 'excel-auto-01',
+    kodeProject: 'NPL26-AUTO-01',
+    namaProject: 'Nampan HokBen',
+    section: 'NPL',
+    pic: 'JAFAR',
+    picKeys: ['JAFAR'],
+    year: '2026',
+    status: 'Completed',
+    progress: 100,
+    benefitResult: '',
+    sensoricResult: '',
+    reportDocuments: [],
+  });
+
+  // 1. Merge with linkToExistingMap merges AUTO row into official hub-nampan in-place, preserving official code & name + KPI!
+  const mergeRes = applyExcelImport([existingOfficial], [incomingAutoDup], {
+    mode: 'merge',
+    section: 'NPL',
+    year: '2026',
+    linkToExistingMap: { 'excel-auto-01': 'hub-nampan' },
+  });
+  assert.equal(mergeRes.projects.length, 1);
+  assert.equal(mergeRes.updated, 1);
+  assert.equal(mergeRes.added, 0);
+  const merged = mergeRes.projects[0];
+  assert.equal(merged.id, 'hub-nampan');
+  assert.equal(merged.kodeProject, 'NPL26-ADD047');
+  assert.equal(merged.namaProject, 'Nampan HokBen Melamine');
+  assert.equal(merged.ippAliasName, 'Nampan HokBen');
+  assert.equal(merged.status, 'Completed');
+  assert.equal(merged.benefitResult, 'Cost reduction 8%');
+  assert.equal(merged.sensoricResult, 'Accepted');
+  assert.equal(merged.reportDocuments?.length, 1);
+
+  // 2. Replace mode still preserves KPI review fields for matching projects instead of wiping them!
+  const replaceRes = applyExcelImport(
+    [existingOfficial],
+    [
+      makeProject({
+        id: 'replace-row-1',
+        kodeProject: 'NPL26-ADD047',
+        namaProject: 'Nampan HokBen Melamine',
+        section: 'NPL',
+        pic: 'JAFAR',
+        picKeys: ['JAFAR'],
+        year: '2026',
+        status: 'Completed',
+        progress: 100,
+        benefitResult: '',
+        sensoricResult: '',
+        reportDocuments: [],
+      }),
+    ],
+    { mode: 'replace', section: 'NPL', year: '2026' }
+  );
+  assert.equal(replaceRes.projects.length, 1);
+  assert.equal(replaceRes.projects[0].benefitResult, 'Cost reduction 8%');
+  assert.equal(replaceRes.projects[0].sensoricResult, 'Accepted');
+  assert.equal(replaceRes.projects[0].ippMonth, '2026-05');
+  assert.equal(replaceRes.projects[0].reportDocuments?.length, 1);
+});
+
+
+
 
 
 

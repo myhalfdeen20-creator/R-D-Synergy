@@ -394,9 +394,17 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     }
     const nextIncoming = new Set<string>();
     const nextRemove = new Set<string>();
+    const nextHubLinks: Record<string, string> = {};
     reconcileReport.items.forEach((item) => {
-      if ((item.status === 'field-mismatch' || item.status === 'only-in-ipp') && item.ippProject) {
+      if (item.status === 'field-mismatch' && item.ippProject) {
         nextIncoming.add(item.ippProject.id);
+      } else if (item.status === 'only-in-ipp' && item.ippProject) {
+        // High-confidence fuzzy match -> auto-link to official Hub project & check for KPI sync.
+        // Unlinked items stay UNCHECKED by default so slight name differences never create silent duplicates!
+        if (item.suggestedAutoLinkHubId) {
+          nextHubLinks[item.ippProject.id] = item.suggestedAutoLinkHubId;
+          nextIncoming.add(item.ippProject.id);
+        }
       }
       if (item.status === 'only-in-hub' && item.hubProject && item.isStaleIppGhost && item.canDeleteFromHub) {
         nextRemove.add(item.hubProject.id);
@@ -405,7 +413,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     setSelectedIncomingIds(nextIncoming);
     setRemoveHubIds(nextRemove);
     setExcludeHubIds(new Set());
-    setHubLinkMap({});
+    setHubLinkMap(nextHubLinks);
     setIsReconcileExpanded(reconcileReport.hasDiscrepancies);
   }, [reconcileReport]);
 
@@ -697,6 +705,13 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     if (hubProjectId) {
       setSelectedIncomingIds((prev) => new Set(prev).add(incomingId));
       setProjectSyncMode('sync-selected');
+    } else {
+      setSelectedIncomingIds((prev) => {
+        if (!prev.has(incomingId)) return prev;
+        const next = new Set(prev);
+        next.delete(incomingId);
+        return next;
+      });
     }
   };
 
@@ -727,7 +742,11 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     if (!reconcileReport) return;
     const next = new Set<string>();
     reconcileReport.items.forEach((item) => {
-      if ((item.status === 'field-mismatch' || item.status === 'only-in-ipp') && item.ippProject) {
+      if (!item.ippProject) return;
+      if (item.status === 'field-mismatch') {
+        next.add(item.ippProject.id);
+      } else if (item.status === 'only-in-ipp' && hubLinkMap[item.ippProject.id]) {
+        // Only bulk-check IPP items already linked to a Hub project; unlinked items require explicit manual opt-in
         next.add(item.ippProject.id);
       }
     });
@@ -811,6 +830,22 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     new Set([...allowedEmployees, ...(targetPic ? [targetPic] : [])])
   ).filter(Boolean);
 
+  const hubProjectById = new Map<string, Project>(existingProjects.map((p) => [p.id, p]));
+  const linkedOnlyInIppCount = reconcileReport
+    ? reconcileReport.items.filter(
+        (item) => item.status === 'only-in-ipp' && item.ippProject && Boolean(hubLinkMap[item.ippProject.id])
+      ).length
+    : 0;
+  const unlinkedCreateCount = reconcileReport
+    ? reconcileReport.items.filter(
+        (item) =>
+          item.status === 'only-in-ipp' &&
+          item.ippProject &&
+          selectedIncomingIds.has(item.ippProject.id) &&
+          !hubLinkMap[item.ippProject.id]
+      ).length
+    : 0;
+
   const selectedSyncCount = selectedIncomingIds.size;
   const selectedCleanupCount = removeHubIds.size + excludeHubIds.size;
 
@@ -827,7 +862,9 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       ? 'Mode aman: Hanya KPI & Support Data yang disimpan — Project Hub tidak diubah.'
       : projectSyncMode === 'kpi-snapshot'
       ? 'Snapshot KPI disimpan terisolasi di data KPI — Project Hub tetap aman tidak disentuh.'
-      : `Mode selektif: ${selectedSyncCount} proyek disinkronkan · ${selectedCleanupCount} dibersihkan/dikeluarkan · Proyek lain tetap aman.`;
+      : `Mode selektif: ${selectedSyncCount} proyek disinkronkan${
+          unlinkedCreateCount > 0 ? ` (${unlinkedCreateCount} buat baru)` : ''
+        } · ${selectedCleanupCount} dibersihkan/dikeluarkan · Nama resmi & timeline Hub tetap dijaga.`;
 
   return (
     <div
@@ -1222,7 +1259,9 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                         </h3>
                         <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
                           {reconcileReport.syncedCount} sinkron · {reconcileReport.mismatchCount} beda data ·{' '}
-                          {reconcileReport.onlyInIppCount} hanya di IPP · {reconcileReport.onlyInHubCount} hanya di Hub
+                          {reconcileReport.onlyInIppCount} hanya di IPP
+                          {linkedOnlyInIppCount > 0 ? ` (${linkedOnlyInIppCount} tertaut ke Hub)` : ''} ·{' '}
+                          {reconcileReport.onlyInHubCount} hanya di Hub
                           {reconcileReport.staleGhostCount > 0
                             ? ` (${reconcileReport.staleGhostCount} indikasi sisa impor lama)`
                             : ''}
@@ -1392,7 +1431,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                               onClick={handleSelectAllIppDiffs}
                               className="text-slate-700 hover:text-[#B91C26] font-semibold underline underline-offset-2 cursor-pointer"
                             >
-                              Centang semua selisih IPP
+                              Centang semua selisih tertaut
                             </button>
                             {reconcileReport.staleGhostCount > 0 && (
                               <>
@@ -1440,6 +1479,9 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                                 : excludeHubIds.has(item.hubProject.id)
                               : false;
                             const linkedHubId = item.ippProject ? hubLinkMap[item.ippProject.id] || '' : '';
+                            const linkedHubProject = linkedHubId ? hubProjectById.get(linkedHubId) : undefined;
+                            const isAutoLinked =
+                              Boolean(linkedHubId) && linkedHubId === item.suggestedAutoLinkHubId;
 
                             return (
                               <div
@@ -1478,9 +1520,16 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                                       {item.status === 'field-mismatch' && (
                                         <span className="text-[10.5px] font-semibold text-amber-700">
                                           · Beda Data
+                                          {item.hubProject?.kodeProject ? ` (${item.hubProject.kodeProject})` : ''}
                                         </span>
                                       )}
-                                      {item.status === 'only-in-ipp' && (
+                                      {item.status === 'only-in-ipp' && linkedHubId && (
+                                        <span className="text-[10.5px] font-semibold text-emerald-700">
+                                          · {isAutoLinked ? 'Tertaut otomatis ke' : 'Tertaut ke'}{' '}
+                                          {linkedHubProject?.kodeProject || linkedHubId}
+                                        </span>
+                                      )}
+                                      {item.status === 'only-in-ipp' && !linkedHubId && (
                                         <span className="text-[10.5px] font-semibold text-[#B91C26]">
                                           · Hanya di Excel IPP
                                         </span>
@@ -1523,10 +1572,15 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                                           onChange={(e) =>
                                             handleLinkCandidateChange(item.ippProject!.id, e.target.value)
                                           }
-                                          className="max-w-full sm:max-w-md px-2 py-1 rounded-md border border-slate-200 bg-slate-50 text-[11px] text-slate-800 focus:outline-none focus:border-[#D9232E]"
+                                          className={cn(
+                                            'max-w-full sm:max-w-md px-2 py-1 rounded-md border text-[11px] focus:outline-none focus:border-[#D9232E]',
+                                            linkedHubId
+                                              ? 'border-emerald-300 bg-emerald-50/60 text-emerald-950 font-medium'
+                                              : 'border-amber-300 bg-amber-50/60 text-slate-800'
+                                          )}
                                         >
                                           <option value="">
-                                            Buat baru (jangan tautkan ke proyek existing)
+                                            Jangan tautkan (buat proyek baru hanya jika dicentang)
                                           </option>
                                           {item.fuzzyCandidates.map((cand) => (
                                             <option key={cand.hubProjectId} value={cand.hubProjectId}>
@@ -1534,6 +1588,28 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                                             </option>
                                           ))}
                                         </select>
+                                      </div>
+                                    )}
+
+                                    {item.status === 'only-in-ipp' && item.ippProject && (
+                                      <div className="text-[11px] leading-snug">
+                                        {linkedHubId ? (
+                                          <span className="text-emerald-700">
+                                            Nama resmi &amp; timeline Project Hub tetap dijaga; hanya data KPI yang disinkronkan.
+                                          </span>
+                                        ) : item.fuzzyCandidates.length > 0 ? (
+                                          <span className="text-amber-700 font-medium">
+                                            Berpotensi duplikat — pilih proyek mirip di atas agar tidak membuat proyek baru.
+                                          </span>
+                                        ) : projectSyncMode === 'sync-selected' && isIncomingChecked ? (
+                                          <span className="text-amber-700 font-medium">
+                                            Akan membuat proyek baru di Project Hub (tidak tertaut ke proyek lama).
+                                          </span>
+                                        ) : (
+                                          <span className="text-slate-500">
+                                            Tidak dicentang otomatis untuk mencegah duplikat — centang manual hanya jika ini benar-benar proyek baru.
+                                          </span>
+                                        )}
                                       </div>
                                     )}
 

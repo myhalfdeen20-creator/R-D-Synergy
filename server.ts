@@ -430,6 +430,7 @@ async function startServer() {
         mode: body.mode,
         section: body.section,
         year: body.year,
+        linkToExistingMap: body.linkToExistingMap,
         envDefaultPassword,
       });
       if (!result.ok || !result.data) {

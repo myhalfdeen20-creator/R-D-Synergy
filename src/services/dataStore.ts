@@ -141,8 +141,13 @@ export interface DataStoreAdapter {
   ): Promise<{ projects: Project[]; manualKPIs: Record<string, EmployeeSupportData> }>;
   importProjects(
     importedProjects: Project[],
-    options: { mode: ExcelImportMode; section: WorkSection; year: string }
-  ): Promise<{ added: number; updated: number; total: number }>;
+    options: {
+      mode: ExcelImportMode;
+      section: WorkSection;
+      year: string;
+      linkToExistingMap?: Record<string, string>;
+    }
+  ): Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }>;
   importIPPData(payload: IPPImportPayload): Promise<IPPImportResultSummary>;
   /** Persists yearly JSON backup timestamps in shared backend metadata so backup status syncs across devices */
   recordBackupHistory?(year: string, availableYears?: string[]): Promise<Record<string, string>>;
@@ -1187,8 +1192,13 @@ export function createLocalDataStore(
 
     async importProjects(
       importedProjects: Project[],
-      options: { mode: ExcelImportMode; section: WorkSection; year: string }
-    ): Promise<{ added: number; updated: number; total: number }> {
+      options: {
+        mode: ExcelImportMode;
+        section: WorkSection;
+        year: string;
+        linkToExistingMap?: Record<string, string>;
+      }
+    ): Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }> {
       const currentProjects = Object.values(await readAllProjectsMapAsync());
       const result = applyExcelImport(currentProjects, importedProjects, options);
 
@@ -1225,6 +1235,7 @@ export function createLocalDataStore(
         added: result.added,
         updated: result.updated,
         total: importedProjects.length,
+        removedGhostCount: result.removedGhostIds.length,
       };
     },
 

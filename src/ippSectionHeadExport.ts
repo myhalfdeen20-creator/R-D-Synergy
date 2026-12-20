@@ -22,7 +22,7 @@ import {
   resolveProjectCompletionDate,
   resolveProjectKpiDate,
 } from './utils';
-import { IPP_MONTHS_ID } from './ippHelpers';
+import { IPP_MONTHS_ID, writeSynergyMetaSheet } from './ippHelpers';
 import {
   H1_MONTHS,
   H2_MONTHS,
@@ -1436,6 +1436,28 @@ export async function buildSectionHeadIPPWorkbook(
   const cleanNik = (shUser.nik || shUser.picKey).replace(/[^A-Za-z0-9]+/g, '');
   const monthUpper = IPP_MONTHS_ID[clampedMonth - 1].slice(0, 3).toUpperCase();
   const filename = `IPP_${cleanNik}_-_${cleanName}_-_PR_-_SECT_HEAD_-_JAN-${monthUpper}_${year}.xlsx`;
+
+  writeSynergyMetaSheet(
+    wb,
+    sectionClosedProjects.map((proj) => {
+      const kpiDate = resolveProjectKpiDate(proj) || proj.targetPenyelesaian || '';
+      const monthKey =
+        proj.ippMonth && /^\d{4}-\d{2}$/.test(proj.ippMonth)
+          ? proj.ippMonth
+          : kpiDate.length >= 7
+          ? kpiDate.slice(0, 7)
+          : '';
+      return {
+        projectId: proj.id,
+        kodeProject: proj.kodeProject,
+        namaProject: proj.namaProject,
+        section: proj.section,
+        year,
+        monthKey,
+        picKey: (proj.picKeys && proj.picKeys[0]) || shUser.picKey,
+      };
+    })
+  );
 
   return { workbook: wb, filename };
 }

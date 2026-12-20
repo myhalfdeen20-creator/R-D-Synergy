@@ -183,6 +183,7 @@ async function handleWorkspaceRoute(
       mode?: unknown;
       section?: unknown;
       year?: unknown;
+      linkToExistingMap?: unknown;
     }>(request);
     if (!body) {
       return jsonResponse(request, env, { error: 'Format permintaan import tidak valid.' }, 400);
@@ -193,6 +194,7 @@ async function handleWorkspaceRoute(
       mode: body.mode,
       section: body.section,
       year: body.year,
+      linkToExistingMap: body.linkToExistingMap,
       envDefaultPassword,
     });
     return result.ok && result.data
