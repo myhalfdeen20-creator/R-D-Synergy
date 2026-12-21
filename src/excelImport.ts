@@ -1274,6 +1274,11 @@ function parseMappedSheet(
       const extDelay =
         colMap.delayCol > 0 ? parseNonNegativeInt(cellRawValue(row.getCell(colMap.delayCol))) : 0;
 
+      // Spec Modul A.2: If a child extend-process row has empty kodeProject AND empty targetDate
+      // (e.g. MTPP26-NUTFACTS-03 R138), preserve parent actualDates/targetDates/monthKey intact
+      // while still logging the extend history entry for traceability.
+      const isUnkeyedEmptyTargetExtend = !rawKode && !extHDate && !extXDate && !extYDate;
+
       for (const sc of colMap.stageCols) {
         const cell = row.getCell(sc.col);
         const dt = parseFlexibleDate(
@@ -1298,23 +1303,29 @@ function parseMappedSheet(
           }
           if (sc.isPt2) {
             extPt2 = finalDt;
-            lastProject.pt2TargetDate = finalDt;
+            if (!isUnkeyedEmptyTargetExtend) {
+              lastProject.pt2TargetDate = finalDt;
+            }
             if (!extTargetDates[5]) extTargetDates[5] = finalDt;
           } else {
             extTargetDates[sc.idx] = finalDt;
-            lastProject.targetDates = { ...(lastProject.targetDates || {}), [sc.idx]: finalDt };
+            if (!isUnkeyedEmptyTargetExtend) {
+              lastProject.targetDates = { ...(lastProject.targetDates || {}), [sc.idx]: finalDt };
+            }
           }
-          lastProject.extendedSteps = { ...(lastProject.extendedSteps || {}), [sc.idx]: true };
-          if (lastProject.skippedSteps && lastProject.skippedSteps[sc.idx]) {
-            delete lastProject.skippedSteps[sc.idx];
-          }
-          const existingComment = lastProject.stageComments?.[sc.idx];
-          const hasCommentActual = Boolean(existingComment && parseFlexibleDate(existingComment));
-          if (options.fillCompletedActualDates && lastProject.steps[sc.idx] && !hasCommentActual) {
-            lastProject.actualDates = {
-              ...(lastProject.actualDates as Record<number, string>),
-              [sc.idx]: finalDt,
-            };
+          if (!isUnkeyedEmptyTargetExtend) {
+            lastProject.extendedSteps = { ...(lastProject.extendedSteps || {}), [sc.idx]: true };
+            if (lastProject.skippedSteps && lastProject.skippedSteps[sc.idx]) {
+              delete lastProject.skippedSteps[sc.idx];
+            }
+            const existingComment = lastProject.stageComments?.[sc.idx];
+            const hasCommentActual = Boolean(existingComment && parseFlexibleDate(existingComment));
+            if (options.fillCompletedActualDates && lastProject.steps[sc.idx] && !hasCommentActual) {
+              lastProject.actualDates = {
+                ...(lastProject.actualDates as Record<number, string>),
+                [sc.idx]: finalDt,
+              };
+            }
           }
         }
         if (note) {
@@ -1332,12 +1343,14 @@ function parseMappedSheet(
               [sc.idx]: `${existingNote} | ${cleanNote}`,
             };
           }
-          const parsedAct = parseFlexibleDate(cleanNote, options.defaultYear);
-          if (parsedAct) {
-            lastProject.actualDates = {
-              ...(lastProject.actualDates as Record<number, string>),
-              [sc.idx]: parsedAct,
-            };
+          if (!isUnkeyedEmptyTargetExtend) {
+            const parsedAct = parseFlexibleDate(cleanNote, options.defaultYear);
+            if (parsedAct) {
+              lastProject.actualDates = {
+                ...(lastProject.actualDates as Record<number, string>),
+                [sc.idx]: parsedAct,
+              };
+            }
           }
         }
       }
@@ -1353,24 +1366,26 @@ function parseMappedSheet(
       };
       lastProject.extendHistory = [...(lastProject.extendHistory || []), extendRecord];
 
-      const newestTarget = extYDate || extHDate;
-      if (newestTarget) {
-        if (
-          !lastProject.initialTargetDate &&
-          lastProject.targetPenyelesaian &&
-          lastProject.targetPenyelesaian !== newestTarget
-        ) {
-          lastProject.initialTargetDate = lastProject.targetPenyelesaian;
+      if (!isUnkeyedEmptyTargetExtend) {
+        const newestTarget = extYDate || extHDate;
+        if (newestTarget) {
+          if (
+            !lastProject.initialTargetDate &&
+            lastProject.targetPenyelesaian &&
+            lastProject.targetPenyelesaian !== newestTarget
+          ) {
+            lastProject.initialTargetDate = lastProject.targetPenyelesaian;
+          }
+          lastProject.targetPenyelesaian = newestTarget;
         }
-        lastProject.targetPenyelesaian = newestTarget;
+        if (extDelay > lastProject.delayDays) {
+          lastProject.delayDays = extDelay;
+        }
+        lastProject.status = resolveProjectStatusForActiveDelay(
+          lastProject.status,
+          lastProject.delayDays
+        );
       }
-      if (extDelay > lastProject.delayDays) {
-        lastProject.delayDays = extDelay;
-      }
-      lastProject.status = resolveProjectStatusForActiveDelay(
-        lastProject.status,
-        lastProject.delayDays
-      );
       continue;
     }
 

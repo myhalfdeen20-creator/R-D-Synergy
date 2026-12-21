@@ -137,23 +137,34 @@ function cellNumber(ws: ExcelJS.Worksheet, row: number, col: number): number | n
   const raw = unwrapCellValue(ws.getCell(row, col).value);
   if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
   if (typeof raw === 'string') {
+    const hasRp = /rp/i.test(raw);
     const cleaned = raw
       .replace(/Rp\.?\s*/gi, '')
       .replace(/%/g, '')
       .replace(/\s+/g, '')
       .trim();
     if (!cleaned) return null;
-    // Handle Rp1,000,000.00 vs 1.000.000,00
-    const normalized =
-      cleaned.includes(',') && cleaned.includes('.')
-        ? cleaned.lastIndexOf('.') > cleaned.lastIndexOf(',')
+    // Handle Rp1,000,000.00 vs 1.000.000,00 vs Indonesian dot-thousands (1.500.000 / 250.000)
+    let normalized = cleaned;
+    if (cleaned.includes(',') && cleaned.includes('.')) {
+      normalized =
+        cleaned.lastIndexOf('.') > cleaned.lastIndexOf(',')
           ? cleaned.replace(/,/g, '')
-          : cleaned.replace(/\./g, '').replace(',', '.')
-        : cleaned.includes(',') && !cleaned.includes('.')
-        ? /,\d{3}$/.test(cleaned)
-          ? cleaned.replace(/,/g, '')
-          : cleaned.replace(',', '.')
-        : cleaned;
+          : cleaned.replace(/\./g, '').replace(',', '.');
+    } else if (cleaned.includes(',') && !cleaned.includes('.')) {
+      normalized = /,\d{3}$/.test(cleaned)
+        ? cleaned.replace(/,/g, '')
+        : cleaned.replace(',', '.');
+    } else if (!cleaned.includes(',') && cleaned.includes('.')) {
+      if (/^-?\d{1,3}(\.\d{3}){2,}$/.test(cleaned)) {
+        normalized = cleaned.replace(/\./g, '');
+      } else if (
+        /^-?\d{1,3}\.\d{3}$/.test(cleaned) &&
+        (hasRp || /^-?\d{2,3}\.\d{3}$/.test(cleaned) || /\.000$/.test(cleaned))
+      ) {
+        normalized = cleaned.replace(/\./g, '');
+      }
+    }
     const n = Number(normalized);
     return Number.isFinite(n) ? n : null;
   }
@@ -209,6 +220,19 @@ function extractDayFromCell(ws: ExcelJS.Worksheet, row: number, col: number): {
   }
   if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
     return { iso: str.slice(0, 10), day: Number(str.slice(8, 10)) };
+  }
+  const ddMmmYy = str.match(/^(\d{1,2})[-/\s]([a-zA-Z]{3,9})[-/\s](\d{2,4})$/);
+  if (ddMmmYy) {
+    const dayNum = Number(ddMmmYy[1]);
+    const mNum = MONTH_LABEL_MAP[ddMmmYy[2].toLowerCase()];
+    const rawYear = Number(ddMmmYy[3]);
+    const fullYear = rawYear < 100 ? 2000 + rawYear : rawYear;
+    if (mNum >= 1 && mNum <= 12 && dayNum >= 1 && dayNum <= 31) {
+      return {
+        iso: `${fullYear}-${String(mNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`,
+        day: dayNum,
+      };
+    }
   }
   const numOnly = str.match(/^(\d{1,2})$/);
   if (numOnly) {
@@ -566,7 +590,7 @@ export async function parseSectionHeadIPPWorkbook(
 
   // 3. Dynamically Locate Side-by-Side Detail Tables Right of Column Z (col >= 27)
   const maxCol = Math.min(ws.columnCount || 60, 80);
-  const maxRow = Math.min(ws.rowCount || 400, 1500);
+  const maxRow = Math.min(Math.max(ws.rowCount || 400, 1500), 6000);
 
   interface FoundDetailTable {
     startCol: number;
@@ -670,16 +694,27 @@ export async function parseSectionHeadIPPWorkbook(
       const sc = tbl.startCol;
 
       if (tbl.type === 'TIMELINE') {
+        let lastMonthNum = 0;
         for (let r = startRow; r <= endRow; r++) {
           const title = cellText(ws, r, sc + 1);
           const picRaw = cellText(ws, r, sc + 2);
           const monthRaw = cellText(ws, r, sc + 4);
+          const titleLower = title.toLowerCase();
+          if (
+            titleLower.startsWith('*keterangan') ||
+            titleLower.startsWith('keterangan') ||
+            titleLower.startsWith('catatan')
+          ) {
+            break;
+          }
           if (!title && !picRaw) continue;
+          const parsedMonth = parseMonthNumber(monthRaw);
+          if (parsedMonth > 0) lastMonthNum = parsedMonth;
           if (isPlaceholderSlot(title)) {
             skippedSlotRowsCount += 1;
             continue;
           }
-          const monthNum = parseMonthNumber(monthRaw);
+          const monthNum = parsedMonth || lastMonthNum;
           if (!monthNum) continue;
 
           const tgtCell = extractDayFromCell(ws, r, sc + 3);
@@ -704,11 +739,22 @@ export async function parseSectionHeadIPPWorkbook(
           ensureShOwnProject(title, monthNum, targetIso, actualIso, isOnTime);
         }
       } else if (tbl.type === 'BENEFIT') {
+        let lastMonthNum = 0;
         for (let r = startRow; r <= endRow; r++) {
           const title = cellText(ws, r, sc + 1);
           const picRaw = cellText(ws, r, sc + 2);
-          const monthNum = parseMonthNumber(cellText(ws, r, sc + 4));
+          const parsedMonth = parseMonthNumber(cellText(ws, r, sc + 4));
+          if (parsedMonth > 0) lastMonthNum = parsedMonth;
+          const monthNum = parsedMonth || lastMonthNum;
           const actualBenefit = cellText(ws, r, sc + 5);
+          const titleLower = title.toLowerCase();
+          if (
+            titleLower.startsWith('*keterangan') ||
+            titleLower.startsWith('keterangan') ||
+            titleLower.startsWith('catatan')
+          ) {
+            break;
+          }
           if (!title || !monthNum || !actualBenefit || isPlaceholderSlot(title)) continue;
           const pics = extractPICs(picRaw);
           if (pics.length === 1 && pics[0] === detectedPicKey) {
@@ -720,14 +766,26 @@ export async function parseSectionHeadIPPWorkbook(
           }
         }
       } else if (tbl.type === 'PROJECT_COST') {
+        let lastMonthNum = 0;
         for (let r = startRow; r <= endRow; r++) {
           const title = cellText(ws, r, sc + 1);
           const picRaw = cellText(ws, r, sc + 2);
           const budget = cellNumber(ws, r, sc + 3);
-          const monthNum = parseMonthNumber(cellText(ws, r, sc + 4));
+          const parsedMonth = parseMonthNumber(cellText(ws, r, sc + 4));
+          if (parsedMonth > 0) lastMonthNum = parsedMonth;
+          const monthNum = parsedMonth || lastMonthNum;
           const actualCost = cellNumber(ws, r, sc + 5);
+
+          const titleLower = title.toLowerCase();
+          if (
+            titleLower.startsWith('*keterangan') ||
+            titleLower.startsWith('keterangan') ||
+            titleLower.startsWith('catatan') ||
+            (titleLower.startsWith('standar') && budget === null && actualCost === null)
+          ) {
+            break;
+          }
           if (!title || !monthNum || (budget === null && actualCost === null)) continue;
-          if (title.toLowerCase().startsWith('keterangan') || title.toLowerCase().startsWith('standar')) break;
 
           const mKey = MONTHS[monthNum - 1];
           const item: SectionHeadProjectCostItem = {

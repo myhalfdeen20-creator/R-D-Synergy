@@ -14,13 +14,17 @@ import {
   WorkSection,
 } from './types';
 import {
+  COMPLIANCE_STAGE_INDICES,
   MONTHS,
+  diffCalendarDays,
   extractPICs,
   extractYearFromDate,
+  getDefaultTargetDates,
   getEffectiveProjectStatus,
   getMonthSupportData,
   getProjectKPI,
-  getQualitativeResultScore,
+  isValidISODate,
+  normalizeActualDates,
   resolveProjectKpiDate,
 } from './utils';
 import { isUserActive } from './auth/users';
@@ -324,19 +328,225 @@ export function getSectionHeadcountConfig(
   };
 }
 
+export interface SectionHeadBenefitEval {
+  active: boolean;
+  score: number;
+  displayLabel: string;
+}
+
+const EXPLICIT_NEGATIVE_BENEFIT_RE =
+  /\b(tidak\s*tercapai|not\s*acceptable|tidak\s*acceptable|gagal|rejected|fail|failed)\b/i;
+
 /**
- * Selects Closed (Completed + Hold/Cancel) projects across an entire Section for a given year.
- * Excludes projects that were explicitly excluded for ALL of their PICs (stale legacy Tracker rows).
+ * Spec Modul C — Section Head `1c. Improvement Benefit Level`:
+ * - Completed projects score 100% (Indeks = 1) when benefitResult is accepted/valid OR blank on
+ *   legacy Naufal/Melia/collaborative records (defaulting display label to "Acceptable"), unless
+ *   explicitly rejected ("Tidak tercapai" / "Not acceptable" / "Gagal" / "Rejected" -> 0%).
+ * - Non-Completed / On-Going projects return `active: false` so they are excluded from AVERAGE.
+ */
+export function evaluateSectionHeadBenefitScore(project: Project): SectionHeadBenefitEval {
+  if (getEffectiveProjectStatus(project) !== 'Completed') {
+    return { active: false, score: 0, displayLabel: '' };
+  }
+  const raw = (project.benefitResult || '').trim();
+  if (raw && EXPLICIT_NEGATIVE_BENEFIT_RE.test(raw)) {
+    return { active: true, score: 0, displayLabel: raw };
+  }
+  if (raw && !/^other:\s*$/i.test(raw)) {
+    return { active: true, score: 100, displayLabel: raw };
+  }
+  const legacyFields = project as Project & { resultSummary?: string; benefit?: string };
+  const fallbackLabel =
+    (legacyFields.resultSummary || '').trim() ||
+    (legacyFields.benefit || '').trim() ||
+    'Acceptable';
+  return { active: true, score: 100, displayLabel: fallbackLabel };
+}
+
+export interface SectionHeadComplianceStep {
+  stageIdx: number;
+  planIso: string;
+  actualIso: string;
+  index: 0 | 1;
+  isExplicitOverride: boolean;
+}
+
+/**
+ * Spec Modul D — Resolves active SOP steps for `BP-1a. Sistem Compliance`:
+ * - Skips inactive/unscheduled stages (such as `g. Evaluasi Produk` idx 6 on Retort projects
+ *   `MTPP26-MTP-20..32` that have no SOP target date or only multi-month shelf-life notes).
+ * - Prioritizes official staff IPP `ippComplianceStageIndices` when available.
+ * - Compares full ISO dates (`YYYY-MM-DD`, never bare day numbers `1..31`) to prevent cross-month bugs.
+ */
+export function resolveSectionHeadComplianceSteps(project: Project): SectionHeadComplianceStep[] {
+  const actualDates = normalizeActualDates(project.actualDates);
+  const defaultTargets = getDefaultTargetDates(project.targetPenyelesaian);
+  const skipped = project.skippedSteps || {};
+  const excelStageIndices = project.ippComplianceStageIndices;
+  const hasExplicitStageTargets = Boolean(
+    (project.initialTargetDates && Object.keys(project.initialTargetDates).length > 0) ||
+      (project.targetDates && Object.keys(project.targetDates).length > 0)
+  );
+  const isRetortProject = /\bretort\b/i.test(project.namaProject || '');
+
+  const resolved: SectionHeadComplianceStep[] = [];
+
+  for (const sIdx of COMPLIANCE_STAGE_INDICES) {
+    if (skipped[sIdx] || !project.steps[sIdx]) continue;
+
+    const explicitIdx = excelStageIndices?.[sIdx];
+    const hasExplicitIdx = explicitIdx === 0 || explicitIdx === 1;
+
+    // Spec Modul D.1: Skip inactive `g. Evaluasi Produk` (idx 6) on Retort projects when not explicitly rated in staff IPP
+    if (sIdx === 6 && isRetortProject && !hasExplicitIdx) {
+      const hasDirectTarget = Boolean(
+        project.initialTargetDates?.[6] || project.targetDates?.[6]
+      );
+      const comment6 = String(project.stageComments?.[6] || '');
+      if (!hasDirectTarget || /shelflife|shelf\s*life/i.test(comment6)) {
+        continue;
+      }
+    }
+
+    const explicitPlan = project.initialTargetDates?.[sIdx] || project.targetDates?.[sIdx];
+    const planDate = explicitPlan || (hasExplicitStageTargets ? '' : defaultTargets[sIdx] || '');
+    const actDate = actualDates[sIdx] || '';
+
+    if (hasExplicitIdx) {
+      const safePlan =
+        planDate && isValidISODate(planDate)
+          ? planDate.slice(0, 10)
+          : actDate && isValidISODate(actDate)
+          ? actDate.slice(0, 10)
+          : '';
+      const safeAct =
+        actDate && isValidISODate(actDate)
+          ? actDate.slice(0, 10)
+          : safePlan;
+      resolved.push({
+        stageIdx: sIdx,
+        planIso: safePlan,
+        actualIso: safeAct,
+        index: explicitIdx === 1 ? 1 : 0,
+        isExplicitOverride: true,
+      });
+      continue;
+    }
+
+    if (!planDate || !actDate || !isValidISODate(planDate) || !isValidISODate(actDate)) {
+      continue;
+    }
+    const diff = diffCalendarDays(planDate, actDate);
+    if (diff === null) continue;
+
+    resolved.push({
+      stageIdx: sIdx,
+      planIso: planDate.slice(0, 10),
+      actualIso: actDate.slice(0, 10),
+      index: diff <= 0 ? 1 : 0,
+      isExplicitOverride: false,
+    });
+  }
+
+  return resolved;
+}
+
+export function evaluateSectionHeadComplianceScore(project: Project): number {
+  const steps = resolveSectionHeadComplianceSteps(project);
+  if (steps.length === 0) {
+    return getProjectKPI(project).comp;
+  }
+  const sum = steps.reduce((acc, s) => acc + s.index * 100, 0);
+  return sum / steps.length;
+}
+
+function normalizeCollabDedupTitle(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function mergeCollaborativeProjectPair(base: Project, incoming: Project): Project {
+  const basePics = base.picKeys && base.picKeys.length > 0 ? base.picKeys : extractPICs(base.pic);
+  const incPics =
+    incoming.picKeys && incoming.picKeys.length > 0 ? incoming.picKeys : extractPICs(incoming.pic);
+  const mergedPicKeys = Array.from(new Set([...basePics, ...incPics]));
+
+  // Spec Modul D.3: Merge SOP compliance step indices using MAX(indeks_pic_1, indeks_pic_2)
+  const baseSteps = resolveSectionHeadComplianceSteps(base);
+  const incSteps = resolveSectionHeadComplianceSteps(incoming);
+  const mergedStageIndices: Record<number, 0 | 1> = {};
+  for (const s of baseSteps) {
+    mergedStageIndices[s.stageIdx] = s.index;
+  }
+  for (const s of incSteps) {
+    const prev = mergedStageIndices[s.stageIdx];
+    mergedStageIndices[s.stageIdx] =
+      prev === undefined ? s.index : (Math.max(prev, s.index) as 0 | 1);
+  }
+  // Preserve any direct explicit stage overrides as well
+  const applyExplicitMap = (map?: Record<number, 0 | 1>) => {
+    if (!map) return;
+    for (const [kStr, val] of Object.entries(map)) {
+      const k = Number(kStr);
+      if (val !== 0 && val !== 1) continue;
+      const prev = mergedStageIndices[k];
+      mergedStageIndices[k] = prev === undefined ? val : (Math.max(prev, val) as 0 | 1);
+    }
+  };
+  applyExplicitMap(base.ippComplianceStageIndices);
+  applyExplicitMap(incoming.ippComplianceStageIndices);
+
+  const mergedPt2 =
+    base.ippCompliancePt2Index !== undefined || incoming.ippCompliancePt2Index !== undefined
+      ? (Math.max(
+          base.ippCompliancePt2Index ?? 0,
+          incoming.ippCompliancePt2Index ?? 0
+        ) as 0 | 1)
+      : undefined;
+
+  const baseBen = (base.benefitResult || '').trim();
+  const incBen = (incoming.benefitResult || '').trim();
+  const mergedBenefit = baseBen || incBen || undefined;
+
+  const baseActuals = normalizeActualDates(base.actualDates);
+  const incActuals = normalizeActualDates(incoming.actualDates);
+
+  return {
+    ...base,
+    pic: mergedPicKeys.join(', ') || base.pic,
+    picKeys: mergedPicKeys,
+    benefitResult: mergedBenefit,
+    actualDates: { ...incActuals, ...baseActuals },
+    targetDates: { ...(incoming.targetDates || {}), ...(base.targetDates || {}) },
+    initialTargetDates: {
+      ...(incoming.initialTargetDates || {}),
+      ...(base.initialTargetDates || {}),
+    },
+    steps: base.steps.map((v, i) => Boolean(v || incoming.steps[i])),
+    ippComplianceStageIndices:
+      Object.keys(mergedStageIndices).length > 0 ? mergedStageIndices : base.ippComplianceStageIndices,
+    ...(mergedPt2 !== undefined ? { ippCompliancePt2Index: mergedPt2 } : {}),
+  };
+}
+
+/**
+ * Spec Modul A.3 & D.3 — Single Source of Truth for Section Head Closed Projects:
+ * - Selects ONLY Completed projects in the target section & year (excludes Hold/Cancel & On-Going
+ *   so 1a. Timeline, 1c. Benefit, 2b. Productivity, BP-1a, BP-1b, and _SYNERGY_META stay 100% aligned).
+ * - Deduplicates collaborative projects (e.g. YUDI, NAUFAL / YUDI, NAUFAL, MELIA) and merges
+ *   their SOP compliance step indices using MAX(indeks_pic_1, indeks_pic_2).
  */
 export function selectSectionClosedProjects(
   projects: Project[],
   section: WorkSection,
   targetYear: string
 ): Project[] {
-  return projects.filter((p) => {
+  const filtered = projects.filter((p) => {
     if (p.section !== section) return false;
     const status = getEffectiveProjectStatus(p);
-    if (status !== 'Completed' && status !== 'Hold/Cancel') return false;
+    if (status !== 'Completed') return false;
 
     const kpiDate = resolveProjectKpiDate(p);
     const yr = extractYearFromDate(kpiDate) || p.year || '';
@@ -351,6 +561,31 @@ export function selectSectionClosedProjects(
     }
     return true;
   });
+
+  // Deduplicate collaborative / mirrored project entries so each project counts once
+  const byKey = new Map<string, Project>();
+  const orderedKeys: string[] = [];
+
+  for (const p of filtered) {
+    const codeNorm = (p.kodeProject || '').trim().toUpperCase();
+    const isSyntheticCode = !codeNorm || codeNorm.includes('-IPP-') || codeNorm.startsWith('IPP-');
+    const kpiDate = resolveProjectKpiDate(p);
+    const monthKey = kpiDate && kpiDate.length >= 7 ? kpiDate.slice(0, 7) : p.ippMonth || '';
+    const titleKey = normalizeCollabDedupTitle(p.namaProject);
+    const dedupKey = !isSyntheticCode
+      ? `CODE::${codeNorm}`
+      : `TITLE::${monthKey}::${titleKey}`;
+
+    const existing = byKey.get(dedupKey);
+    if (!existing) {
+      byKey.set(dedupKey, p);
+      orderedKeys.push(dedupKey);
+    } else {
+      byKey.set(dedupKey, mergeCollaborativeProjectPair(existing, p));
+    }
+  }
+
+  return orderedKeys.map((k) => byKey.get(k)!);
 }
 
 export function evaluateDisciplinaryRowIndex(entry: SectionHeadDisciplinaryEntry): 0 | 1 | null {
@@ -488,17 +723,13 @@ export function buildSectionHeadMonthlyKPI(
 
   const sectionClosedProjects = selectSectionClosedProjects(projects, section, targetYear);
   const completedByMonth: Project[][] = Array.from({ length: 12 }, () => []);
-  const closedByMonth = new Array<number>(12).fill(0);
 
   for (const p of sectionClosedProjects) {
     const kpiDate = resolveProjectKpiDate(p);
     if (!kpiDate || !kpiDate.includes('-')) continue;
     const mIdx = Number(kpiDate.split('-')[1]) - 1;
     if (mIdx < 0 || mIdx >= 12) continue;
-    closedByMonth[mIdx] += 1;
-    if (getEffectiveProjectStatus(p) === 'Completed') {
-      completedByMonth[mIdx].push(p);
-    }
+    completedByMonth[mIdx].push(p);
   }
 
   // Collect all member PIC keys in this section (active directory members + any PIC appearing in section projects)
@@ -607,6 +838,8 @@ export function buildSectionHeadMonthlyKPI(
 
     const semReporting = semesterReportingEntries[semester];
 
+    let q3LastDocScore: number | null = null;
+
     for (const month of semMonths) {
       const mIdx = MONTHS.indexOf(month);
       const { monthData: shMonthData, shData } = getSectionHeadMonthData(
@@ -622,7 +855,8 @@ export function buildSectionHeadMonthlyKPI(
       });
 
       const monthCompleted = mIdx >= 0 ? completedByMonth[mIdx] : [];
-      const monthClosedCount = mIdx >= 0 ? closedByMonth[mIdx] : 0;
+      // Spec Modul A.3: Single Source of Truth — Productivity counts the exact same Completed projects as Timeline
+      const monthClosedCount = monthCompleted.length;
 
       // 1a. Timeline accuracy (20%, Target 95%)
       const hasCompleted = monthCompleted.length > 0;
@@ -663,16 +897,20 @@ export function buildSectionHeadMonthlyKPI(
         10
       );
 
-      // 1c. Improvement Benefit Level (10%, Target 100%)
-      if (hasCompleted) {
+      // 1c. Improvement Benefit Level (10%, Target 100%) — Spec Modul C
+      const evaluatedBenefits = monthCompleted
+        .map((p) => evaluateSectionHeadBenefitScore(p))
+        .filter((ev) => ev.active);
+      const hasBenefit = evaluatedBenefits.length > 0;
+      if (hasBenefit) {
         const monthBenefit =
-          monthCompleted.reduce((acc, p) => acc + getQualitativeResultScore(p.benefitResult), 0) /
-          monthCompleted.length;
+          evaluatedBenefits.reduce((acc, ev) => acc + ev.score, 0) /
+          evaluatedBenefits.length;
         benefitSum += monthBenefit;
         benefitCount += 1;
       }
       const benefitCell = makeMetricCell(
-        hasCompleted,
+        hasBenefit,
         benefitCount > 0 ? benefitSum / benefitCount : 0,
         100,
         10
@@ -775,7 +1013,7 @@ export function buildSectionHeadMonthlyKPI(
       // BP 1a. Sistem Compliance (10%, Target 100%, cumulative across completed section projects in current semester)
       if (hasCompleted) {
         for (const proj of monthCompleted) {
-          sistemCompProjectSum += getProjectKPI(proj).comp;
+          sistemCompProjectSum += evaluateSectionHeadComplianceScore(proj);
           sistemCompProjectCount += 1;
         }
       }
@@ -817,7 +1055,7 @@ export function buildSectionHeadMonthlyKPI(
         10
       );
 
-      // BP 1c. Documentation & Filing (10%, Target 100%)
+      // BP 1c. Documentation & Filing (10%, Target 100%) — Spec Modul E.3: Q4 falls back to Q3 if Q4 audit is empty
       let monthDocScore: number | null = null;
       let docSourceLabel = 'Belum ada audit';
       if (
@@ -832,6 +1070,19 @@ export function buildSectionHeadMonthlyKPI(
           memberDocScores.reduce((a, b) => a + b, 0) / memberDocScores.length;
         docSourceLabel = `Agregasi Tim (${memberDocScores.length} PIC)`;
       }
+
+      const isQ3Month = semester === 'H2' && (month === 'Jul' || month === 'Aug' || month === 'Sep');
+      const isQ4Month = semester === 'H2' && (month === 'Oct' || month === 'Nov' || month === 'Dec');
+
+      if (isQ3Month && monthDocScore !== null && monthDocScore > 0) {
+        q3LastDocScore = monthDocScore;
+      }
+
+      if (isQ4Month && monthDocScore === null && q3LastDocScore !== null && q3LastDocScore > 0) {
+        monthDocScore = q3LastDocScore;
+        docSourceLabel = 'Fallback Audit Q3 (Q4 belum diisi)';
+      }
+
       const hasDoc = monthDocScore !== null && monthDocScore > 0;
       if (hasDoc && monthDocScore !== null) {
         docSum += monthDocScore;

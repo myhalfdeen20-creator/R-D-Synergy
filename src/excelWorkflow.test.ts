@@ -811,4 +811,135 @@ test('BOD Audit: parseExcelWorkbook skips duplicate -AUTO- rows matching an expl
   assert.ok(parsed.warnings.some((w) => w.includes('duplikat') && w.includes('NPL26-ADD047')));
 });
 
+test('Modul A UAT: unkeyed empty-target extend-process row (NUTFACTS-03 pattern) logs extendHistory without overwriting Completed parent dates', async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('ADDITIONAL PROJECT');
+  // Standard MTPP layout: row 9 & 10 headers, row 11 = Completed parent, row 12 = child extend-process row with blank code & blank target
+  ws.getRow(9).values = [
+    undefined,
+    'NO',
+    'KATEGORI',
+    'KODE PROJECT',
+    'NAMA PROJECT',
+    'REQUEST BY',
+    'PIC',
+    'TARGET PENYELESAIAN',
+    'BRIEF PRF',
+    'REVIEW PRF',
+    'PEMENUHAN BAHAN',
+    'LAB TRIAL',
+    'BENCHTOP',
+    'PROD TRIAL',
+    'PT2',
+    'EVALUASI',
+    'SHELFLIFE',
+    'BENCHTOP STORE',
+    'LHP',
+    'SURAT INFO',
+    'KODE BARANG',
+    'RANCANGAN MUTU PROD',
+    'RANCANGAN MUTU STORE',
+    'PROGRESS',
+    'STATUS',
+    'RENCANA',
+    'ACTUAL',
+    'DELAY',
+    'NOTES',
+  ];
+  ws.getRow(10).values = ws.getRow(9).values;
+
+  // Parent Completed row (row 11) — 5 active stages all on-time in Aug 2026
+  const rParent = ws.getRow(11);
+  rParent.values = [
+    undefined,
+    1,
+    'Medium',
+    'MTPP26-NUTFACTS-03',
+    'Perhitungan Nutrition Facts Menu Baru',
+    'MARKETING',
+    'MELIA',
+    new Date('2026-08-31T00:00:00.000Z'),
+    new Date('2026-08-05T00:00:00.000Z'),
+    new Date('2026-08-10T00:00:00.000Z'),
+    new Date('2026-08-15T00:00:00.000Z'),
+    new Date('2026-08-22T00:00:00.000Z'),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    new Date('2026-08-31T00:00:00.000Z'),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    1,
+    'Rencana',
+    new Date('2026-08-31T00:00:00.000Z'),
+    new Date('2026-08-31T00:00:00.000Z'),
+    0,
+    'Selesai tepat waktu',
+  ];
+  // Green Completed fill on kodeProject cell (col D = 4)
+  rParent.getCell(4).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00B050' } };
+
+  // Child Extend-1 row (row 12) — kodeProject = empty, namaProject = 'Extend proses', target dates = empty
+  const rExtend = ws.getRow(12);
+  rExtend.values = [
+    undefined,
+    undefined,
+    undefined,
+    '',
+    'Extend proses',
+    '',
+    '',
+    undefined, // H target empty
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    new Date('2026-10-08T00:00:00.000Z'), // stray extend-process date on LHP
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined, // Z target empty
+    new Date('2026-10-08T00:00:00.000Z'), // AA stray actual
+    38,
+    'Revisi minor dokumen nutrisi',
+  ];
+
+  const buf = await wb.xlsx.writeBuffer();
+  const parsed = await parseExcelWorkbook(buf as ArrayBuffer, {
+    targetSection: 'MTPP',
+    defaultYear: '2026',
+    normalizeCodePrefix: true,
+    treatHoldNotesAsHold: true,
+    fillCompletedActualDates: true,
+    fixObviousYearTypos: true,
+  });
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  assert.equal(parsed.projects.length, 1);
+  const p = parsed.projects[0];
+  assert.equal(p.kodeProject, 'MTPP26-NUTFACTS-03');
+  assert.equal(p.status, 'Completed');
+  assert.equal(p.targetPenyelesaian, '2026-08-31', 'Parent targetPenyelesaian must NOT be overwritten');
+  assert.equal(p.actualDates?.[9], '2026-08-31', 'Parent Completed actualDates must NOT be overwritten by unkeyed empty-target extend row');
+  assert.equal(p.delayDays, 0, 'Parent delayDays must remain 0');
+  assert.ok((p.extendHistory?.length || 0) >= 1, 'Extend row must still be logged in extendHistory');
+});
+
+
 

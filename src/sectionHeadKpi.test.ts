@@ -295,3 +295,221 @@ test('buildSectionHeadMonthlyKPI aggregates team projects, resets cumulatives cl
   assert.equal(result['Oct'].metrics.documentation.actualPct, 100);
   assert.equal(result['Oct'].metrics.documentation.value, 8);
 });
+
+test('Modul A, C, D, E UAT: Single Source of Truth, collab dedup MAX, Benefit blank=100%, Retort 6/6 Compliance, ISO cross-month dates, Q4->Q3 Doc fallback & Dec cutoff', async () => {
+  const {
+    evaluateSectionHeadBenefitScore,
+    evaluateSectionHeadComplianceScore,
+    resolveSectionHeadComplianceSteps,
+    selectSectionClosedProjects,
+  } = await import('./sectionHeadKpi');
+
+  const melia = USER_ACCOUNTS.find((u) => u.picKey === 'MELIA')!;
+
+  // 1. Completed projects vs Hold/Cancel & On-Going (Single Source of Truth)
+  const completedNoBenefit = normalizeProject({
+    id: 'naufal-blank-benefit',
+    kodeProject: 'MTPP26-PACKADD-01',
+    namaProject: 'Tray Paperless Naufal',
+    section: 'MTPP',
+    year: '2026',
+    kategori: 'Easy',
+    requestBy: 'OPS',
+    pic: 'NAUFAL',
+    picKeys: ['NAUFAL'],
+    status: 'Completed',
+    progress: 100,
+    delayDays: 0,
+    notes: '',
+    targetPenyelesaian: '2026-01-20',
+    actualPenyelesaian: '2026-01-20',
+    ippMonth: '2026-01',
+    steps: Array(15).fill(true),
+    targetDates: { 0: '2026-01-05', 1: '2026-01-10', 9: '2026-01-20' },
+    actualDates: { 0: '2026-01-05', 1: '2026-01-10', 9: '2026-01-20' },
+    // Intentionally blank benefitResult & resultSummary -> Modul C must still score 100% (Indeks 1)
+    benefitResult: '',
+    resultSummary: '',
+  } as Project);
+
+  const completedNegativeBenefit = normalizeProject({
+    ...completedNoBenefit,
+    id: 'proj-rejected',
+    kodeProject: 'MTPP26-PACKADD-02',
+    namaProject: 'Kemasan Gagal Uji',
+    benefitResult: 'Tidak tercapai / Rejected',
+  } as Project);
+
+  const holdCancelProj = normalizeProject({
+    ...completedNoBenefit,
+    id: 'hold-16',
+    kodeProject: 'MTPP26-MTP-16',
+    namaProject: 'Project Hold/Cancel',
+    status: 'Hold/Cancel',
+    progress: 100,
+  } as Project);
+
+  const onGoingProj = normalizeProject({
+    ...completedNoBenefit,
+    id: 'ongoing-1',
+    kodeProject: 'MTPP26-MTADD-99',
+    namaProject: 'Project Masih Berjalan',
+    status: 'On-Going',
+    progress: 50,
+    steps: [true, true, false, false, false, false, false, false, false, false, false, false, false, false, false],
+  } as Project);
+
+  // Modul C Benefit assertions
+  assert.equal(evaluateSectionHeadBenefitScore(completedNoBenefit).active, true);
+  assert.equal(evaluateSectionHeadBenefitScore(completedNoBenefit).score, 100);
+  assert.equal(evaluateSectionHeadBenefitScore(completedNoBenefit).displayLabel, 'Acceptable');
+  assert.equal(evaluateSectionHeadBenefitScore(completedNegativeBenefit).score, 0);
+  assert.equal(evaluateSectionHeadBenefitScore(onGoingProj).active, false);
+
+  // 2. Retort project (MTPP26-MTP-20): 6 active steps, g. Evaluasi Produk (stage 6) NOT scheduled -> must score 6/6 = 100%, NOT 6/7 = 85.7%
+  const retortProj = normalizeProject({
+    id: 'retort-20',
+    kodeProject: 'MTPP26-MTP-20',
+    namaProject: 'Pengembangan Produk Retort Phase 1',
+    section: 'MTPP',
+    year: '2026',
+    kategori: 'Heavy',
+    requestBy: 'R&D',
+    pic: 'YUDI',
+    picKeys: ['YUDI'],
+    status: 'Completed',
+    progress: 100,
+    delayDays: 0,
+    notes: '',
+    targetPenyelesaian: '2026-08-31',
+    actualPenyelesaian: '2026-08-29',
+    ippMonth: '2026-08',
+    steps: [true, true, true, true, true, true, false, false, false, true, false, false, false, false, false],
+    targetDates: {
+      0: '2026-07-01',
+      1: '2026-07-10',
+      2: '2026-07-20',
+      3: '2026-08-05',
+      4: '2026-08-15',
+      5: '2026-08-25',
+      // stage 6 (g. Evaluasi Produk) intentionally omitted (not scheduled in Phase 1)
+    },
+    actualDates: {
+      0: '2026-07-01',
+      1: '2026-07-10',
+      2: '2026-07-20',
+      3: '2026-08-05',
+      4: '2026-08-15',
+      5: '2026-08-24',
+    },
+  } as Project);
+
+  const retortSteps = resolveSectionHeadComplianceSteps(retortProj);
+  assert.equal(retortSteps.length, 6, 'Retort Phase 1 must evaluate only its 6 scheduled SOP steps (skipping unscheduled stage 6)');
+  assert.equal(evaluateSectionHeadComplianceScore(retortProj), 100);
+
+  // 3. Cross-month ISO date check: Target 2026-08-21 vs Actual 2026-09-11 -> day 11 < 21 numerically, MUST be LATE (0), NOT on-time (1)!
+  const crossMonthLateProj = normalizeProject({
+    id: 'cross-month-late',
+    kodeProject: 'MTPP26-MTADD-55',
+    namaProject: 'Pengujian Mesin Cross-Month',
+    section: 'MTPP',
+    year: '2026',
+    kategori: 'Medium',
+    requestBy: 'OPS',
+    pic: 'YUDI',
+    picKeys: ['YUDI'],
+    status: 'Completed',
+    progress: 100,
+    delayDays: 21,
+    notes: '',
+    targetPenyelesaian: '2026-08-21',
+    actualPenyelesaian: '2026-09-11',
+    ippMonth: '2026-09',
+    steps: [true, true, false, false, false, false, false, false, false, false, false, false, false, false, false],
+    targetDates: { 0: '2026-08-01', 1: '2026-08-21' },
+    actualDates: { 0: '2026-08-01', 1: '2026-09-11' },
+  } as Project);
+
+  const crossSteps = resolveSectionHeadComplianceSteps(crossMonthLateProj);
+  assert.equal(crossSteps[0].index, 1);
+  assert.equal(crossSteps[1].index, 0, '2026-09-11 > 2026-08-21 MUST score 0 despite day 11 < 21');
+  assert.equal(evaluateSectionHeadComplianceScore(crossMonthLateProj), 50);
+
+  // 4. Collaborative project deduplication: two rows for same project (YUDI + NAUFAL) merge with MAX(indeks_pic_1, indeks_pic_2)
+  const collabPic1 = normalizeProject({
+    id: 'collab-yudi',
+    kodeProject: 'MTPP26-JOINT-01',
+    namaProject: 'Kolaborasi Mesin Kemasan',
+    section: 'MTPP',
+    year: '2026',
+    kategori: 'Medium',
+    requestBy: 'OPS',
+    pic: 'YUDI, NAUFAL',
+    picKeys: ['YUDI', 'NAUFAL'],
+    status: 'Completed',
+    progress: 100,
+    delayDays: 0,
+    notes: '',
+    targetPenyelesaian: '2026-03-20',
+    actualPenyelesaian: '2026-03-20',
+    ippMonth: '2026-03',
+    steps: [true, true, false, false, false, false, false, false, false, false, false, false, false, false, false],
+    targetDates: { 0: '2026-03-05', 1: '2026-03-20' },
+    actualDates: { 0: '2026-03-05', 1: '2026-03-25' }, // step 1 late (0) on pic1
+    ippComplianceStageIndices: { 0: 1, 1: 0 },
+  } as Project);
+  const collabPic2 = normalizeProject({
+    ...collabPic1,
+    id: 'collab-naufal',
+    actualDates: { 0: '2026-03-05', 1: '2026-03-19' }, // step 1 on-time (1) on pic2
+    ippComplianceStageIndices: { 0: 1, 1: 1 },
+  } as Project);
+
+  const allProjects = [
+    completedNoBenefit,
+    holdCancelProj,
+    onGoingProj,
+    retortProj,
+    crossMonthLateProj,
+    collabPic1,
+    collabPic2,
+  ];
+
+  const unifiedClosed = selectSectionClosedProjects(allProjects, 'MTPP', '2026');
+  // Must exclude Hold/Cancel & On-Going AND deduplicate collabPic1+collabPic2 -> 4 unique Completed projects
+  assert.equal(unifiedClosed.length, 4);
+  assert.equal(unifiedClosed.some((p) => p.kodeProject === 'MTPP26-MTP-16'), false, 'Hold/Cancel must be excluded');
+  assert.equal(unifiedClosed.some((p) => p.kodeProject === 'MTPP26-MTADD-99'), false, 'On-Going must be excluded');
+  const mergedCollab = unifiedClosed.find((p) => p.kodeProject === 'MTPP26-JOINT-01')!;
+  assert.equal(mergedCollab.ippComplianceStageIndices?.[1], 1, 'Dedup must apply MAX(0, 1) = 1 per SOP step');
+
+  // 5. Q4 -> Q3 Documentation automatic fallback & December partial cutoff
+  const manualKPIs: Record<string, EmployeeSupportData> = {
+    YUDI: {
+      '2026-Sep': emptyMonth({ docScore: 97.5 }),
+      // Oct, Nov, Dec intentionally have NO docScore -> Q4 must fall back to Q3 (97.5%)
+    },
+    MELIA: {
+      '2026-Dec': emptyMonth({
+        sectionHead: {
+          alignmentEntries: [
+            { id: 'dec-pending', label: 'IPP SH', pic: 'MELIA', periodLabel: 'Des', targetDay: '5', actualDay: '' },
+          ],
+        },
+      }),
+    },
+  };
+
+  const kpi = buildSectionHeadMonthlyKPI(allProjects, melia, manualKPIs, '2026', USER_ACCOUNTS, MONTHS);
+  assert.equal(kpi['Sep'].metrics.documentation.actualPct, 97.5);
+  assert.equal(kpi['Oct'].metrics.documentation.active, true, 'Oct (Q4) must auto-fallback to Q3 audit');
+  assert.equal(kpi['Oct'].metrics.documentation.actualPct, 97.5);
+  assert.equal(kpi['Dec'].metrics.documentation.actualPct, 97.5);
+  assert.equal(kpi['Dec'].metrics.penyelarasan.active, false, 'Pending Dec alignment (blank actual) must remain inactive/blank');
+  // Single source of truth: Jan closed count is 1 (excluding Hold/Cancel & On-Going), so Productivity = 1 / 2.5 = 0.4
+  assert.equal(kpi['Jan'].detail.completedProjects.length, 1);
+  assert.equal(kpi['Jan'].detail.actualProductivity, 0.4);
+  assert.equal(kpi['Jan'].metrics.benefit.actualPct, 100);
+});
+

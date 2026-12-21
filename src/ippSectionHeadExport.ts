@@ -10,29 +10,27 @@ import {
   WorkSection,
 } from './types';
 import {
-  COMPLIANCE_STAGE_INDICES,
   MONTHS,
-  extractPICs,
-  getDefaultTargetDates,
   getEffectiveProjectStatus,
   getMonthSupportData,
   getProjectKPI,
   isValidISODate,
-  normalizeActualDates,
   resolveProjectCompletionDate,
   resolveProjectKpiDate,
 } from './utils';
 import { IPP_MONTHS_ID, writeSynergyMetaSheet } from './ippHelpers';
 import {
-  H1_MONTHS,
-  H2_MONTHS,
+  SectionHeadMetricKey,
   SectionHeadMonthlyKPI,
   buildSectionHeadMonthlyKPI,
   evaluateAbsenteeismRowIndex,
   evaluateAlignmentEntryStatus,
   evaluateDisciplinaryRowIndex,
   evaluateReportingSkillEntryPct,
+  evaluateSectionHeadBenefitScore,
+  evaluateSectionHeadComplianceScore,
   getSectionHeadcountConfig,
+  resolveSectionHeadComplianceSteps,
   selectSectionClosedProjects,
 } from './sectionHeadKpi';
 import { SECTION_LABELS } from './auth/users';
@@ -45,6 +43,15 @@ export interface SectionHeadIPPExportOptions {
   upToMonth: number;
   teamUsers: UserAccount[];
   managerName?: string;
+}
+
+interface DetailBandRefs {
+  endRow: number;
+  actPerfRefs: Partial<Record<SectionHeadMetricKey, Record<number, string>>>;
+  q1DocRef?: string;
+  q2DocRef?: string;
+  q3DocRef?: string;
+  q4DocRef?: string;
 }
 
 const FONT_NAME = 'Arial';
@@ -103,17 +110,33 @@ function colLetter(colNum: number): string {
   return result;
 }
 
+function cellAddr(colNum: number, rowNum: number): string {
+  return `${colLetter(colNum)}${rowNum}`;
+}
+
 function getSectionDomainLabel(section: WorkSection): string {
   if (section === 'MTPP') return 'Machine & Tools';
   return SECTION_LABELS[section] || section;
 }
 
-function formatDayOrDateForSheet(isoDate: string | undefined, monthIdx1Based: number): string | number {
+/**
+ * Spec Modul D.3: Always export full Excel Date objects (YYYY-MM-DD) rather than bare day integers
+ * so cross-month formula comparisons (`actualDate <= targetDate`) evaluate accurately in Excel.
+ */
+function isoToExcelDate(isoDate?: string): Date | string {
   if (!isoDate || !isValidISODate(isoDate)) return '';
-  const m = Number(isoDate.slice(5, 7));
-  const d = Number(isoDate.slice(8, 10));
-  if (m === monthIdx1Based) return d;
-  return isoDate.slice(0, 10);
+  const [y, m, d] = isoDate.slice(0, 10).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+}
+
+function setFormulaCell(
+  cell: ExcelJS.Cell,
+  formula: string,
+  result: number | string,
+  numFmt?: string
+) {
+  cell.value = { formula, result };
+  if (numFmt) cell.numFmt = numFmt;
 }
 
 function applyBoxBorder(
@@ -134,11 +157,13 @@ function applyBoxBorder(
 function writeScorecardBlock(
   ws: ExcelJS.Worksheet,
   startRow: number,
+  semester: 'H1' | 'H2',
   monthNames: readonly string[],
   monthIndices1Based: number[],
   monthlyMap: Record<string, SectionHeadMonthlyKPI>,
   upToMonth: number,
-  sectionLabel: string
+  sectionLabel: string,
+  detailRefs: DetailBandRefs
 ) {
   // Header rows: startRow & startRow+1
   ws.mergeCells(startRow, 2, startRow + 1, 2);
@@ -217,7 +242,7 @@ function writeScorecardBlock(
     isHeader?: boolean;
     weight?: number;
     target?: number;
-    metricKey?: keyof SectionHeadMonthlyKPI['metrics'];
+    metricKey?: SectionHeadMetricKey;
     isBehavior?: boolean;
   };
 
@@ -364,25 +389,75 @@ function writeScorecardBlock(
         const achCell = ws.getCell(r, baseCol + 1);
         const valCell = ws.getCell(r, baseCol + 2);
 
-        if (mNum <= upToMonth && metricCell && metricCell.active) {
-          const actualDecimal = Number((metricCell.actualPct / 100).toFixed(6));
-          const achDecimal = Number((metricCell.achPct / 100).toFixed(6));
-          const valRounded = Number(metricCell.value.toFixed(2));
+        const detailRef = detailRefs.actPerfRefs[def.metricKey!]?.[mNum];
+        const isH2Q4DocFallback =
+          def.metricKey === 'documentation' &&
+          semester === 'H2' &&
+          mNum >= 10 &&
+          Boolean(detailRefs.q3DocRef && detailRefs.q4DocRef);
 
-          actCell.value = actualDecimal;
-          actCell.numFmt = '0.00%';
+        if (mNum <= upToMonth) {
+          const isActive = Boolean(metricCell && metricCell.active);
+          const actualDecimal = isActive ? Number((metricCell!.actualPct / 100).toFixed(6)) : '';
+          const achDecimal = isActive ? Number((metricCell!.achPct / 100).toFixed(6)) : '';
+          const valRounded = isActive ? Number(metricCell!.value.toFixed(2)) : '';
 
-          achCell.value = {
-            formula: `IF(${actColL}${r}="","",MIN(1,${actColL}${r}/$H${r}))`,
-            result: achDecimal,
-          };
-          achCell.numFmt = '0.00%';
-
-          valCell.value = {
-            formula: `IF(${achColL}${r}="","",${achColL}${r}*$G${r}*${catWeightRef}*100)`,
-            result: valRounded,
-          };
-          valCell.numFmt = '0.00';
+          if (isH2Q4DocFallback) {
+            // Spec Modul E.3: Q4 Documentation falls back to Q3 when Q4 audit is empty
+            setFormulaCell(
+              actCell,
+              `IF(${detailRefs.q4DocRef}="",${detailRefs.q3DocRef},${detailRefs.q4DocRef})`,
+              actualDecimal,
+              '0.00%'
+            );
+            setFormulaCell(
+              achCell,
+              `IF(${actColL}${r}="","",MIN(1,${actColL}${r}/$H${r}))`,
+              achDecimal,
+              '0.00%'
+            );
+            setFormulaCell(
+              valCell,
+              `IF(${achColL}${r}="","",${achColL}${r}*$G${r}*${catWeightRef}*100)`,
+              valRounded,
+              '0.00'
+            );
+          } else if (detailRef) {
+            // Spec Modul E.1: Dynamic cell reference to detail table Act Performance
+            setFormulaCell(
+              actCell,
+              `IF(${detailRef}="","",${detailRef})`,
+              actualDecimal,
+              '0.00%'
+            );
+            setFormulaCell(
+              achCell,
+              `IF(${actColL}${r}="","",MIN(1,${actColL}${r}/$H${r}))`,
+              achDecimal,
+              '0.00%'
+            );
+            setFormulaCell(
+              valCell,
+              `IF(${achColL}${r}="","",${achColL}${r}*$G${r}*${catWeightRef}*100)`,
+              valRounded,
+              '0.00'
+            );
+          } else if (isActive) {
+            actCell.value = actualDecimal;
+            actCell.numFmt = '0.00%';
+            setFormulaCell(
+              achCell,
+              `IF(${actColL}${r}="","",MIN(1,${actColL}${r}/$H${r}))`,
+              achDecimal,
+              '0.00%'
+            );
+            setFormulaCell(
+              valCell,
+              `IF(${achColL}${r}="","",${achColL}${r}*$G${r}*${catWeightRef}*100)`,
+              valRounded,
+              '0.00'
+            );
+          }
         }
 
         [actCell, achCell, valCell].forEach((c, ci) => {
@@ -393,7 +468,7 @@ function writeScorecardBlock(
     }
   }
 
-  // TOTAL row
+  // TOTAL row (Spec Modul E.1: guarded SUM over active Value cells)
   ws.getRow(totalRow).height = 19;
   ws.mergeCells(totalRow, 2, totalRow, 3);
   ws.getCell(totalRow, 2).value = 'TOTAL';
@@ -412,11 +487,12 @@ function writeScorecardBlock(
     const mKpi = monthlyMap[monthShort];
     const totalCell = ws.getCell(totalRow, valCol);
     if (mNum <= upToMonth && mKpi && mKpi.totalScoreExact > 0) {
-      totalCell.value = {
-        formula: `SUM(${valColL}${goalsStartRow}:${valColL}${behaviorEndRow})`,
-        result: mKpi.totalScoreExact,
-      };
-      totalCell.numFmt = '0.00';
+      setFormulaCell(
+        totalCell,
+        `IF(COUNT(${valColL}${goalsStartRow}:${valColL}${behaviorEndRow})=0,"",SUM(${valColL}${goalsStartRow}:${valColL}${behaviorEndRow}))`,
+        mKpi.totalScoreExact,
+        '0.00'
+      );
       totalCell.fill = TOTAL_PEACH_FILL;
     }
     totalCell.font = { name: FONT_NAME, size: 9, bold: true };
@@ -430,7 +506,6 @@ interface DetailBandContext {
   ws: ExcelJS.Worksheet;
   startCol: number;
   semester: 'H1' | 'H2';
-  monthNames: readonly string[];
   monthIndices: number[];
   year: string;
   upToMonth: number;
@@ -454,12 +529,11 @@ function styleDetailHeaderRow(ws: ExcelJS.Worksheet, rowNum: number, startCol: n
   });
 }
 
-function writeDetailBand(ctx: DetailBandContext): number {
+function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   const {
     ws,
     startCol,
     semester,
-    monthNames,
     monthIndices,
     year,
     upToMonth,
@@ -471,9 +545,22 @@ function writeDetailBand(ctx: DetailBandContext): number {
     monthlyMap,
   } = ctx;
 
+  const actPerfRefs: Partial<Record<SectionHeadMetricKey, Record<number, string>>> = {};
+  const setActRef = (key: SectionHeadMetricKey, mNum: number, ref: string) => {
+    if (!actPerfRefs[key]) actPerfRefs[key] = {};
+    actPerfRefs[key]![mNum] = ref;
+  };
+
   const periodTitle =
     semester === 'H1' ? `PERIODE JANUARY - JUNE ${year}` : `PERIODE JULY - DECEMBER ${year}`;
-  const headConfig = getSectionHeadcountConfig(shUser, teamUsers);
+  const firstMonthSample = monthlyMap[MONTHS[monthIndices[0] - 1]];
+  const baseHeadConfig = getSectionHeadcountConfig(shUser, teamUsers);
+  const effHeadcountWeight =
+    firstMonthSample?.detail.headcountWeight || baseHeadConfig.headcountWeight;
+  const effStdProductivity =
+    firstMonthSample?.detail.stdProductivity || baseHeadConfig.stdProductivity;
+
+  // 100% Dynamic row cursor (Spec Modul B.1: ZERO hardcoded row constants across all sections)
   let r = 3;
 
   ws.getCell(r, startCol).value = 'DEFINISI PARAMETER';
@@ -496,7 +583,7 @@ function writeDetailBand(ctx: DetailBandContext): number {
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 8.5, bold: true };
   r += 1;
 
-  // Gather semester completed projects sorted by month
+  // Single Source of Truth: exact Completed projects per month in this semester
   const semProjectsByMonth = monthIndices.map((mNum) => {
     if (mNum > upToMonth) return { mNum, monthShort: MONTHS[mNum - 1], projects: [] as Project[] };
     const mStr = String(mNum).padStart(2, '0');
@@ -508,7 +595,9 @@ function writeDetailBand(ctx: DetailBandContext): number {
     return { mNum, monthShort: MONTHS[mNum - 1], projects: projs };
   });
 
+  // =========================================================================
   // 1A. TIMELINE ACCURACY
+  // =========================================================================
   ws.getCell(r, startCol).value = 'A. TIMELINE ACCURACY';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -528,13 +617,20 @@ function writeDetailBand(ctx: DetailBandContext): number {
   ]);
   r += 1;
 
+  const tlDataStartRow = r;
   let seq = 1;
+  const tlMonRefs: string[] = [];
   for (const grp of semProjectsByMonth) {
     const mLabel = IPP_MONTHS_ID[grp.mNum - 1];
     const mKpi = monthlyMap[grp.monthShort];
     if (grp.projects.length === 0) continue;
+
+    const monthStartRow = r;
+    const monthEndRow = r + grp.projects.length - 1;
     const monthOnTimeAvg =
       grp.projects.reduce((acc, p) => acc + getProjectKPI(p).timeline, 0) / grp.projects.length;
+    const monRef = cellAddr(startCol + 8, monthStartRow);
+    tlMonRefs.push(monRef);
 
     grp.projects.forEach((p, idx) => {
       const kpi = getProjectKPI(p);
@@ -542,31 +638,57 @@ function writeDetailBand(ctx: DetailBandContext): number {
       const actualComp = resolveProjectCompletionDate(p);
       const pass = kpi.timeline >= 100 ? 1 : 0;
 
+      const stdRef = cellAddr(startCol + 3, r);
+      const achRef = cellAddr(startCol + 5, r);
+      const pctRef = cellAddr(startCol + 6, r);
+      const idxColL = colLetter(startCol + 7);
+
       ws.getCell(r, startCol).value = seq++;
       ws.getCell(r, startCol + 1).value = p.namaProject;
       ws.getCell(r, startCol + 2).value = p.pic || (p.picKeys || []).join(', ');
-      ws.getCell(r, startCol + 3).value = formatDayOrDateForSheet(refTarget, grp.mNum);
+      const stdCell = ws.getCell(r, startCol + 3);
+      stdCell.value = isoToExcelDate(refTarget);
+      if (stdCell.value instanceof Date) stdCell.numFmt = 'dd-mmm-yy';
       ws.getCell(r, startCol + 4).value = mLabel;
-      ws.getCell(r, startCol + 5).value = formatDayOrDateForSheet(actualComp, grp.mNum);
-      ws.getCell(r, startCol + 6).value = pass;
-      ws.getCell(r, startCol + 6).numFmt = '0%';
-      ws.getCell(r, startCol + 7).value = pass;
+      const achCell = ws.getCell(r, startCol + 5);
+      achCell.value = isoToExcelDate(actualComp);
+      if (achCell.value instanceof Date) achCell.numFmt = 'dd-mmm-yy';
+
+      setFormulaCell(
+        ws.getCell(r, startCol + 6),
+        `IF(OR(ISBLANK(${achRef}),ISBLANK(${stdRef})),"",IF(${achRef}<=${stdRef},1,0))`,
+        pass,
+        '0%'
+      );
+      setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, pass);
+
       if (idx === 0) {
-        ws.getCell(r, startCol + 8).value = Number((monthOnTimeAvg / 100).toFixed(4));
-        ws.getCell(r, startCol + 8).numFmt = '0%';
-        ws.getCell(r, startCol + 9).value = Number(
-          ((mKpi?.metrics.timeline.actualPct || 0) / 100).toFixed(4)
+        setFormulaCell(
+          ws.getCell(r, startCol + 8),
+          `IF(COUNT(${idxColL}${monthStartRow}:${idxColL}${monthEndRow})=0,"",AVERAGE(${idxColL}${monthStartRow}:${idxColL}${monthEndRow}))`,
+          Number((monthOnTimeAvg / 100).toFixed(4)),
+          '0%'
         );
-        ws.getCell(r, startCol + 9).numFmt = '0%';
+        const actRef = cellAddr(startCol + 9, r);
+        setFormulaCell(
+          ws.getCell(r, startCol + 9),
+          `IF(COUNT(${tlMonRefs.join(',')})=0,"",AVERAGE(${tlMonRefs.join(',')}))`,
+          Number(((mKpi?.metrics.timeline.actualPct || 0) / 100).toFixed(4)),
+          '0.00%'
+        );
+        setActRef('timeline', grp.mNum, actRef);
       }
       ws.getCell(r, startCol + 10).value = '';
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
     });
   }
-  r += 1;
+  const tlDataEndRow = r - 1;
+  r += 2; // Dynamic spacing: prevSectionEndRow + 2
 
-  // 1B. PROJECT COST
+  // =========================================================================
+  // 1B. PROJECT COST (Unlimited dynamic rows — supports 18+ H1 & 23+ H2)
+  // =========================================================================
   ws.getCell(r, startCol).value = `B. ${sectionLabel.toUpperCase()} PROJECT COST`;
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -587,6 +709,7 @@ function writeDetailBand(ctx: DetailBandContext): number {
   r += 1;
 
   let costSeq = 1;
+  const costMonRefs: string[] = [];
   for (const mNum of monthIndices) {
     if (mNum > upToMonth) continue;
     const monthShort = MONTHS[mNum - 1];
@@ -595,39 +718,68 @@ function writeDetailBand(ctx: DetailBandContext): number {
     const costItems: SectionHeadProjectCostItem[] = mKpi?.detail.projectCostItems || [];
     if (costItems.length === 0) continue;
 
+    const monthStartRow = r;
+    const monthEndRow = r + costItems.length - 1;
     const passAvg =
-      costItems.reduce((acc, item) => acc + (item.actualCost <= item.budget ? 1 : 0), 0) /
-      costItems.length;
+      costItems.reduce((acc, item) => {
+        const b = Number(item.budget || 0);
+        const a = Number(item.actualCost || 0);
+        return acc + ((b > 0 ? a <= b : a === 0) ? 1 : 0);
+      }, 0) / costItems.length;
+    costMonRefs.push(cellAddr(startCol + 8, monthStartRow));
 
     costItems.forEach((item, idx) => {
-      const pass = item.actualCost <= item.budget ? 1 : 0;
+      const budget = Number(item.budget || 0);
+      const actual = Number(item.actualCost || 0);
+      const pass = (budget > 0 ? actual <= budget : actual === 0) ? 1 : 0;
+      const stdRef = cellAddr(startCol + 3, r);
+      const achRef = cellAddr(startCol + 5, r);
+      const pctRef = cellAddr(startCol + 6, r);
+      const idxColL = colLetter(startCol + 7);
+
       ws.getCell(r, startCol).value = costSeq++;
       ws.getCell(r, startCol + 1).value = item.projectName;
       ws.getCell(r, startCol + 2).value = item.pic;
-      ws.getCell(r, startCol + 3).value = item.budget;
+      ws.getCell(r, startCol + 3).value = budget;
       ws.getCell(r, startCol + 3).numFmt = '"Rp"#,##0.00';
       ws.getCell(r, startCol + 4).value = mLabel;
-      ws.getCell(r, startCol + 5).value = item.actualCost;
+      ws.getCell(r, startCol + 5).value = actual;
       ws.getCell(r, startCol + 5).numFmt = '"Rp"#,##0.00';
-      ws.getCell(r, startCol + 6).value = pass;
-      ws.getCell(r, startCol + 6).numFmt = '0%';
-      ws.getCell(r, startCol + 7).value = pass;
+
+      setFormulaCell(
+        ws.getCell(r, startCol + 6),
+        `IF(AND(ISBLANK(${stdRef}),ISBLANK(${achRef})),"",IF(${stdRef}>0,IF(${achRef}<=${stdRef},1,0),IF(${achRef}=0,1,0)))`,
+        pass,
+        '0%'
+      );
+      setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, pass);
+
       if (idx === 0) {
-        ws.getCell(r, startCol + 8).value = Number(passAvg.toFixed(4));
-        ws.getCell(r, startCol + 8).numFmt = '0%';
-        ws.getCell(r, startCol + 10).value = Number(
-          ((mKpi?.metrics.projectCost.actualPct || 0) / 100).toFixed(4)
+        setFormulaCell(
+          ws.getCell(r, startCol + 8),
+          `IF(COUNT(${idxColL}${monthStartRow}:${idxColL}${monthEndRow})=0,"",AVERAGE(${idxColL}${monthStartRow}:${idxColL}${monthEndRow}))`,
+          Number(passAvg.toFixed(4)),
+          '0%'
         );
-        ws.getCell(r, startCol + 10).numFmt = '0%';
+        const actRef = cellAddr(startCol + 10, r);
+        setFormulaCell(
+          ws.getCell(r, startCol + 10),
+          `IF(COUNT(${costMonRefs.join(',')})=0,"",AVERAGE(${costMonRefs.join(',')}))`,
+          Number(((mKpi?.metrics.projectCost.actualPct || 0) / 100).toFixed(4)),
+          '0.00%'
+        );
+        setActRef('projectCost', mNum, actRef);
       }
       ws.getCell(r, startCol + 9).value = item.note || '';
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
     });
   }
-  r += 1;
+  r += 2;
 
-  // 1C. IMPROVEMENT BENEFIT LEVEL
+  // =========================================================================
+  // 1C. IMPROVEMENT BENEFIT LEVEL (Spec Modul C)
+  // =========================================================================
   ws.getCell(r, startCol).value = 'C. IMPROVEMENT BENEFIT LEVEL';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -648,40 +800,70 @@ function writeDetailBand(ctx: DetailBandContext): number {
   r += 1;
 
   let benSeq = 1;
+  const benMonRefs: string[] = [];
   for (const grp of semProjectsByMonth) {
     const mLabel = IPP_MONTHS_ID[grp.mNum - 1];
     const mKpi = monthlyMap[grp.monthShort];
     if (grp.projects.length === 0) continue;
+
+    const monthStartRow = r;
+    const monthEndRow = r + grp.projects.length - 1;
+    const evals = grp.projects.map((p) => evaluateSectionHeadBenefitScore(p));
+    const activeEvals = evals.filter((e) => e.active);
     const monthBenAvg =
-      grp.projects.reduce((acc, p) => acc + getProjectKPI(p).benefit, 0) / grp.projects.length;
+      activeEvals.length > 0
+        ? activeEvals.reduce((acc, e) => acc + e.score, 0) / activeEvals.length
+        : 0;
+    benMonRefs.push(cellAddr(startCol + 8, monthStartRow));
 
     grp.projects.forEach((p, idx) => {
-      const pass = getProjectKPI(p).benefit >= 100 ? 1 : 0;
+      const ev = evals[idx];
+      const pass = ev.active ? (ev.score >= 100 ? 1 : 0) : '';
+      const achRef = cellAddr(startCol + 5, r);
+      const pctRef = cellAddr(startCol + 6, r);
+      const idxColL = colLetter(startCol + 7);
+
       ws.getCell(r, startCol).value = benSeq++;
       ws.getCell(r, startCol + 1).value = p.namaProject;
       ws.getCell(r, startCol + 2).value = p.pic || (p.picKeys || []).join(', ');
       ws.getCell(r, startCol + 3).value = 'Applicable';
       ws.getCell(r, startCol + 4).value = mLabel;
-      ws.getCell(r, startCol + 5).value = p.benefitResult || '';
-      ws.getCell(r, startCol + 6).value = pass;
-      ws.getCell(r, startCol + 6).numFmt = '0%';
-      ws.getCell(r, startCol + 7).value = pass;
+      ws.getCell(r, startCol + 5).value = ev.displayLabel;
+
+      setFormulaCell(
+        ws.getCell(r, startCol + 6),
+        `IF(TRIM(${achRef})="","",IF(OR(ISNUMBER(SEARCH("tidak tercapai",LOWER(${achRef}))),ISNUMBER(SEARCH("not acceptable",LOWER(${achRef}))),ISNUMBER(SEARCH("rejected",LOWER(${achRef}))),ISNUMBER(SEARCH("gagal",LOWER(${achRef})))),0,1))`,
+        pass,
+        '0%'
+      );
+      setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, pass);
+
       if (idx === 0) {
-        ws.getCell(r, startCol + 8).value = Number((monthBenAvg / 100).toFixed(4));
-        ws.getCell(r, startCol + 8).numFmt = '0%';
-        ws.getCell(r, startCol + 9).value = Number(
-          ((mKpi?.metrics.benefit.actualPct || 0) / 100).toFixed(4)
+        setFormulaCell(
+          ws.getCell(r, startCol + 8),
+          `IF(COUNT(${idxColL}${monthStartRow}:${idxColL}${monthEndRow})=0,"",AVERAGE(${idxColL}${monthStartRow}:${idxColL}${monthEndRow}))`,
+          activeEvals.length > 0 ? Number((monthBenAvg / 100).toFixed(4)) : '',
+          '0%'
         );
-        ws.getCell(r, startCol + 9).numFmt = '0%';
+        const actRef = cellAddr(startCol + 9, r);
+        setFormulaCell(
+          ws.getCell(r, startCol + 9),
+          `IF(COUNT(${benMonRefs.join(',')})=0,"",AVERAGE(${benMonRefs.join(',')}))`,
+          Number(((mKpi?.metrics.benefit.actualPct || 0) / 100).toFixed(4)),
+          '0.00%'
+        );
+        setActRef('benefit', grp.mNum, actRef);
       }
       ws.getCell(r, startCol + 10).value = '';
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
     });
   }
-  r += 1;
+  r += 2;
 
+  // =========================================================================
   // 2A. DISCIPLINARY & ABSENTEEISM LEVEL
+  // =========================================================================
   ws.getCell(r, startCol).value = 'A. DISCIPLINARY & ABSENTEEISM LEVEL*';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -701,6 +883,7 @@ function writeDetailBand(ctx: DetailBandContext): number {
   ]);
   r += 1;
 
+  const discSubBlockRefs: string[] = [];
   for (const mNum of monthIndices) {
     if (mNum > upToMonth) continue;
     const monthShort = MONTHS[mNum - 1];
@@ -709,7 +892,7 @@ function writeDetailBand(ctx: DetailBandContext): number {
     const entries: SectionHeadDisciplinaryEntry[] =
       mKpi?.detail.disciplinaryEntries && mKpi.detail.disciplinaryEntries.length > 0
         ? mKpi.detail.disciplinaryEntries
-        : headConfig.allMemberPicKeys.map((pk) => ({
+        : baseHeadConfig.allMemberPicKeys.map((pk) => ({
             picKey: pk,
             lateCount: null,
             absentCount: null,
@@ -727,32 +910,64 @@ function writeDetailBand(ctx: DetailBandContext): number {
     const absAvg =
       absVals.length > 0 ? absVals.reduce((a, b) => a + b, 0) / absVals.length : null;
 
+    const discStartRow = r;
+    const discEndRow = r + entries.length - 1;
+    const absStartRow = discEndRow + 1;
+    const absEndRow = absStartRow + entries.length - 1;
+    const idxColL = colLetter(startCol + 7);
+
+    discSubBlockRefs.push(cellAddr(startCol + 8, discStartRow));
+    discSubBlockRefs.push(cellAddr(startCol + 8, absStartRow));
+
     entries.forEach((e, idx) => {
       const dIdx = evaluateDisciplinaryRowIndex(e);
+      const achRef = cellAddr(startCol + 5, r);
+      const pctRef = cellAddr(startCol + 6, r);
+
       if (idx === 0) {
         ws.getCell(r, startCol).value = 1;
         ws.getCell(r, startCol + 1).value = 'DISCIPLINARY';
-        if (discAvg !== null) {
-          ws.getCell(r, startCol + 8).value = Number(discAvg.toFixed(4));
-          ws.getCell(r, startCol + 8).numFmt = '0%';
-        }
-        if (mKpi?.metrics.disciplinary.active) {
-          ws.getCell(r, startCol + 9).value = Number(
-            (mKpi.metrics.disciplinary.actualPct / 100).toFixed(4)
-          );
-          ws.getCell(r, startCol + 9).numFmt = '0%';
-        }
+        setFormulaCell(
+          ws.getCell(r, startCol + 8),
+          `IF(COUNT(${idxColL}${discStartRow}:${idxColL}${discEndRow})=0,"",AVERAGE(${idxColL}${discStartRow}:${idxColL}${discEndRow}))`,
+          discAvg !== null ? Number(discAvg.toFixed(4)) : '',
+          '0%'
+        );
+        const actRef = cellAddr(startCol + 9, r);
+        setFormulaCell(
+          ws.getCell(r, startCol + 9),
+          `IF(COUNT(${discSubBlockRefs.join(',')})=0,"",AVERAGE(${discSubBlockRefs.join(',')}))`,
+          mKpi?.metrics.disciplinary.active
+            ? Number((mKpi.metrics.disciplinary.actualPct / 100).toFixed(4))
+            : '',
+          '0.00%'
+        );
+        setActRef('disciplinary', mNum, actRef);
       }
       ws.getCell(r, startCol + 2).value = e.picKey;
       ws.getCell(r, startCol + 3).value = '<2';
       ws.getCell(r, startCol + 4).value = mLabel;
       if (e.lateCount !== null && e.lateCount !== undefined) {
         ws.getCell(r, startCol + 5).value = e.lateCount;
-      }
-      if (dIdx !== null) {
+        setFormulaCell(
+          ws.getCell(r, startCol + 6),
+          `IF(ISBLANK(${achRef}),"",IF(${achRef}<2,1,0))`,
+          dIdx ?? '',
+          '0%'
+        );
+        setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, dIdx ?? '');
+      } else if (dIdx !== null) {
         ws.getCell(r, startCol + 6).value = dIdx;
         ws.getCell(r, startCol + 6).numFmt = '0%';
-        ws.getCell(r, startCol + 7).value = dIdx;
+        setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, dIdx);
+      } else {
+        setFormulaCell(
+          ws.getCell(r, startCol + 6),
+          `IF(ISBLANK(${achRef}),"",IF(${achRef}<2,1,0))`,
+          '',
+          '0%'
+        );
+        setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, '');
       }
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
@@ -760,32 +975,53 @@ function writeDetailBand(ctx: DetailBandContext): number {
 
     entries.forEach((e, idx) => {
       const aIdx = evaluateAbsenteeismRowIndex(e);
+      const achRef = cellAddr(startCol + 5, r);
+      const pctRef = cellAddr(startCol + 6, r);
+
       if (idx === 0) {
         ws.getCell(r, startCol).value = 2;
         ws.getCell(r, startCol + 1).value = 'ABSENTEEISM';
-        if (absAvg !== null) {
-          ws.getCell(r, startCol + 8).value = Number(absAvg.toFixed(4));
-          ws.getCell(r, startCol + 8).numFmt = '0%';
-        }
+        setFormulaCell(
+          ws.getCell(r, startCol + 8),
+          `IF(COUNT(${idxColL}${absStartRow}:${idxColL}${absEndRow})=0,"",AVERAGE(${idxColL}${absStartRow}:${idxColL}${absEndRow}))`,
+          absAvg !== null ? Number(absAvg.toFixed(4)) : '',
+          '0%'
+        );
       }
       ws.getCell(r, startCol + 2).value = e.picKey;
       ws.getCell(r, startCol + 3).value = 0;
       ws.getCell(r, startCol + 4).value = mLabel;
       if (e.absentCount !== null && e.absentCount !== undefined) {
         ws.getCell(r, startCol + 5).value = e.absentCount;
-      }
-      if (aIdx !== null) {
+        setFormulaCell(
+          ws.getCell(r, startCol + 6),
+          `IF(ISBLANK(${achRef}),"",IF(${achRef}<=0,1,0))`,
+          aIdx ?? '',
+          '0%'
+        );
+        setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, aIdx ?? '');
+      } else if (aIdx !== null) {
         ws.getCell(r, startCol + 6).value = aIdx;
         ws.getCell(r, startCol + 6).numFmt = '0%';
-        ws.getCell(r, startCol + 7).value = aIdx;
+        setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, aIdx);
+      } else {
+        setFormulaCell(
+          ws.getCell(r, startCol + 6),
+          `IF(ISBLANK(${achRef}),"",IF(${achRef}<=0,1,0))`,
+          '',
+          '0%'
+        );
+        setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, '');
       }
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
     });
   }
-  r += 1;
+  r += 2;
 
-  // 2B. PRODUCTIVITY LEVEL
+  // =========================================================================
+  // 2B. PRODUCTIVITY LEVEL (Spec Modul A.3: COUNTIF directly from 1A Timeline!)
+  // =========================================================================
   ws.getCell(r, startCol).value = 'B. PRODUCTIVITY LEVEL';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -805,38 +1041,73 @@ function writeDetailBand(ctx: DetailBandContext): number {
   ]);
   r += 1;
 
+  const prodStartRow = r;
+  const tlBulanColL = colLetter(startCol + 4);
+  const prodMonColL = colLetter(startCol + 8);
+  const hasTimelineRows = tlDataEndRow >= tlDataStartRow;
+
   monthIndices.forEach((mNum, idx) => {
     const monthShort = MONTHS[mNum - 1];
-    const mLabel = monthNames[idx];
+    // Use IPP_MONTHS_ID so Bulan matches 1A. Timeline Accuracy identically for COUNTIF!
+    const mLabel = IPP_MONTHS_ID[mNum - 1];
     const mKpi = monthlyMap[monthShort];
     const d = mKpi?.detail;
+    const rowStd = d?.stdProductivity ?? effStdProductivity;
+    const rowHc = d?.headcountWeight ?? effHeadcountWeight;
+
+    const stdRef = cellAddr(startCol + 3, r);
+    const bulRef = cellAddr(startCol + 4, r);
+    const achRef = cellAddr(startCol + 5, r);
+    const pctRef = cellAddr(startCol + 6, r);
+    const idxRef = cellAddr(startCol + 7, r);
+    const actRef = cellAddr(startCol + 9, r);
 
     ws.getCell(r, startCol).value = idx + 1;
     ws.getCell(r, startCol + 1).value = 'Productivity level';
-    ws.getCell(r, startCol + 2).value = headConfig.allMemberPicKeys.join(', ');
-    ws.getCell(r, startCol + 3).value = d?.stdProductivity ?? headConfig.stdProductivity;
+    ws.getCell(r, startCol + 2).value = baseHeadConfig.allMemberPicKeys.join(', ');
+    ws.getCell(r, startCol + 3).value = rowStd;
     ws.getCell(r, startCol + 4).value = mLabel;
+
     if (mNum <= upToMonth && d && d.closedProjectsCount > 0) {
-      const pass = d.actualProductivity >= d.stdProductivity ? 1 : 0;
-      ws.getCell(r, startCol + 5).value = d.actualProductivity;
-      ws.getCell(r, startCol + 6).value = pass;
-      ws.getCell(r, startCol + 6).numFmt = '0%';
-      ws.getCell(r, startCol + 7).value = pass;
-      ws.getCell(r, startCol + 8).value = pass;
-      ws.getCell(r, startCol + 8).numFmt = '0%';
-      ws.getCell(r, startCol + 9).value = Number(
-        ((mKpi?.metrics.productivity.actualPct || 0) / 100).toFixed(4)
+      const pass = d.actualProductivity >= rowStd ? 1 : 0;
+      if (hasTimelineRows) {
+        const countExpr = `COUNTIF($${tlBulanColL}$${tlDataStartRow}:$${tlBulanColL}$${tlDataEndRow},${bulRef})`;
+        setFormulaCell(
+          ws.getCell(r, startCol + 5),
+          `IF(${countExpr}=0,"",ROUND(${countExpr}/${rowHc},2))`,
+          d.actualProductivity,
+          '0.00'
+        );
+      } else {
+        ws.getCell(r, startCol + 5).value = d.actualProductivity;
+        ws.getCell(r, startCol + 5).numFmt = '0.00';
+      }
+      setFormulaCell(
+        ws.getCell(r, startCol + 6),
+        `IF(${achRef}="","",IF(${achRef}>=${stdRef},1,0))`,
+        pass,
+        '0%'
       );
-      ws.getCell(r, startCol + 9).numFmt = '0%';
+      setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, pass);
+      setFormulaCell(ws.getCell(r, startCol + 8), `IF(${idxRef}="","",${idxRef})`, pass, '0%');
+      setFormulaCell(
+        ws.getCell(r, startCol + 9),
+        `IF(COUNT(${prodMonColL}${prodStartRow}:${prodMonColL}${r})=0,"",AVERAGE(${prodMonColL}${prodStartRow}:${prodMonColL}${r}))`,
+        Number(((mKpi?.metrics.productivity.actualPct || 0) / 100).toFixed(4)),
+        '0.00%'
+      );
+      setActRef('productivity', mNum, actRef);
     }
     applyBoxBorder(ws, r, startCol, r, startCol + 10);
     r += 1;
   });
-  ws.getCell(r, startCol).value = `Std Productivitas : ${headConfig.staffPicKeys.length * 3}/${headConfig.headcountWeight} = ${headConfig.stdProductivity}`;
+  ws.getCell(r, startCol).value = `Std Productivitas : ${baseHeadConfig.staffPicKeys.length * 3}/${effHeadcountWeight} = ${effStdProductivity}`;
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 8, italic: true };
   r += 2;
 
+  // =========================================================================
   // 2C. IMPROVEMENT LEVEL (KAIZEN)
+  // =========================================================================
   ws.getCell(r, startCol).value = 'C. IMPROVEMENT LEVEL';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -857,37 +1128,75 @@ function writeDetailBand(ctx: DetailBandContext): number {
   r += 1;
 
   let impSeq = 1;
+  const impMonRefs: string[] = [];
   for (const mNum of monthIndices) {
     if (mNum > upToMonth) continue;
     const monthShort = MONTHS[mNum - 1];
     const mLabel = IPP_MONTHS_ID[mNum - 1];
     const mKpi = monthlyMap[monthShort];
     const kaizens = mKpi?.detail.teamKaizens || [];
+    if (kaizens.length === 0) continue;
+
+    const monthStartRow = r;
+    const monthEndRow = r + kaizens.length - 1;
+    const idxColL = colLetter(startCol + 7);
+    const shOverride = getMonthSupportData(manualKPIs, shUser.picKey, year, monthShort)?.sectionHead
+      ?.improvementActualOverride;
+    const hasOverride = typeof shOverride === 'number' && Number.isFinite(shOverride) && shOverride > 0;
+    impMonRefs.push(cellAddr(startCol + 8, monthStartRow));
+
     kaizens.forEach((kz, idx) => {
+      const stdRef = cellAddr(startCol + 4, r);
+      const achRef = cellAddr(startCol + 5, r);
+      const pctRef = cellAddr(startCol + 6, r);
+
       ws.getCell(r, startCol).value = impSeq++;
       ws.getCell(r, startCol + 1).value = kz.impact ? `${kz.desc}\n${kz.impact}` : kz.desc;
       ws.getCell(r, startCol + 2).value = kz.picKey;
       ws.getCell(r, startCol + 3).value = mLabel;
       ws.getCell(r, startCol + 4).value = 1;
       ws.getCell(r, startCol + 5).value = 1;
-      ws.getCell(r, startCol + 6).value = 1;
-      ws.getCell(r, startCol + 6).numFmt = '0%';
-      ws.getCell(r, startCol + 7).value = 1;
-      ws.getCell(r, startCol + 8).value = 1;
-      ws.getCell(r, startCol + 8).numFmt = '0%';
+      setFormulaCell(
+        ws.getCell(r, startCol + 6),
+        `IF(ISBLANK(${achRef}),"",IF(${stdRef}>0,${achRef}/${stdRef},1))`,
+        1,
+        '0%'
+      );
+      setFormulaCell(
+        ws.getCell(r, startCol + 7),
+        `IF(${pctRef}="","",IF(${pctRef}>=1,1,0))`,
+        1
+      );
       if (idx === 0) {
-        ws.getCell(r, startCol + 10).value = Number(
-          ((mKpi?.metrics.improvement.actualPct || 0) / 100).toFixed(4)
+        if (hasOverride) {
+          ws.getCell(r, startCol + 8).value = Number((shOverride! / 100).toFixed(4));
+          ws.getCell(r, startCol + 8).numFmt = '0.00%';
+        } else {
+          setFormulaCell(
+            ws.getCell(r, startCol + 8),
+            `IF(COUNT(${idxColL}${monthStartRow}:${idxColL}${monthEndRow})=0,"",AVERAGE(${idxColL}${monthStartRow}:${idxColL}${monthEndRow}))`,
+            1,
+            '0%'
+          );
+        }
+        const actRef = cellAddr(startCol + 10, r);
+        setFormulaCell(
+          ws.getCell(r, startCol + 10),
+          `IF(COUNT(${impMonRefs.join(',')})=0,"",AVERAGE(${impMonRefs.join(',')}))`,
+          Number(((mKpi?.metrics.improvement.actualPct || 0) / 100).toFixed(4)),
+          '0.00%'
         );
-        ws.getCell(r, startCol + 10).numFmt = '0%';
+        setActRef('improvement', mNum, actRef);
       }
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
     });
   }
-  r += 1;
+  r += 2;
 
+  // =========================================================================
   // 3. SLA
+  // =========================================================================
   ws.getCell(r, startCol).value = '3. SLA';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -908,37 +1217,63 @@ function writeDetailBand(ctx: DetailBandContext): number {
   r += 1;
 
   let slaSeq = 1;
+  const slaMonRefs: string[] = [];
   for (const mNum of monthIndices) {
     if (mNum > upToMonth) continue;
     const monthShort = MONTHS[mNum - 1];
     const mLabel = IPP_MONTHS_ID[mNum - 1];
     const mKpi = monthlyMap[monthShort];
     const slas = mKpi?.detail.teamSlas || [];
+    if (slas.length === 0) continue;
+
+    const monthStartRow = r;
+    const monthEndRow = r + slas.length - 1;
+    const idxColL = colLetter(startCol + 7);
+    slaMonRefs.push(cellAddr(startCol + 8, monthStartRow));
+
     slas.forEach((sl, idx) => {
+      const stdRef = cellAddr(startCol + 4, r);
+      const achRef = cellAddr(startCol + 5, r);
+      const pctRef = cellAddr(startCol + 6, r);
+
       ws.getCell(r, startCol).value = slaSeq++;
       ws.getCell(r, startCol + 1).value = sl.desc;
       ws.getCell(r, startCol + 2).value = sl.picKey;
       ws.getCell(r, startCol + 3).value = mLabel;
       ws.getCell(r, startCol + 4).value = 1;
       ws.getCell(r, startCol + 5).value = 1;
-      ws.getCell(r, startCol + 6).value = 1;
-      ws.getCell(r, startCol + 6).numFmt = '0%';
-      ws.getCell(r, startCol + 7).value = 1;
+      setFormulaCell(
+        ws.getCell(r, startCol + 6),
+        `IF(ISBLANK(${achRef}),"",IF(${achRef}<=${stdRef},1,0))`,
+        1,
+        '0%'
+      );
+      setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, 1);
       if (idx === 0) {
-        ws.getCell(r, startCol + 8).value = 1;
-        ws.getCell(r, startCol + 8).numFmt = '0%';
-        ws.getCell(r, startCol + 10).value = Number(
-          ((mKpi?.metrics.sla.actualPct || 0) / 100).toFixed(4)
+        setFormulaCell(
+          ws.getCell(r, startCol + 8),
+          `IF(COUNT(${idxColL}${monthStartRow}:${idxColL}${monthEndRow})=0,"",AVERAGE(${idxColL}${monthStartRow}:${idxColL}${monthEndRow}))`,
+          1,
+          '0%'
         );
-        ws.getCell(r, startCol + 10).numFmt = '0%';
+        const actRef = cellAddr(startCol + 10, r);
+        setFormulaCell(
+          ws.getCell(r, startCol + 10),
+          `IF(COUNT(${slaMonRefs.join(',')})=0,"",AVERAGE(${slaMonRefs.join(',')}))`,
+          Number(((mKpi?.metrics.sla.actualPct || 0) / 100).toFixed(4)),
+          '0.00%'
+        );
+        setActRef('sla', mNum, actRef);
       }
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
     });
   }
-  r += 1;
+  r += 2;
 
-  // BUSINESS PROCESS/INITIATIVES — A. SISTEM COMPLIANCE
+  // =========================================================================
+  // BUSINESS PROCESS/INITIATIVES — BP-1A. SISTEM COMPLIANCE (Spec Modul D)
+  // =========================================================================
   ws.getCell(r, startCol).value = 'BUSINESS PROCESS/INITIATIVES';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9.5, bold: true };
   r += 1;
@@ -961,58 +1296,105 @@ function writeDetailBand(ctx: DetailBandContext): number {
   ]);
   r += 1;
 
+  const compFirstRow = r;
+  const compMonColL = colLetter(startCol + 8);
+  const compIdxColL = colLetter(startCol + 7);
   let compSeq = 1;
+
   for (const grp of semProjectsByMonth) {
+    if (grp.projects.length === 0) continue;
     const mKpi = monthlyMap[grp.monthShort];
-    grp.projects.forEach((p, pIdx) => {
-      const kpi = getProjectKPI(p);
+    const monthFirstHeaderRow = r;
+    let monthLastHeaderRow = r;
+
+    grp.projects.forEach((p) => {
+      const projHeaderRow = r;
+      monthLastHeaderRow = projHeaderRow;
+      const steps = resolveSectionHeadComplianceSteps(p);
+      const projScore = evaluateSectionHeadComplianceScore(p);
+
       ws.getCell(r, startCol).value = compSeq++;
       ws.getCell(r, startCol + 1).value = p.namaProject;
       ws.getCell(r, startCol + 1).font = { name: FONT_NAME, size: 8.5, bold: true };
       ws.getCell(r, startCol + 2).value = p.pic || (p.picKeys || []).join(', ');
-      if (pIdx === 0) {
-        ws.getCell(r, startCol + 10).value = Number(
-          ((mKpi?.metrics.sistemCompliance.actualPct || 0) / 100).toFixed(4)
-        );
-        ws.getCell(r, startCol + 10).numFmt = '0%';
-      }
+      ws.getCell(r, startCol + 3).value = IPP_MONTHS_ID[grp.mNum - 1];
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
 
-      const actualDates = normalizeActualDates(p.actualDates);
-      const defaultTargets = getDefaultTargetDates(p.targetPenyelesaian);
-      const skipped = p.skippedSteps || {};
-      let firstStageRow = true;
+      const stageStartRow = r;
+      for (const st of steps) {
+        const stdRef = cellAddr(startCol + 4, r);
+        const achRef = cellAddr(startCol + 5, r);
+        const pctRef = cellAddr(startCol + 6, r);
+        const stageMonth = st.planIso ? Number(st.planIso.slice(5, 7)) : grp.mNum;
 
-      for (const sIdx of COMPLIANCE_STAGE_INDICES) {
-        if (skipped[sIdx] || !p.steps[sIdx]) continue;
-        const plan = p.initialTargetDates?.[sIdx] || p.targetDates?.[sIdx] || defaultTargets[sIdx];
-        const act = actualDates[sIdx];
-        if (!plan || !act) continue;
-        const onTime = act <= plan ? 1 : 0;
-        const stageMonth = Number(plan.slice(5, 7));
-
-        ws.getCell(r, startCol + 1).value = COMPLIANCE_SHORT_NAMES[sIdx] || `Stage ${sIdx + 1}`;
+        ws.getCell(r, startCol + 1).value =
+          COMPLIANCE_SHORT_NAMES[st.stageIdx] || `Stage ${st.stageIdx + 1}`;
         ws.getCell(r, startCol + 2).value = p.pic || (p.picKeys || []).join(', ');
-        ws.getCell(r, startCol + 3).value = IPP_MONTHS_ID[stageMonth - 1] || IPP_MONTHS_ID[grp.mNum - 1];
-        ws.getCell(r, startCol + 4).value = Number(plan.slice(8, 10));
-        ws.getCell(r, startCol + 5).value = Number(act.slice(8, 10));
-        ws.getCell(r, startCol + 6).value = onTime;
-        ws.getCell(r, startCol + 6).numFmt = '0%';
-        ws.getCell(r, startCol + 7).value = onTime;
-        if (firstStageRow) {
-          ws.getCell(r, startCol + 8).value = Number((kpi.comp / 100).toFixed(4));
-          ws.getCell(r, startCol + 8).numFmt = '0%';
-          firstStageRow = false;
+        ws.getCell(r, startCol + 3).value =
+          IPP_MONTHS_ID[stageMonth - 1] || IPP_MONTHS_ID[grp.mNum - 1];
+
+        const stdCell = ws.getCell(r, startCol + 4);
+        stdCell.value = isoToExcelDate(st.planIso);
+        if (stdCell.value instanceof Date) stdCell.numFmt = 'dd-mmm-yy';
+
+        const achCell = ws.getCell(r, startCol + 5);
+        achCell.value = isoToExcelDate(st.actualIso);
+        if (achCell.value instanceof Date) achCell.numFmt = 'dd-mmm-yy';
+
+        const dateMatchesIndex =
+          Boolean(st.planIso && st.actualIso) &&
+          (st.actualIso <= st.planIso ? 1 : 0) === st.index;
+
+        if (!st.isExplicitOverride || dateMatchesIndex) {
+          setFormulaCell(
+            ws.getCell(r, startCol + 6),
+            `IF(OR(ISBLANK(${stdRef}),ISBLANK(${achRef})),"",IF(${achRef}<=${stdRef},1,0))`,
+            st.index,
+            '0%'
+          );
+        } else {
+          // Preserve official Staff IPP stage index when it intentionally overrides raw date diff
+          ws.getCell(r, startCol + 6).value = st.index;
+          ws.getCell(r, startCol + 6).numFmt = '0%';
+          ws.getCell(r, startCol + 9).value = 'Indeks IPP Staff';
         }
+        setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, st.index);
+
         applyBoxBorder(ws, r, startCol, r, startCol + 10);
         r += 1;
       }
-    });
-  }
-  r += 1;
+      const stageEndRow = r - 1;
 
-  // B. BASIC PRINCIPLE OPERATIONAL COMPLIANCE
+      // Put project-level score formula ONLY on project header rows in col+8 so cumulative semester
+      // Act Performance is a single clean range AVERAGE across all projects from semester start!
+      if (stageEndRow >= stageStartRow) {
+        setFormulaCell(
+          ws.getCell(projHeaderRow, startCol + 8),
+          `IF(COUNT(${compIdxColL}${stageStartRow}:${compIdxColL}${stageEndRow})=0,"",AVERAGE(${compIdxColL}${stageStartRow}:${compIdxColL}${stageEndRow}))`,
+          Number((projScore / 100).toFixed(4)),
+          '0.0%'
+        );
+      } else {
+        ws.getCell(projHeaderRow, startCol + 8).value = Number((projScore / 100).toFixed(4));
+        ws.getCell(projHeaderRow, startCol + 8).numFmt = '0.0%';
+      }
+    });
+
+    const actRef = cellAddr(startCol + 10, monthFirstHeaderRow);
+    setFormulaCell(
+      ws.getCell(monthFirstHeaderRow, startCol + 10),
+      `IF(COUNT(${compMonColL}${compFirstRow}:${compMonColL}${monthLastHeaderRow})=0,"",AVERAGE(${compMonColL}${compFirstRow}:${compMonColL}${monthLastHeaderRow}))`,
+      Number(((mKpi?.metrics.sistemCompliance.actualPct || 0) / 100).toFixed(4)),
+      '0.00%'
+    );
+    setActRef('sistemCompliance', grp.mNum, actRef);
+  }
+  r += 2;
+
+  // =========================================================================
+  // BP-1B. BASIC PRINCIPLE OPERATIONAL COMPLIANCE
+  // =========================================================================
   ws.getCell(r, startCol).value = 'B. BASIC PRINCIPLE OPERATIONAL COMPLIANCE';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -1033,24 +1415,22 @@ function writeDetailBand(ctx: DetailBandContext): number {
   r += 1;
 
   let bpSeq = 1;
+  const bpMonRefs: string[] = [];
+  const bpIdxColL = colLetter(startCol + 7);
+
   for (const grp of semProjectsByMonth) {
+    if (grp.projects.length === 0) continue;
     const mLabel = IPP_MONTHS_ID[grp.mNum - 1];
     const mKpi = monthlyMap[grp.monthShort];
-    grp.projects.forEach((p, pIdx) => {
+    const monthFirstRow = r;
+    let docPassSum = 0;
+    let docTotalCount = 0;
+
+    grp.projects.forEach((p) => {
       ws.getCell(r, startCol).value = bpSeq++;
       ws.getCell(r, startCol + 1).value = p.namaProject;
       ws.getCell(r, startCol + 1).font = { name: FONT_NAME, size: 8.5, bold: true };
       ws.getCell(r, startCol + 2).value = p.pic || (p.picKeys || []).join(', ');
-      if (pIdx === 0) {
-        ws.getCell(r, startCol + 8).value = Number(
-          ((mKpi?.metrics.basicPrinciple.actualPct || 0) / 100).toFixed(4)
-        );
-        ws.getCell(r, startCol + 8).numFmt = '0%';
-        ws.getCell(r, startCol + 10).value = Number(
-          ((mKpi?.metrics.basicPrinciple.actualPct || 0) / 100).toFixed(4)
-        );
-        ws.getCell(r, startCol + 10).numFmt = '0%';
-      }
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
 
@@ -1059,23 +1439,54 @@ function writeDetailBand(ctx: DetailBandContext): number {
           ? p.reportDocuments
           : [{ id: 'default', name: 'LHP', revisions: p.documentRevisions || 0 }];
       for (const doc of docs) {
-        const pass = (doc.revisions || 0) <= 2 ? 1 : 0;
+        const rev = Number(doc.revisions || 0);
+        const pass = rev <= 2 ? 1 : 0;
+        docPassSum += pass;
+        docTotalCount += 1;
+        const achRef = cellAddr(startCol + 5, r);
+        const pctRef = cellAddr(startCol + 6, r);
+
         ws.getCell(r, startCol + 1).value = doc.name || 'LHP';
         ws.getCell(r, startCol + 2).value = p.pic || (p.picKeys || []).join(', ');
         ws.getCell(r, startCol + 3).value = mLabel;
-        ws.getCell(r, startCol + 4).value = '<2 revisi';
-        ws.getCell(r, startCol + 5).value = doc.revisions || 0;
-        ws.getCell(r, startCol + 6).value = pass;
-        ws.getCell(r, startCol + 6).numFmt = '0%';
-        ws.getCell(r, startCol + 7).value = pass;
+        ws.getCell(r, startCol + 4).value = '<=2 revisi';
+        ws.getCell(r, startCol + 5).value = rev;
+        setFormulaCell(
+          ws.getCell(r, startCol + 6),
+          `IF(ISBLANK(${achRef}),"",IF(${achRef}<=2,1,0))`,
+          pass,
+          '0%'
+        );
+        setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, pass);
         applyBoxBorder(ws, r, startCol, r, startCol + 10);
         r += 1;
       }
     });
-  }
-  r += 1;
 
-  // C. DOCUMENTATION & FILING
+    const monthLastRow = r - 1;
+    const monthBpAvg = docTotalCount > 0 ? docPassSum / docTotalCount : 0;
+    bpMonRefs.push(cellAddr(startCol + 8, monthFirstRow));
+
+    setFormulaCell(
+      ws.getCell(monthFirstRow, startCol + 8),
+      `IF(COUNT(${bpIdxColL}${monthFirstRow}:${bpIdxColL}${monthLastRow})=0,"",AVERAGE(${bpIdxColL}${monthFirstRow}:${bpIdxColL}${monthLastRow}))`,
+      Number(monthBpAvg.toFixed(4)),
+      '0%'
+    );
+    const actRef = cellAddr(startCol + 10, monthFirstRow);
+    setFormulaCell(
+      ws.getCell(monthFirstRow, startCol + 10),
+      `IF(COUNT(${bpMonRefs.join(',')})=0,"",AVERAGE(${bpMonRefs.join(',')}))`,
+      Number(((mKpi?.metrics.basicPrinciple.actualPct || 0) / 100).toFixed(4)),
+      '0.00%'
+    );
+    setActRef('basicPrinciple', grp.mNum, actRef);
+  }
+  r += 2;
+
+  // =========================================================================
+  // BP-1C. DOCUMENTATION & FILING (Spec Modul E.3: Q4 -> Q3 fallback ref)
+  // =========================================================================
   ws.getCell(r, startCol).value = 'C. DOCUMENTATION & FILLING';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -1098,55 +1509,174 @@ function writeDetailBand(ctx: DetailBandContext): number {
   const quarters =
     semester === 'H1'
       ? [
-          { no: 1, title: 'AUDIT KELENGKAPAN DOKUMEN - PERIODE Q1 (JAN, FEB, MAR)', label: 'JAN - MAR', months: ['Jan', 'Feb', 'Mar'] },
-          { no: 2, title: 'AUDIT KELENGKAPAN DOKUMEN - PERIODE Q2 (APR, MEI, JUNI)', label: 'APR - JUNI', months: ['Apr', 'May', 'Jun'] },
+          {
+            key: 'Q1' as const,
+            no: 1,
+            title: 'AUDIT KELENGKAPAN DOKUMEN - PERIODE Q1 (JAN, FEB, MAR)',
+            label: 'JAN - MAR',
+            months: ['Jan', 'Feb', 'Mar'],
+            monthNums: [1, 2, 3],
+          },
+          {
+            key: 'Q2' as const,
+            no: 2,
+            title: 'AUDIT KELENGKAPAN DOKUMEN - PERIODE Q2 (APR, MEI, JUNI)',
+            label: 'APR - JUNI',
+            months: ['Apr', 'May', 'Jun'],
+            monthNums: [4, 5, 6],
+          },
         ]
       : [
-          { no: 1, title: 'AUDIT KELENGKAPAN DOKUMEN - PERIODE Q3 (JUL, AGS, SEPT)', label: 'JUL - SEPT', months: ['Jul', 'Aug', 'Sep'] },
-          { no: 2, title: 'AUDIT KELENGKAPAN DOKUMEN - PERIODE Q4 (OKT, NOV, DES)', label: 'OKT - DES', months: ['Oct', 'Nov', 'Dec'] },
+          {
+            key: 'Q3' as const,
+            no: 1,
+            title: 'AUDIT KELENGKAPAN DOKUMEN - PERIODE Q3 (JUL, AGS, SEPT)',
+            label: 'JUL - SEPT',
+            months: ['Jul', 'Aug', 'Sep'],
+            monthNums: [7, 8, 9],
+          },
+          {
+            key: 'Q4' as const,
+            no: 2,
+            title: 'AUDIT KELENGKAPAN DOKUMEN - PERIODE Q4 (OKT, NOV, DES)',
+            label: 'OKT - DES',
+            months: ['Oct', 'Nov', 'Dec'],
+            monthNums: [10, 11, 12],
+          },
         ];
 
-  const docMembers = headConfig.staffPicKeys.length > 0 ? headConfig.staffPicKeys : headConfig.allMemberPicKeys;
+  const docMembers =
+    baseHeadConfig.staffPicKeys.length > 0
+      ? baseHeadConfig.staffPicKeys
+      : baseHeadConfig.allMemberPicKeys;
+  const docIdxColL = colLetter(startCol + 7);
+  const qMonRefs: string[] = [];
+  let q1DocRef: string | undefined;
+  let q2DocRef: string | undefined;
+  let q3DocRef: string | undefined;
+  let q4DocRef: string | undefined;
+
   for (const q of quarters) {
-    const repMonth = q.months[q.months.length - 1];
-    const mKpi = monthlyMap[repMonth];
-    docMembers.forEach((pic, idx) => {
+    const qStartRow = r;
+    const qEndRow = r + docMembers.length - 1;
+    const qMonRef = cellAddr(startCol + 8, qStartRow);
+    const qActRef = cellAddr(startCol + 10, qStartRow);
+
+    // Check whether this quarter has direct staff docScore entries OR an explicit SH docScoreOverride
+    const picAverages = docMembers.map((pic) => {
       const scores = q.months
         .map((m) => getMonthSupportData(manualKPIs, pic, year, m)?.docScore || 0)
         .filter((v) => v > 0);
-      const avgPicDoc = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
+      return scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
+    });
+    const filledPicAvgs = picAverages.filter((v): v is number => v !== null);
+    const explicitQOverrides = q.months
+      .map((m) => getMonthSupportData(manualKPIs, shUser.picKey, year, m)?.sectionHead?.docScoreOverride)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+    const repMonth = q.months.find((m) => monthlyMap[m]?.metrics.documentation.active) || q.months[0];
+    const repKpi = monthlyMap[repMonth];
+    const hasDirectQData = filledPicAvgs.length > 0 || explicitQOverrides.length > 0;
+    const qDirectAvg =
+      filledPicAvgs.length > 0
+        ? filledPicAvgs.reduce((a, b) => a + b, 0) / filledPicAvgs.length
+        : explicitQOverrides.length > 0
+        ? explicitQOverrides.reduce((a, b) => a + b, 0) / explicitQOverrides.length
+        : null;
+
+    qMonRefs.push(qMonRef);
+
+    docMembers.forEach((pic, idx) => {
+      const avgPicDoc = picAverages[idx];
+      const stdRef = cellAddr(startCol + 4, r);
+      const achRef = cellAddr(startCol + 5, r);
+      const pctRef = cellAddr(startCol + 6, r);
+
       ws.getCell(r, startCol).value = q.no;
       ws.getCell(r, startCol + 1).value = q.title;
       ws.getCell(r, startCol + 2).value = pic;
       ws.getCell(r, startCol + 3).value = q.label;
-      if (idx === 0) {
-        ws.getCell(r, startCol + 4).value = 1;
-        ws.getCell(r, startCol + 4).numFmt = '0%';
-      }
+      ws.getCell(r, startCol + 4).value = 1;
+      ws.getCell(r, startCol + 4).numFmt = '0%';
+
       if (avgPicDoc !== null) {
-        ws.getCell(r, startCol + 5).value = Number((avgPicDoc / 100).toFixed(4));
+        const dec = Number((avgPicDoc / 100).toFixed(4));
+        ws.getCell(r, startCol + 5).value = dec;
         ws.getCell(r, startCol + 5).numFmt = '0.0%';
-        ws.getCell(r, startCol + 6).value = Number((avgPicDoc / 100).toFixed(4));
-        ws.getCell(r, startCol + 6).numFmt = '0%';
-        ws.getCell(r, startCol + 7).value = avgPicDoc >= 100 ? 1 : Number((avgPicDoc / 100).toFixed(2));
+        setFormulaCell(
+          ws.getCell(r, startCol + 6),
+          `IF(ISBLANK(${achRef}),"",IF(${stdRef}>0,${achRef}/${stdRef},${achRef}))`,
+          dec,
+          '0%'
+        );
+        setFormulaCell(
+          ws.getCell(r, startCol + 7),
+          `IF(${pctRef}="","",MIN(1,${pctRef}))`,
+          Math.min(1, dec)
+        );
+      } else {
+        setFormulaCell(
+          ws.getCell(r, startCol + 6),
+          `IF(ISBLANK(${achRef}),"",IF(${stdRef}>0,${achRef}/${stdRef},${achRef}))`,
+          '',
+          '0%'
+        );
+        setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",MIN(1,${pctRef}))`, '');
       }
-      if (idx === 0 && mKpi?.metrics.documentation.active) {
-        ws.getCell(r, startCol + 8).value = Number(
-          (mKpi.metrics.documentation.actualPct / 100).toFixed(4)
-        );
-        ws.getCell(r, startCol + 8).numFmt = '0%';
-        ws.getCell(r, startCol + 10).value = Number(
-          (mKpi.metrics.documentation.actualPct / 100).toFixed(4)
-        );
-        ws.getCell(r, startCol + 10).numFmt = '0.0%';
+
+      if (idx === 0) {
+        if (filledPicAvgs.length > 0) {
+          setFormulaCell(
+            ws.getCell(r, startCol + 8),
+            `IF(COUNT(${docIdxColL}${qStartRow}:${docIdxColL}${qEndRow})=0,"",AVERAGE(${docIdxColL}${qStartRow}:${docIdxColL}${qEndRow}))`,
+            Number(((qDirectAvg || 0) / 100).toFixed(4)),
+            '0%'
+          );
+        } else if (explicitQOverrides.length > 0) {
+          ws.getCell(r, startCol + 8).value = Number(((qDirectAvg || 0) / 100).toFixed(4));
+          ws.getCell(r, startCol + 8).numFmt = '0%';
+        } else {
+          setFormulaCell(
+            ws.getCell(r, startCol + 8),
+            `IF(COUNT(${docIdxColL}${qStartRow}:${docIdxColL}${qEndRow})=0,"",AVERAGE(${docIdxColL}${qStartRow}:${docIdxColL}${qEndRow}))`,
+            '',
+            '0%'
+          );
+        }
+
+        const actResult = hasDirectQData && repKpi?.metrics.documentation.active
+          ? Number((repKpi.metrics.documentation.actualPct / 100).toFixed(4))
+          : '';
+        if (q.no === 1) {
+          setFormulaCell(ws.getCell(r, startCol + 10), `IF(${qMonRef}="","",${qMonRef})`, actResult, '0.0%');
+        } else {
+          setFormulaCell(
+            ws.getCell(r, startCol + 10),
+            `IF(${qMonRef}="","",IF(COUNT(${qMonRefs.join(',')})=0,"",AVERAGE(${qMonRefs.join(',')})))`,
+            actResult,
+            '0.0%'
+          );
+        }
       }
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
     });
-  }
-  r += 1;
 
-  // 2. IMPROVEMENT 1 - REPORTING SKILL
+    if (q.key === 'Q1') q1DocRef = qActRef;
+    else if (q.key === 'Q2') q2DocRef = qActRef;
+    else if (q.key === 'Q3') q3DocRef = qActRef;
+    else if (q.key === 'Q4') q4DocRef = qActRef;
+
+    for (const mNum of q.monthNums) {
+      if (mNum <= upToMonth) {
+        setActRef('documentation', mNum, qActRef);
+      }
+    }
+  }
+  r += 2;
+
+  // =========================================================================
+  // BP-2. IMPROVEMENT 1 - REPORTING SKILL
+  // =========================================================================
   ws.getCell(r, startCol).value = '2. IMPROVEMENT 1 - REPORTING SKILL';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -1181,46 +1711,86 @@ function writeDetailBand(ctx: DetailBandContext): number {
   }
   const sysText =
     'Sistematika :\n1. Background\n2. Objective/Tujuan\n3. Metodologi\n4. Hasil Uji\n5. Analisa Pembahasan\n6. Conclusion\n7. Next Action';
+  const repIdxColL = colLetter(startCol + 7);
+  const repEntryMonRefs: string[] = [];
+  let repFirstActRef: string | undefined;
+
   semReportingEntries.forEach((e, idx) => {
     const revPass = e.revisions < 2 ? 1 : 0;
     const sysPass = e.sistematikaOk ? 1 : 0;
     const entryPct = evaluateReportingSkillEntryPct(e) / 100;
+    const r1 = r;
+    const r2 = r + 1;
+    repEntryMonRefs.push(cellAddr(startCol + 8, r1));
 
     // Row 1: Revision check
-    ws.getCell(r, startCol).value = idx + 1;
-    ws.getCell(r, startCol + 1).value = e.title;
-    ws.getCell(r, startCol + 2).value = e.pic;
-    ws.getCell(r, startCol + 3).value = e.periodLabel;
-    ws.getCell(r, startCol + 4).value = '<2 revisi';
-    ws.getCell(r, startCol + 5).value = e.revisions;
-    ws.getCell(r, startCol + 6).value = revPass;
-    ws.getCell(r, startCol + 6).numFmt = '0.0%';
-    ws.getCell(r, startCol + 7).value = revPass;
-    ws.getCell(r, startCol + 8).value = entryPct;
-    ws.getCell(r, startCol + 8).numFmt = '0%';
+    const achRef1 = cellAddr(startCol + 5, r1);
+    const pctRef1 = cellAddr(startCol + 6, r1);
+    ws.getCell(r1, startCol).value = idx + 1;
+    ws.getCell(r1, startCol + 1).value = e.title;
+    ws.getCell(r1, startCol + 2).value = e.pic;
+    ws.getCell(r1, startCol + 3).value = e.periodLabel;
+    ws.getCell(r1, startCol + 4).value = '<2 revisi';
+    ws.getCell(r1, startCol + 5).value = e.revisions;
+    setFormulaCell(
+      ws.getCell(r1, startCol + 6),
+      `IF(ISBLANK(${achRef1}),"",IF(${achRef1}<2,1,0))`,
+      revPass,
+      '0.0%'
+    );
+    setFormulaCell(ws.getCell(r1, startCol + 7), `IF(${pctRef1}="","",${pctRef1})`, revPass);
+    setFormulaCell(
+      ws.getCell(r1, startCol + 8),
+      `IF(COUNT(${repIdxColL}${r1}:${repIdxColL}${r2})=0,"",AVERAGE(${repIdxColL}${r1}:${repIdxColL}${r2}))`,
+      entryPct,
+      '0%'
+    );
     if (idx === 0) {
-      ws.getCell(r, startCol + 10).value = entryPct;
-      ws.getCell(r, startCol + 10).numFmt = '0%';
+      repFirstActRef = cellAddr(startCol + 10, r1);
     }
-    applyBoxBorder(ws, r, startCol, r, startCol + 10);
-    r += 1;
+    applyBoxBorder(ws, r1, startCol, r1, startCol + 10);
 
     // Row 2: Sistematika 7 poin
-    ws.getCell(r, startCol).value = idx + 1;
-    ws.getCell(r, startCol + 1).value = e.title;
-    ws.getCell(r, startCol + 2).value = e.pic;
-    ws.getCell(r, startCol + 3).value = e.periodLabel;
-    ws.getCell(r, startCol + 4).value = sysText;
-    ws.getCell(r, startCol + 5).value = e.sistematikaOk ? 'OK' : 'NOT OK';
-    ws.getCell(r, startCol + 6).value = sysPass;
-    ws.getCell(r, startCol + 6).numFmt = '0.0%';
-    ws.getCell(r, startCol + 7).value = sysPass;
-    applyBoxBorder(ws, r, startCol, r, startCol + 10);
-    r += 1;
+    const achRef2 = cellAddr(startCol + 5, r2);
+    const pctRef2 = cellAddr(startCol + 6, r2);
+    ws.getCell(r2, startCol).value = idx + 1;
+    ws.getCell(r2, startCol + 1).value = e.title;
+    ws.getCell(r2, startCol + 2).value = e.pic;
+    ws.getCell(r2, startCol + 3).value = e.periodLabel;
+    ws.getCell(r2, startCol + 4).value = sysText;
+    ws.getCell(r2, startCol + 5).value = e.sistematikaOk ? 'OK' : 'NOT OK';
+    setFormulaCell(
+      ws.getCell(r2, startCol + 6),
+      `IF(${achRef2}="","",IF(UPPER(TRIM(${achRef2}))="OK",1,0))`,
+      sysPass,
+      '0.0%'
+    );
+    setFormulaCell(ws.getCell(r2, startCol + 7), `IF(${pctRef2}="","",${pctRef2})`, sysPass);
+    applyBoxBorder(ws, r2, startCol, r2, startCol + 10);
+    r += 2;
   });
-  r += 1;
 
-  // 3. IMPROVEMENT 2 - PENYELARASAN PERFORMANCE SR.STAFF sd MANAGER
+  if (repFirstActRef && repEntryMonRefs.length > 0) {
+    const avgRep =
+      semReportingEntries.reduce((acc, e) => acc + evaluateReportingSkillEntryPct(e) / 100, 0) /
+      semReportingEntries.length;
+    setFormulaCell(
+      ws.getCell(repFirstActRef),
+      `IF(COUNT(${repEntryMonRefs.join(',')})=0,"",AVERAGE(${repEntryMonRefs.join(',')}))`,
+      Number(avgRep.toFixed(4)),
+      '0%'
+    );
+    for (const mNum of monthIndices) {
+      if (mNum <= upToMonth && monthlyMap[MONTHS[mNum - 1]]?.metrics.reportingSkill.active) {
+        setActRef('reportingSkill', mNum, repFirstActRef);
+      }
+    }
+  }
+  r += 2;
+
+  // =========================================================================
+  // BP-3. IMPROVEMENT 2 - PENYELARASAN PERFORMANCE SR.STAFF sd MANAGER
+  // =========================================================================
   ws.getCell(r, startCol).value = '3. IMPROVEMENT 2 - PENYELARASAN PERFORMANCE SR.STAFF sd MANAGER';
   ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
   r += 1;
@@ -1241,6 +1811,9 @@ function writeDetailBand(ctx: DetailBandContext): number {
   r += 1;
 
   let alignGroupSeq = semester === 'H1' ? 1 : 7;
+  const alignMonRefs: string[] = [];
+  const alignIdxColL = colLetter(startCol + 7);
+
   for (const mNum of monthIndices) {
     if (mNum > upToMonth) continue;
     const monthShort = MONTHS[mNum - 1];
@@ -1249,38 +1822,73 @@ function writeDetailBand(ctx: DetailBandContext): number {
     const alignEntries: SectionHeadAlignmentEntry[] = mKpi?.detail.alignmentEntries || [];
     if (alignEntries.length === 0) continue;
 
+    const monthStartRow = r;
+    const monthEndRow = r + alignEntries.length - 1;
+    const monRef = cellAddr(startCol + 8, monthStartRow);
+    const statuses = alignEntries.map((e) => evaluateAlignmentEntryStatus(e));
+    const filledStatuses = statuses.filter((st) => st !== 'pending');
+    const monthAlignAvg =
+      filledStatuses.length > 0
+        ? filledStatuses.filter((st) => st === 'on-time').length / filledStatuses.length
+        : null;
+    alignMonRefs.push(monRef);
+
     alignEntries.forEach((e, idx) => {
-      const status = evaluateAlignmentEntryStatus(e);
+      const status = statuses[idx];
+      const stdRef = cellAddr(startCol + 4, r);
+      const achRef = cellAddr(startCol + 5, r);
+      const pctRef = cellAddr(startCol + 6, r);
+
       if (idx === 0) {
         ws.getCell(r, startCol).value = alignGroupSeq++;
       }
       ws.getCell(r, startCol + 1).value = e.label;
       ws.getCell(r, startCol + 2).value = e.pic || shUser.picKey;
       ws.getCell(r, startCol + 3).value = e.periodLabel || mLabel;
-      ws.getCell(r, startCol + 4).value = e.targetDay ? (Number(e.targetDay) || e.targetDay) : '';
-      ws.getCell(r, startCol + 5).value = e.actualDay ? (Number(e.actualDay) || e.actualDay) : '';
-      if (status !== 'pending') {
-        const pass = status === 'on-time' ? 1 : 0;
-        ws.getCell(r, startCol + 6).value = pass;
-        ws.getCell(r, startCol + 6).numFmt = '0%';
-        ws.getCell(r, startCol + 7).value = pass;
-        if (idx === 0 && mKpi?.metrics.penyelarasan.active) {
-          ws.getCell(r, startCol + 8).value = Number(
-            (mKpi.metrics.penyelarasan.actualPct / 100).toFixed(4)
-          );
-          ws.getCell(r, startCol + 8).numFmt = '0%';
-          ws.getCell(r, startCol + 10).value = Number(
-            (mKpi.metrics.penyelarasan.actualPct / 100).toFixed(4)
-          );
-          ws.getCell(r, startCol + 10).numFmt = '0%';
-        }
+      ws.getCell(r, startCol + 4).value = e.targetDay ? Number(e.targetDay) || e.targetDay : '';
+      ws.getCell(r, startCol + 5).value = e.actualDay ? Number(e.actualDay) || e.actualDay : '';
+
+      const passVal = status === 'pending' ? '' : status === 'on-time' ? 1 : 0;
+      setFormulaCell(
+        ws.getCell(r, startCol + 6),
+        `IF(OR(ISBLANK(${achRef}),${achRef}=""),"",IF(${achRef}<=${stdRef},1,0))`,
+        passVal,
+        '0%'
+      );
+      setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, passVal);
+
+      if (idx === 0) {
+        setFormulaCell(
+          ws.getCell(r, startCol + 8),
+          `IF(COUNT(${alignIdxColL}${monthStartRow}:${alignIdxColL}${monthEndRow})=0,"",AVERAGE(${alignIdxColL}${monthStartRow}:${alignIdxColL}${monthEndRow}))`,
+          monthAlignAvg !== null ? Number(monthAlignAvg.toFixed(4)) : '',
+          '0%'
+        );
+        const actRef = cellAddr(startCol + 10, r);
+        // Spec Modul E.3: If current month is pending (blank Achievement per bulan), keep Act Performance blank ("")
+        setFormulaCell(
+          ws.getCell(r, startCol + 10),
+          `IF(${monRef}="","",IF(COUNT(${alignMonRefs.join(',')})=0,"",AVERAGE(${alignMonRefs.join(',')})))`,
+          mKpi?.metrics.penyelarasan.active
+            ? Number((mKpi.metrics.penyelarasan.actualPct / 100).toFixed(4))
+            : '',
+          '0.00%'
+        );
+        setActRef('penyelarasan', mNum, actRef);
       }
       applyBoxBorder(ws, r, startCol, r, startCol + 10);
       r += 1;
     });
   }
 
-  return r;
+  return {
+    endRow: r,
+    actPerfRefs,
+    q1DocRef,
+    q2DocRef,
+    q3DocRef,
+    q4DocRef,
+  };
 }
 
 export async function buildSectionHeadIPPWorkbook(
@@ -1303,6 +1911,7 @@ export async function buildSectionHeadIPPWorkbook(
     teamUsers,
     MONTHS
   );
+  // Single Source of Truth: exact unified Completed projects (excluding Hold/Cancel & deduped)
   const sectionClosedProjects = selectSectionClosedProjects(projects, section, year);
 
   const wb = new ExcelJS.Workbook();
@@ -1330,7 +1939,7 @@ export async function buildSectionHeadIPPWorkbook(
   ws.getColumn(29).width = 3;
 
   const setDetailBandWidths = (baseCol: number) => {
-    const widths = [5, 42, 14, 15, 11, 15, 9, 8, 12, 12, 18];
+    const widths = [5, 42, 14, 15, 13, 15, 9, 8, 12, 14, 18];
     widths.forEach((w, idx) => {
       ws.getColumn(baseCol + idx).width = w;
     });
@@ -1359,26 +1968,61 @@ export async function buildSectionHeadIPPWorkbook(
     ws.getCell(ref).font = { name: FONT_NAME, size: 9.5, bold: ref.startsWith('F') };
   });
 
-  // Left Scorecard Table 1: Jan–Jun (Rows 9..33)
+  // Step 1: Write Right Side-by-Side Detail Bands FIRST so exact dynamic cell coordinates
+  // can be wired into Left Scorecard Actual formulas (Spec Modul B & E).
+  const h1Refs = writeDetailBand({
+    ws,
+    startCol: H1_START_COL,
+    semester: 'H1',
+    monthIndices: [1, 2, 3, 4, 5, 6],
+    year,
+    upToMonth: clampedMonth,
+    sectionLabel,
+    shUser,
+    teamUsers,
+    sectionProjects: sectionClosedProjects,
+    manualKPIs,
+    monthlyMap,
+  });
+
+  const h2Refs = writeDetailBand({
+    ws,
+    startCol: H2_START_COL,
+    semester: 'H2',
+    monthIndices: [7, 8, 9, 10, 11, 12],
+    year,
+    upToMonth: clampedMonth,
+    sectionLabel,
+    shUser,
+    teamUsers,
+    sectionProjects: sectionClosedProjects,
+    manualKPIs,
+    monthlyMap,
+  });
+
+  // Step 2: Write Left Scorecard Tables wired directly to H1 & H2 detail Act Performance cells
   writeScorecardBlock(
     ws,
     9,
+    'H1',
     ['Januari', 'Februari', 'Maret', 'April', 'May', 'June'],
     [1, 2, 3, 4, 5, 6],
     monthlyMap,
     clampedMonth,
-    sectionLabel
+    sectionLabel,
+    h1Refs
   );
 
-  // Left Scorecard Table 2: Jul–Des (Rows 35..59)
   writeScorecardBlock(
     ws,
     35,
+    'H2',
     ['Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'],
     [7, 8, 9, 10, 11, 12],
     monthlyMap,
     clampedMonth,
-    sectionLabel
+    sectionLabel,
+    h2Refs
   );
 
   // Pengesahan Block (Rows 62..67)
@@ -1396,39 +2040,6 @@ export async function buildSectionHeadIPPWorkbook(
     };
   });
 
-  // Right Side-by-Side Detail Bands: H1 (AD..AN) and H2 (AQ..BA)
-  writeDetailBand({
-    ws,
-    startCol: H1_START_COL,
-    semester: 'H1',
-    monthNames: ['Januari', 'Feb', 'Maret', 'April', 'May', 'June'],
-    monthIndices: [1, 2, 3, 4, 5, 6],
-    year,
-    upToMonth: clampedMonth,
-    sectionLabel,
-    shUser,
-    teamUsers,
-    sectionProjects: sectionClosedProjects,
-    manualKPIs,
-    monthlyMap,
-  });
-
-  writeDetailBand({
-    ws,
-    startCol: H2_START_COL,
-    semester: 'H2',
-    monthNames: ['Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'],
-    monthIndices: [7, 8, 9, 10, 11, 12],
-    year,
-    upToMonth: clampedMonth,
-    sectionLabel,
-    shUser,
-    teamUsers,
-    sectionProjects: sectionClosedProjects,
-    manualKPIs,
-    monthlyMap,
-  });
-
   const cleanName = shUser.fullName
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, '_')
@@ -1437,6 +2048,7 @@ export async function buildSectionHeadIPPWorkbook(
   const monthUpper = IPP_MONTHS_ID[clampedMonth - 1].slice(0, 3).toUpperCase();
   const filename = `IPP_${cleanNik}_-_${cleanName}_-_PR_-_SECT_HEAD_-_JAN-${monthUpper}_${year}.xlsx`;
 
+  // _SYNERGY_META strictly synced with the exact unified Completed section projects
   writeSynergyMetaSheet(
     wb,
     sectionClosedProjects.map((proj) => {

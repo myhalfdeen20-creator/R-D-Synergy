@@ -619,6 +619,10 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
   let complianceSum = 0;
   let complianceCount = 0;
   const excelStageIndices = project.ippComplianceStageIndices;
+  const hasExplicitStageTargets = Boolean(
+    (project.initialTargetDates && Object.keys(project.initialTargetDates).length > 0) ||
+      (project.targetDates && Object.keys(project.targetDates).length > 0)
+  );
   for (const stageIdx of COMPLIANCE_STAGE_INDICES) {
     if (skippedSteps[stageIdx]) continue;
 
@@ -629,8 +633,8 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
           complianceSum += explicitPt1 === 1 ? 100 : 0;
           complianceCount++;
         } else {
-          const pt1Plan =
-            project.initialTargetDates?.[5] || project.targetDates?.[5] || targetDates[5];
+          const explicitPlan = project.initialTargetDates?.[5] || project.targetDates?.[5];
+          const pt1Plan = explicitPlan || (hasExplicitStageTargets ? '' : targetDates[5]);
           const pt1Actual = actualDates[5];
           if (pt1Plan && pt1Actual) {
             const diff = diffCalendarDays(pt1Plan, pt1Actual);
@@ -668,10 +672,11 @@ export function getProjectKPI(project: Project): ProjectKPIBreakdown {
         complianceSum += explicitIdx === 1 ? 100 : 0;
         complianceCount++;
       } else {
-        const planDate =
-          project.initialTargetDates?.[stageIdx] ||
-          project.targetDates?.[stageIdx] ||
-          targetDates[stageIdx];
+        const explicitPlan =
+          project.initialTargetDates?.[stageIdx] || project.targetDates?.[stageIdx];
+        // Spec Modul D.1: When explicit per-stage SOP targets exist, skip unscheduled stages
+        // without a target date (e.g. g. Evaluasi Produk on Retort projects).
+        const planDate = explicitPlan || (hasExplicitStageTargets ? '' : targetDates[stageIdx]);
         const actDate = actualDates[stageIdx];
         if (planDate && actDate) {
           const diff = diffCalendarDays(planDate, actDate);

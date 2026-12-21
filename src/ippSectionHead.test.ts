@@ -201,3 +201,168 @@ test('detectIPPWorkbookFormat distinguishes standard 5-sheet staff workbook from
   const format = await detectIPPWorkbookFormat(buf as ArrayBuffer);
   assert.equal(format, 'staff');
 });
+
+test('Modul B, D, E UAT: 18 H1 + 23 H2 Project Cost rows export dynamically with live formulas, Date cells, Q4->Q3 Doc fallback, zero formula errors, and full Import round-trip', async () => {
+  const melia = USER_ACCOUNTS.find((u) => u.picKey === 'MELIA')!;
+
+  const projects: Project[] = [
+    makeTestProj('p-jan-1', 'MTPP26-01', 'Proyek Jan Yudi', 'YUDI', '2026-01-18'),
+    makeTestProj('p-jul-1', 'MTPP26-02', 'Proyek Jul Naufal', 'NAUFAL', '2026-07-22'),
+    makeTestProj('p-sep-1', 'MTPP26-03', 'Proyek Sep Melia', 'MELIA', '2026-09-15'),
+    // Hold/Cancel project must NOT appear in 1A Timeline or _SYNERGY_META
+    normalizeProject({
+      ...makeTestProj('p-hold-1', 'MTPP26-MTP-16', 'Proyek Hold Harus Diabaikan', 'YUDI', '2026-01-25'),
+      status: 'Hold/Cancel',
+    }),
+  ];
+
+  // Exact counts from spec: H1 = 18 items (Jan 5, Feb 3, Mar 1, Apr 2, Mei 2, Jun 5),
+  // H2 = 23 items (Jul 4, Ags 3, Sep 4, Okt 5, Nov 6, Des 1) -> Total = 41 items!
+  const costCountsByMonth: Record<string, number> = {
+    Jan: 5,
+    Feb: 3,
+    Mar: 1,
+    Apr: 2,
+    May: 2,
+    Jun: 5,
+    Jul: 4,
+    Aug: 3,
+    Sep: 4,
+    Oct: 5,
+    Nov: 6,
+    Dec: 1,
+  };
+
+  const meliaMonths: EmployeeSupportData = {};
+  for (const [mKey, count] of Object.entries(costCountsByMonth)) {
+    meliaMonths[`2026-${mKey}`] = makeEmptyMonth({
+      sectionHead: {
+        projectCostItems: Array.from({ length: count }, (_, idx) => ({
+          id: `pc-${mKey}-${idx + 1}`,
+          pic: idx % 2 === 0 ? 'YUDI' : 'NAUFAL',
+          // Intentionally include an item starting with "Standar..." to verify parser never breaks prematurely!
+          projectName: idx === 0 && mKey === 'Feb' ? `Standarisasi Kemasan ${mKey}` : `Biaya Trial ${mKey} #${idx + 1}`,
+          budget: 1500000,
+          actualCost: 1250000,
+        })),
+        disciplinaryEntries: [
+          { picKey: 'YUDI', lateCount: 0, absentCount: 0 },
+          { picKey: 'NAUFAL', lateCount: 0, absentCount: 0 },
+          { picKey: 'MELIA', lateCount: 0, absentCount: 0 },
+        ],
+        reportingSkillEntries:
+          mKey === 'Jan' || mKey === 'Jul'
+            ? [{ id: `rep-${mKey}`, title: `Exec Summary ${mKey}`, pic: 'MELIA', periodLabel: mKey, revisions: 0, sistematikaOk: true }]
+            : [],
+        alignmentEntries:
+          mKey === 'Dec'
+            ? [{ id: 'al-dec', label: 'IPP SH', pic: 'MELIA', periodLabel: 'Des', targetDay: '5', actualDay: '' }]
+            : [{ id: `al-${mKey}`, label: 'IPP SH', pic: 'MELIA', periodLabel: mKey, targetDay: '5', actualDay: '5' }],
+      },
+    });
+  }
+
+  const manualKPIs: Record<string, EmployeeSupportData> = {
+    YUDI: {
+      '2026-Mar': makeEmptyMonth({ docScore: 100 }),
+      '2026-Jun': makeEmptyMonth({ docScore: 100 }),
+      '2026-Sep': makeEmptyMonth({ docScore: 95 }),
+      // Q4 (Oct-Dec) intentionally empty -> must fallback to Q3 (95%) via =IF(Q4="",Q3,Q4)
+    },
+    MELIA: meliaMonths,
+  };
+
+  const { workbook, filename } = await buildSectionHeadIPPWorkbook({
+    projects,
+    manualKPIs,
+    shUser: melia,
+    year: '2026',
+    upToMonth: 12,
+    teamUsers: USER_ACCOUNTS,
+    managerName: 'Dyah Ayu Paramitha',
+  });
+
+  const ws = workbook.getWorksheet('SH')!;
+  assert.ok(ws, 'SH worksheet must exist');
+
+  // 1. Verify _SYNERGY_META matches exact Completed count (3, excluding Hold/Cancel)
+  const metaWs = workbook.getWorksheet('_SYNERGY_META')!;
+  let metaRowCount = 0;
+  for (let r = 2; r <= metaWs.rowCount; r++) {
+    if (String(metaWs.getCell(r, 1).value || '').trim()) metaRowCount += 1;
+  }
+  assert.equal(metaRowCount, 3, '_SYNERGY_META must contain only the 3 Completed projects (excluding Hold/Cancel)');
+
+  // 2. Scan formulas & errors across Scorecard (I:Z) and Detail area (AD:BA)
+  let detailFormulaCount = 0;
+  let scorecardFormulaCount = 0;
+  let hasCountIfProductivity = false;
+  let hasQ4FallbackFormula = false;
+  let realDateCellCount = 0;
+  const formulaErrors: string[] = [];
+
+  for (let r = 1; r <= ws.rowCount; r++) {
+    for (let c = 1; c <= 55; c++) {
+      const val = ws.getCell(r, c).value;
+      if (val instanceof Date && c >= 30) {
+        realDateCellCount += 1;
+      }
+      if (val && typeof val === 'object' && 'formula' in val) {
+        const f = String((val as { formula?: string }).formula || '');
+        const res = (val as { result?: unknown }).result;
+        if (typeof res === 'object' && res && 'error' in (res as Record<string, unknown>)) {
+          formulaErrors.push(`${ws.getCell(r, c).address}: ${JSON.stringify(res)}`);
+        }
+        if (c >= 9 && c <= 26) {
+          scorecardFormulaCount += 1;
+          if (f.includes('IF(') && f.includes('=""') && r >= 40 && r <= 60) {
+            hasQ4FallbackFormula = true;
+          }
+        }
+        if (c >= 30 && c <= 53) {
+          detailFormulaCount += 1;
+          if (f.includes('COUNTIF(')) {
+            hasCountIfProductivity = true;
+          }
+        }
+      }
+    }
+  }
+
+  assert.equal(formulaErrors.length, 0, `Zero formula errors allowed, got: ${formulaErrors.join(', ')}`);
+  assert.ok(scorecardFormulaCount >= 200, `Expected >=200 live formulas in Left Scorecard, got ${scorecardFormulaCount}`);
+  assert.ok(detailFormulaCount >= 200, `Expected >=200 live formulas in AD:BA detail tables, got ${detailFormulaCount}`);
+  assert.equal(hasCountIfProductivity, true, '2B. Productivity must use dynamic COUNTIF formula referencing 1A. Timeline');
+  assert.equal(hasQ4FallbackFormula, true, 'H2 Q4 Documentation must have =IF(Q4="",Q3,Q4) fallback formula');
+  assert.ok(realDateCellCount >= 6, `1A Timeline & BP-1A Compliance must export real Excel Date objects (found ${realDateCellCount})`);
+
+  // 3. Also mutate one Project Cost row to Indonesian string "Rp 1.500.000" and blank carried-forward month to test importer hardening!
+  let costHeaderRow = 0;
+  for (let r = 1; r <= ws.rowCount; r++) {
+    if (String(ws.getCell(r, 30).value || '').toUpperCase() === 'NO' && String(ws.getCell(r, 33).value || '').toLowerCase().includes('besaran biaya')) {
+      costHeaderRow = r;
+      break;
+    }
+  }
+  assert.ok(costHeaderRow > 0, 'H1 Project Cost table header must be found dynamically');
+  ws.getCell(costHeaderRow + 2, 33).value = 'Rp 1.500.000';
+  ws.getCell(costHeaderRow + 2, 34).value = ''; // blank carried-forward month label
+  ws.getCell(costHeaderRow + 2, 35).value = 'Rp 1.250.000';
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const parsed = await parseSectionHeadIPPWorkbook(buffer as ArrayBuffer, {
+    fileName: filename,
+    fallbackPicKey: 'MELIA',
+    fallbackSection: 'MTPP',
+    fallbackYear: '2026',
+    teamUsers: USER_ACCOUNTS,
+  });
+
+  // All 18 H1 + 23 H2 = 41 Project Cost items must round-trip with ZERO truncation!
+  assert.equal(parsed.projectCostCount, 41, `All 41 Project Cost items (18 H1 + 23 H2) must parse cleanly, got ${parsed.projectCostCount}`);
+  assert.equal(parsed.months['Jan'].sectionHead?.projectCostItems?.[1]?.budget, 1500000);
+  assert.equal(parsed.months['Jan'].sectionHead?.projectCostItems?.[1]?.actualCost, 1250000);
+  assert.equal(parsed.months['Feb'].sectionHead?.projectCostItems?.[0]?.projectName, 'Standarisasi Kemasan Feb');
+  assert.equal(parsed.months['Oct'].sectionHead?.docScoreOverride, 95, 'Q4 Oct must inherit Q3 95% via fallback');
+});
+
