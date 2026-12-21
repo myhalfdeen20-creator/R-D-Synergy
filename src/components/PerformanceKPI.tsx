@@ -1,8 +1,13 @@
 import React, { useMemo, useEffect, useRef, useState, useCallback } from 'react';
 import { ChevronLeft, ChevronRight, Layers, RotateCcw, Upload } from 'lucide-react';
-import { Project, EmployeeSupportData, UserAccount } from '../types';
+import { Project, EmployeeSupportData, Section, UserAccount } from '../types';
 import { buildCumulativeMonthlyKPI, cn, getMasterPICs, getWibDateParts, MONTHS } from '../utils';
-import { formatEmployeeLabel, getUserByPicKey } from '../auth/users';
+import {
+  filterEmployeesBySection,
+  formatEmployeeLabelWithSection,
+  getEmployeeSectionOptions,
+  getUserByPicKey,
+} from '../auth/users';
 import { isSectionHeadUser } from '../sectionHeadKpi';
 import { isImpStaffUser } from '../impStaffKpi';
 import { resolveEffectiveKPIProjects } from '../ippReconcile';
@@ -181,12 +186,30 @@ export function PerformanceKPI({
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const [isScrolledX, setIsScrolledX] = useState(false);
 
-  const employees = useMemo(
+  const allEmployees = useMemo(
     () =>
       allowedEmployees && allowedEmployees.length > 0
         ? allowedEmployees
         : getMasterPICs(projects),
     [allowedEmployees, projects]
+  );
+
+  const sectionOptions = useMemo(
+    () => getEmployeeSectionOptions(allEmployees, teamUsers),
+    [allEmployees, teamUsers]
+  );
+  const showSectionFilter = sectionOptions.length > 2;
+  const [sectionFilter, setSectionFilter] = useState<Section>('All');
+
+  const activeSectionFilter: Section =
+    showSectionFilter && sectionOptions.includes(sectionFilter) ? sectionFilter : 'All';
+
+  const employees = useMemo(
+    () =>
+      showSectionFilter
+        ? filterEmployeesBySection(allEmployees, activeSectionFilter, teamUsers)
+        : allEmployees,
+    [showSectionFilter, allEmployees, activeSectionFilter, teamUsers]
   );
 
   const smartDefaultEmployee = useMemo(
@@ -196,8 +219,9 @@ export function PerformanceKPI({
         projects,
         manualKPIs,
         selectedYear,
+        currentSection: activeSectionFilter,
       }),
-    [employees, projects, manualKPIs, selectedYear]
+    [employees, projects, manualKPIs, selectedYear, activeSectionFilter]
   );
 
   const visibleMonths = KPI_PERIOD_MONTHS[periodRange];
@@ -207,6 +231,20 @@ export function PerformanceKPI({
       onSelectEmployee(smartDefaultEmployee || employees[0]);
     }
   }, [employees, selectedEmployee, smartDefaultEmployee, onSelectEmployee]);
+
+  const handleSectionFilterChange = (nextSection: Section) => {
+    setSectionFilter(nextSection);
+    const nextEmployees = filterEmployeesBySection(allEmployees, nextSection, teamUsers);
+    if (nextEmployees.length === 0) return;
+    const nextDefault = selectDefaultEmployeeWithData({
+      employees: nextEmployees,
+      projects,
+      manualKPIs,
+      selectedYear,
+      currentSection: nextSection,
+    });
+    onSelectEmployee(nextDefault || nextEmployees[0]);
+  };
 
   const activeEmployee =
     selectedEmployee && employees.includes(selectedEmployee)
@@ -320,10 +358,10 @@ export function PerformanceKPI({
             </div>
           </div>
 
-          {/* Right Controls (Employee Selector + Export IPP — visible on both Mobile & Desktop) */}
-          <div className="flex items-center justify-between md:justify-end gap-2.5 py-2 md:py-0">
+          {/* Right Controls (Section + Employee Selector + Import/Export — responsive 2-row on mobile, single row on desktop) */}
+          <div className="flex flex-col md:flex-row md:items-center md:justify-end gap-2 py-2 md:py-0">
             <span
-              className="text-xs text-slate-500 hidden xl:inline tabular-nums"
+              className="text-xs text-slate-500 hidden 2xl:inline tabular-nums shrink-0"
               title={
                 isActiveSectionHead
                   ? 'Skor Section Head dihitung kumulatif per semester (Jan–Jun & Jul–Des, reset Juli)'
@@ -335,79 +373,163 @@ export function PerformanceKPI({
                 : 'Kumulatif YTD s.d. bulan terkait'}{' '}
               · {selectedYear === 'All' ? 'Semua Tahun' : `Tahun ${selectedYear}`}
             </span>
-            <div className="flex items-center gap-2 min-w-0 flex-1 md:flex-initial">
-              <label
-                htmlFor="kpi-employee-select"
-                className="text-xs font-medium text-slate-500 shrink-0"
-              >
-                PIC
-              </label>
-              {employees.length <= 1 ? (
-                <div
-                  id="kpi-employee-select"
-                  className="px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50/70 truncate"
-                >
-                  {activeEmployee ? formatEmployeeLabel(activeEmployee, teamUsers) : '—'}
+
+            {/* Row 1 on mobile / inline on md+: Section filter + mobile Import/Export */}
+            <div className="flex items-center justify-between md:justify-end gap-2 min-w-0">
+              {showSectionFilter && (
+                <div className="flex items-center gap-1.5 min-w-0 flex-1 md:flex-initial shrink-0">
+                  <label
+                    htmlFor="kpi-section-filter"
+                    className="hidden sm:inline text-xs font-medium text-slate-500 shrink-0"
+                  >
+                    Section
+                  </label>
+                  <select
+                    id="kpi-section-filter"
+                    data-testid="kpi-section-filter"
+                    aria-label="Filter Section KPI"
+                    value={activeSectionFilter}
+                    onChange={(e) => handleSectionFilterChange(e.target.value as Section)}
+                    className="w-full md:w-auto px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-700 bg-white hover:border-slate-300 focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer"
+                  >
+                    {sectionOptions.map((sec) => (
+                      <option key={sec} value={sec}>
+                        {sec === 'All' ? 'Semua Section' : `Section ${sec}`}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              ) : (
-                <select
-                  id="kpi-employee-select"
-                  value={activeEmployee}
-                  onChange={(e) => onSelectEmployee(e.target.value)}
-                  className="min-w-0 flex-1 md:flex-initial max-w-full px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-700 bg-white hover:border-slate-300 focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer"
+              )}
+
+              <div className="flex md:hidden items-center gap-1.5 shrink-0">
+                {onOpenIPPImport && (
+                  <button
+                    type="button"
+                    onClick={onOpenIPPImport}
+                    data-testid="kpi-toolbar-import-ipp-mobile"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:border-slate-300 text-xs font-semibold text-slate-700 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#D9232E]" />
+                    <span>Import</span>
+                  </button>
+                )}
+                {(onOpenIPPExport || onExport) && (
+                  <ExportDropdown
+                    label="Export KPI"
+                    mobileLabel="Export"
+                    testId="kpi-toolbar-export-mobile"
+                    isExporting={isExporting}
+                    items={[
+                      ...(onOpenIPPExport || onExport
+                        ? [
+                            {
+                              id: 'kpi-excel-m',
+                              label: 'Export IPP KPI (Excel)',
+                              description: 'Template IPP bulanan & tahunan',
+                              icon: 'excel',
+                              onClick: () =>
+                                onOpenIPPExport ? onOpenIPPExport() : onExport?.('excel'),
+                            } as ExportDropdownItem,
+                          ]
+                        : []),
+                      ...(onExport
+                        ? [
+                            {
+                              id: 'kpi-pdf-m',
+                              label: 'Export KPI (PDF)',
+                              description: 'Ringkasan skor karyawan aktif',
+                              icon: 'pdf',
+                              onClick: () => onExport('pdf'),
+                            } as ExportDropdownItem,
+                          ]
+                        : []),
+                    ]}
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Row 2 on mobile / inline on md+: Full-width PIC selector + desktop Import/Export */}
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 md:flex-initial">
+                <label
+                  htmlFor="kpi-employee-select"
+                  className="text-xs font-medium text-slate-500 shrink-0"
                 >
-                  {employees.map((emp) => (
-                    <option key={emp} value={emp}>
-                      {formatEmployeeLabel(emp, teamUsers)}
-                    </option>
-                  ))}
-                </select>
-              )}
-              {onOpenIPPImport && (
-                <button
-                  type="button"
-                  onClick={onOpenIPPImport}
-                  data-testid="kpi-toolbar-import-ipp"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:border-slate-300 text-xs font-semibold text-slate-700 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  <Upload className="w-3.5 h-3.5 text-[#D9232E]" />
-                  <span className="hidden sm:inline">Import IPP</span>
-                  <span className="sm:hidden">Import</span>
-                </button>
-              )}
-              {(onOpenIPPExport || onExport) && (
-                <ExportDropdown
-                  label="Export KPI"
-                  mobileLabel="Export"
-                  testId="kpi-toolbar-export"
-                  isExporting={isExporting}
-                  items={[
-                    ...(onOpenIPPExport || onExport
-                      ? [
-                          {
-                            id: 'kpi-excel',
-                            label: 'Export IPP KPI (Excel)',
-                            description: 'Template IPP bulanan & tahunan',
-                            icon: 'excel',
-                            onClick: () =>
-                              onOpenIPPExport ? onOpenIPPExport() : onExport?.('excel'),
-                          } as ExportDropdownItem,
-                        ]
-                      : []),
-                    ...(onExport
-                      ? [
-                          {
-                            id: 'kpi-pdf',
-                            label: 'Export KPI (PDF)',
-                            description: 'Ringkasan skor karyawan aktif',
-                            icon: 'pdf',
-                            onClick: () => onExport('pdf'),
-                          } as ExportDropdownItem,
-                        ]
-                      : []),
-                  ]}
-                />
-              )}
+                  PIC
+                </label>
+                {employees.length <= 1 ? (
+                  <div
+                    id="kpi-employee-select"
+                    className="w-full md:w-auto px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50/70 truncate"
+                  >
+                    {activeEmployee
+                      ? formatEmployeeLabelWithSection(activeEmployee, teamUsers)
+                      : '—'}
+                  </div>
+                ) : (
+                  <select
+                    id="kpi-employee-select"
+                    data-testid="kpi-employee-select"
+                    value={activeEmployee}
+                    onChange={(e) => onSelectEmployee(e.target.value)}
+                    className="w-full md:w-auto min-w-0 max-w-full md:max-w-[230px] px-3 py-1.5 border border-slate-200/80 rounded-lg text-xs font-medium text-slate-700 bg-white hover:border-slate-300 focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer truncate"
+                  >
+                    {employees.map((emp) => (
+                      <option key={emp} value={emp}>
+                        {formatEmployeeLabelWithSection(emp, teamUsers)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="hidden md:flex items-center gap-2 shrink-0">
+                {onOpenIPPImport && (
+                  <button
+                    type="button"
+                    onClick={onOpenIPPImport}
+                    data-testid="kpi-toolbar-import-ipp"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:border-slate-300 text-xs font-semibold text-slate-700 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#D9232E]" />
+                    <span>Import IPP</span>
+                  </button>
+                )}
+                {(onOpenIPPExport || onExport) && (
+                  <ExportDropdown
+                    label="Export KPI"
+                    mobileLabel="Export"
+                    testId="kpi-toolbar-export"
+                    isExporting={isExporting}
+                    items={[
+                      ...(onOpenIPPExport || onExport
+                        ? [
+                            {
+                              id: 'kpi-excel',
+                              label: 'Export IPP KPI (Excel)',
+                              description: 'Template IPP bulanan & tahunan',
+                              icon: 'excel',
+                              onClick: () =>
+                                onOpenIPPExport ? onOpenIPPExport() : onExport?.('excel'),
+                            } as ExportDropdownItem,
+                          ]
+                        : []),
+                      ...(onExport
+                        ? [
+                            {
+                              id: 'kpi-pdf',
+                              label: 'Export KPI (PDF)',
+                              description: 'Ringkasan skor karyawan aktif',
+                              icon: 'pdf',
+                              onClick: () => onExport('pdf'),
+                            } as ExportDropdownItem,
+                          ]
+                        : []),
+                    ]}
+                  />
+                )}
+              </div>
             </div>
           </div>
         </div>

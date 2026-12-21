@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowRightLeft,
   CheckCircle2,
+  History,
   KeyRound,
   Pencil,
   Plus,
@@ -14,7 +15,15 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { PicProjectCounts, Project, Role, Section, UserAccount, WorkSection } from '../types';
+import {
+  ActivityLogEntry,
+  PicProjectCounts,
+  Project,
+  Role,
+  Section,
+  UserAccount,
+  WorkSection,
+} from '../types';
 import {
   SECTION_LABELS,
   WORK_SECTIONS,
@@ -25,18 +34,21 @@ import {
   isUserActive,
   normalizeInitials,
   normalizePicKey,
+  normalizeWhatsappNumber,
   suggestUniquePicKey,
   suggestUniqueUsername,
   validateTeamMemberInput,
 } from '../auth/users';
 import { cn, extractPICs, getEffectiveProjectStatus, getWibTodayISO } from '../utils';
 import { useIsDesktop } from '../hooks/useIsDesktop';
+import { ActivityLogPanel } from './ActivityLogPanel';
 
 interface TeamManagementProps {
   users: UserAccount[];
   allProjects: Project[];
   allYearsPicCounts?: Record<string, PicProjectCounts> | null;
   onFetchPicCounts?: (picKey: string) => Promise<PicProjectCounts>;
+  onFetchActivityLogs?: (limit?: number) => Promise<ActivityLogEntry[]>;
   selectedYear?: string;
   currentUserId: string;
   onSaveUsers: (nextUsers: UserAccount[]) => Promise<void> | void;
@@ -46,6 +58,8 @@ interface TeamManagementProps {
     targetPicKey?: string;
     reason?: string;
   }) => Promise<{ updatedCount: number; skippedClosedCount: number }>;
+  showDefaultPasswordSecretWarning?: boolean;
+  onDismissDefaultPasswordSecretWarning?: () => void;
 }
 
 const ROLES: Role[] = ['PIC / Staff', 'Section Head', 'Admin R&D', 'Manager R&D'];
@@ -55,13 +69,17 @@ export function TeamManagement({
   allProjects,
   allYearsPicCounts,
   onFetchPicCounts,
+  onFetchActivityLogs,
   selectedYear,
   currentUserId,
   onSaveUsers,
   onResetUserPassword,
   onDeactivateWithHandover,
+  showDefaultPasswordSecretWarning = false,
+  onDismissDefaultPasswordSecretWarning,
 }: TeamManagementProps) {
   const isDesktop = useIsDesktop();
+  const [activeSubTab, setActiveSubTab] = useState<'directory' | 'activity'>('directory');
   const [search, setSearch] = useState('');
   const [sectionFilter, setSectionFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -87,6 +105,7 @@ export function TeamManagement({
   const [formNik, setFormNik] = useState('');
   const [formTitle, setFormTitle] = useState('');
   const [formEmail, setFormEmail] = useState('');
+  const [formWhatsapp, setFormWhatsapp] = useState('');
   const [formError, setFormError] = useState('');
   const [isSavingMember, setIsSavingMember] = useState(false);
 
@@ -200,7 +219,8 @@ export function TeamManagement({
         u.title.toLowerCase().includes(q) ||
         u.role.toLowerCase().includes(q) ||
         u.section.toLowerCase().includes(q) ||
-        (u.email || '').toLowerCase().includes(q)
+        (u.email || '').toLowerCase().includes(q) ||
+        (u.whatsappNumber || '').toLowerCase().includes(q)
       );
     });
   }, [users, search, sectionFilter, statusFilter]);
@@ -268,6 +288,7 @@ export function TeamManagement({
     setFormNik('');
     setFormTitle('');
     setFormEmail('');
+    setFormWhatsapp('');
     setFormError('');
     setIsFormOpen(true);
   };
@@ -284,6 +305,7 @@ export function TeamManagement({
     setFormNik(user.nik || '');
     setFormTitle(user.title);
     setFormEmail(user.email || '');
+    setFormWhatsapp(user.whatsappNumber || '');
     setFormError('');
     setIsFormOpen(true);
     ensurePicAllYearsCounts(user.picKey);
@@ -332,6 +354,7 @@ export function TeamManagement({
     const cleanName = formFullName.trim();
     const cleanNik = formNik.trim() || undefined;
     const cleanEmail = formEmail.trim() || undefined;
+    const cleanWhatsapp = normalizeWhatsappNumber(formWhatsapp);
     const cleanTitle = formTitle.trim() || defaultTitle;
     const cleanInitials = normalizeInitials(formInitials) || generateInitials(cleanName);
 
@@ -351,6 +374,7 @@ export function TeamManagement({
                 title: cleanTitle,
                 initials: cleanInitials,
                 email: cleanEmail,
+                whatsappNumber: cleanWhatsapp,
               }
             : u
         );
@@ -372,6 +396,7 @@ export function TeamManagement({
           title: cleanTitle,
           initials: cleanInitials,
           email: cleanEmail,
+          whatsappNumber: cleanWhatsapp,
           status: 'active',
           joinedAt: getWibTodayISO(),
           mustChangePassword: true,
@@ -543,142 +568,228 @@ export function TeamManagement({
       {/* Compact Flush Workspace Bar (Matches Projects Hub & Performance KPI) */}
       <div className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0">
         <div className="w-full">
-          {/* Top Row: Compact Summary + Search, Status & Primary CTA (No redundant H1 title) */}
+          {/* Top Row: Compact Sub-View Toggle + Summary + Search/CTA */}
           <div className="py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <div className="flex items-center gap-2 flex-wrap min-w-0 text-xs text-slate-500 tabular-nums">
-                <span>
-                  <strong className="font-semibold text-slate-900">{summary.active}</strong> anggota
-                  aktif
-                </span>
-                {summary.inactive > 0 && (
-                  <>
-                    <span className="text-slate-300" aria-hidden="true">
-                      ·
-                    </span>
-                    <span>{summary.inactive} nonaktif</span>
-                  </>
-                )}
-                <span className="hidden sm:inline text-slate-300" aria-hidden="true">
-                  ·
-                </span>
-                <span className="hidden sm:inline">
-                  {summary.activeManagers + summary.activeHeads} pimpinan
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={openAddModal}
-                className="sm:hidden inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                Tambah
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 sm:flex-none sm:w-64 min-w-0">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  aria-label="Cari anggota tim"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Cari nama, PIC, NIK, atau email..."
-                  className="w-full pl-8 pr-3 py-1.5 bg-[#F7F8FA] border border-slate-200/80 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
-                />
-              </div>
-
-              <div
-                role="group"
-                aria-label="Filter status anggota"
-                className="inline-flex bg-slate-100/90 p-0.5 rounded-lg shrink-0"
-              >
-                {(
-                  [
-                    { id: 'all', label: 'Semua' },
-                    { id: 'active', label: 'Aktif' },
-                    { id: 'inactive', label: 'Nonaktif' },
-                  ] as const
-                ).map((opt) => (
+            <div className="flex items-center justify-between gap-3 min-w-0 flex-wrap">
+              {onFetchActivityLogs && (
+                <div
+                  role="tablist"
+                  aria-label="Sub-menu Tim dan Akun"
+                  className="inline-flex items-center gap-1 bg-[#F3F4F8] p-0.5 rounded-lg shrink-0"
+                >
                   <button
-                    key={opt.id}
                     type="button"
-                    aria-pressed={statusFilter === opt.id}
-                    onClick={() => setStatusFilter(opt.id)}
+                    role="tab"
+                    data-testid="team-tab-directory"
+                    aria-selected={activeSubTab === 'directory'}
+                    onClick={() => setActiveSubTab('directory')}
                     className={cn(
-                      'px-2 sm:px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer',
-                      statusFilter === opt.id
-                        ? 'bg-white text-slate-900 font-semibold shadow-2xs'
-                        : 'text-slate-500 hover:text-slate-800'
+                      'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer whitespace-nowrap',
+                      activeSubTab === 'directory'
+                        ? 'bg-white text-[#B91C26] shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
                     )}
                   >
-                    {opt.label}
+                    <Users className="w-3.5 h-3.5" />
+                    Direktori Tim
                   </button>
-                ))}
-              </div>
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="team-tab-activity"
+                    aria-selected={activeSubTab === 'activity'}
+                    onClick={() => setActiveSubTab('activity')}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer whitespace-nowrap',
+                      activeSubTab === 'activity'
+                        ? 'bg-white text-[#B91C26] shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    )}
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    Riwayat Aktivitas
+                  </button>
+                </div>
+              )}
 
-              <button
-                type="button"
-                onClick={openAddModal}
-                className="hidden sm:inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                Tambah Anggota
-              </button>
+              {activeSubTab === 'directory' && (
+                <div className="flex items-center gap-2 flex-wrap min-w-0 text-xs text-slate-500 tabular-nums">
+                  <span>
+                    <strong className="font-semibold text-slate-900">{summary.active}</strong> anggota
+                    aktif
+                  </span>
+                  {summary.inactive > 0 && (
+                    <>
+                      <span className="text-slate-300" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>{summary.inactive} nonaktif</span>
+                    </>
+                  )}
+                  <span className="hidden sm:inline text-slate-300" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="hidden sm:inline">
+                    {summary.activeManagers + summary.activeHeads} pimpinan
+                  </span>
+                </div>
+              )}
+
+              {activeSubTab === 'directory' && (
+                <button
+                  type="button"
+                  onClick={openAddModal}
+                  className="sm:hidden inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  Tambah
+                </button>
+              )}
             </div>
+
+            {activeSubTab === 'directory' && (
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 sm:flex-none sm:w-64 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    aria-label="Cari anggota tim"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Cari nama, PIC, NIK, WA, atau email..."
+                    className="w-full pl-8 pr-3 py-1.5 bg-[#F7F8FA] border border-slate-200/80 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
+                  />
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Filter status anggota"
+                  className="inline-flex bg-slate-100/90 p-0.5 rounded-lg shrink-0"
+                >
+                  {(
+                    [
+                      { id: 'all', label: 'Semua' },
+                      { id: 'active', label: 'Aktif' },
+                      { id: 'inactive', label: 'Nonaktif' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={statusFilter === opt.id}
+                      onClick={() => setStatusFilter(opt.id)}
+                      className={cn(
+                        'px-2 sm:px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer',
+                        statusFilter === opt.id
+                          ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-800'
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={openAddModal}
+                  className="hidden sm:inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  Tambah Anggota
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Bottom Row: Clean Horizontal Section Filter Tabs */}
-          <div className="relative border-t border-slate-100">
-            <div
-              role="tablist"
-              aria-label="Filter section tim"
-              className="flex items-center gap-4 sm:gap-5 overflow-x-auto pr-7 lg:pr-0"
-            >
-              {sectionTabs.map((tab) => {
-                const isSelected = sectionFilter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => setSectionFilter(tab.id)}
-                    className={cn(
-                      'relative py-2.5 text-xs transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer',
-                      isSelected
-                        ? 'font-semibold text-slate-900'
-                        : 'font-medium text-slate-500 hover:text-slate-800'
-                    )}
-                  >
-                    <span>{tab.label}</span>
-                    <span
-                      className={cn('ml-1', isSelected ? 'text-[#D9232E]' : 'text-slate-400')}
+          {activeSubTab === 'directory' && (
+            <div className="relative border-t border-slate-100">
+              <div
+                role="tablist"
+                aria-label="Filter section tim"
+                className="flex items-center gap-4 sm:gap-5 overflow-x-auto pr-7 lg:pr-0"
+              >
+                {sectionTabs.map((tab) => {
+                  const isSelected = sectionFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      onClick={() => setSectionFilter(tab.id)}
+                      className={cn(
+                        'relative py-2.5 text-xs transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer',
+                        isSelected
+                          ? 'font-semibold text-slate-900'
+                          : 'font-medium text-slate-500 hover:text-slate-800'
+                      )}
                     >
-                      ({tab.count})
-                    </span>
-                    {isSelected && (
+                      <span>{tab.label}</span>
                       <span
-                        aria-hidden="true"
-                        className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D9232E] rounded-full"
-                      />
-                    )}
-                  </button>
-                );
-              })}
+                        className={cn('ml-1', isSelected ? 'text-[#D9232E]' : 'text-slate-400')}
+                      >
+                        ({tab.count})
+                      </span>
+                      {isSelected && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-x-0 bottom-0 h-[2px] bg-[#D9232E] rounded-full"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <div
+                aria-hidden="true"
+                className="md:hidden pointer-events-none absolute right-0 top-0 bottom-0 w-7 bg-gradient-to-l from-white via-white/85 to-transparent"
+              />
             </div>
-            <div
-              aria-hidden="true"
-              className="md:hidden pointer-events-none absolute right-0 top-0 bottom-0 w-7 bg-gradient-to-l from-white via-white/85 to-transparent"
-            />
-          </div>
+          )}
         </div>
       </div>
 
       {/* Scrollable Main Content (Full-Width Workspace) */}
       <div className="flex-1 overflow-y-auto min-h-0 px-4 sm:px-6 py-4 sm:py-5">
         <div className="w-full space-y-4">
+          {activeSubTab === 'activity' && onFetchActivityLogs ? (
+            <ActivityLogPanel
+              onFetchLogs={onFetchActivityLogs}
+              readOnlyNotice={true}
+            />
+          ) : (
+            <>
+          {showDefaultPasswordSecretWarning && (
+            <div
+              role="status"
+              data-testid="default-password-secret-warning"
+              className="px-3.5 py-2.5 rounded-xl border border-amber-200 bg-amber-50/90 text-amber-900 text-xs flex items-start justify-between gap-3"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">
+                  <strong>Pengaturan Produksi:</strong> Secret{' '}
+                  <code className="px-1 py-0.5 rounded bg-amber-100 font-mono text-[11px]">
+                    DEFAULT_USER_PASSWORD
+                  </code>{' '}
+                  belum dikonfigurasi di server. Atur melalui Cloudflare Secrets agar akun baru atau reset tidak memakai kata sandi bawaan.
+                </span>
+              </div>
+              {onDismissDefaultPasswordSecretWarning && (
+                <button
+                  type="button"
+                  aria-label="Tutup peringatan pengaturan produksi"
+                  onClick={onDismissDefaultPasswordSecretWarning}
+                  className="text-amber-700 hover:text-amber-950 shrink-0 p-0.5 rounded cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Inline Feedback Banner */}
           {bannerMessage && (
             <div
@@ -818,6 +929,16 @@ export function TeamManagement({
                                         ·
                                       </span>
                                       <span>{member.email || 'Email belum diatur'}</span>
+                                      {member.whatsappNumber && (
+                                        <>
+                                          <span aria-hidden="true" className="mx-1 text-slate-300">
+                                            ·
+                                          </span>
+                                          <span className="text-emerald-700 font-mono">
+                                            WA +{member.whatsappNumber}
+                                          </span>
+                                        </>
+                                      )}
                                     </p>
                                   </div>
                                 </div>
@@ -1066,7 +1187,11 @@ export function TeamManagement({
                               <span aria-hidden="true" className="mx-1 text-slate-300">
                                 ·
                               </span>
-                              <span>{member.email || 'Email belum diatur'}</span>
+                              <span>
+                                {member.whatsappNumber
+                                  ? `WA +${member.whatsappNumber}`
+                                  : member.email || 'Email belum diatur'}
+                              </span>
                             </span>
                             <span className="shrink-0">
                               <strong
@@ -1151,6 +1276,8 @@ export function TeamManagement({
                 </section>
               ))}
             </div>
+          )}
+            </>
           )}
         </div>
       </div>
@@ -1392,21 +1519,44 @@ export function TeamManagement({
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="member-email"
-                  className="block text-[11px] font-semibold text-slate-600 mb-1"
-                >
-                  Email Kantor (Opsional)
-                </label>
-                <input
-                  id="member-email"
-                  type="email"
-                  value={formEmail}
-                  onChange={(e) => setFormEmail(e.target.value)}
-                  placeholder="nama@perusahaan.co.id"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label
+                    htmlFor="member-email"
+                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    Email Kantor (Opsional)
+                  </label>
+                  <input
+                    id="member-email"
+                    type="email"
+                    value={formEmail}
+                    onChange={(e) => setFormEmail(e.target.value)}
+                    placeholder="nama@perusahaan.co.id"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="member-whatsapp"
+                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    Nomor WhatsApp (Opsional)
+                  </label>
+                  <input
+                    id="member-whatsapp"
+                    type="tel"
+                    inputMode="tel"
+                    value={formWhatsapp}
+                    onChange={(e) => setFormWhatsapp(e.target.value)}
+                    placeholder="0812-3456-7890"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
+                  />
+                  <p className="text-[10.5px] text-slate-400 mt-1">
+                    Otomatis diubah ke format 62… untuk pengingat WA mingguan.
+                  </p>
+                </div>
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">

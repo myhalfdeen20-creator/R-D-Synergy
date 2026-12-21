@@ -4,7 +4,7 @@ export type WorkSection = Exclude<Section, 'All'>;
 export type Complexity = 'Heavy' | 'Medium' | 'Easy';
 export type Status = 'Completed' | 'On-Going' | 'Hold/Cancel' | 'Overdue';
 export type AccountStatus = 'active' | 'inactive';
-export type AppView = 'dashboard' | 'tracker' | 'kpi' | 'support' | 'team';
+export type AppView = 'dashboard' | 'tracker' | 'kpi' | 'support' | 'team' | 'system';
 
 export interface UserAccount {
   id: string;
@@ -17,6 +17,7 @@ export interface UserAccount {
   initials: string;
   nik?: string;
   email?: string;
+  whatsappNumber?: string;
   status?: AccountStatus;
   resignedAt?: string;
   joinedAt?: string;
@@ -33,7 +34,42 @@ export interface UserPermissions {
   canEditBehaviorScore: boolean;
   canManageYears: boolean;
   canManageTeam: boolean;
+  canManageSystem: boolean;
+  canViewActivityLog: boolean;
   canExportBackupJSON: boolean;
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  actionType: string;
+  actorUserId: string;
+  actorName: string;
+  year?: string;
+  section?: string;
+  summary: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface WaReminderAckInfo {
+  weekKey: string;
+  sentAt: string;
+  sentBy: string;
+  note?: string;
+}
+
+export interface SystemHealthStatus {
+  ok: boolean;
+  engine: 'cloudflare-d1';
+  dbLatencyMs: number;
+  databaseBytes: number;
+  storageLimitBytes: number;
+  totalProjects: number;
+  totalKpiDocs: number;
+  activeUsers: number;
+  inactiveUsers: number;
+  defaultPasswordConfigured: boolean;
+  waReminderAck: WaReminderAckInfo | null;
+  checkedAt: string;
 }
 
 export interface HandoverResult {

@@ -30,8 +30,10 @@ import {
   estimateYearStorageBytes,
   filterProjectsByYear,
   formatBytes,
+  getWibTodayISO,
   parseYearlyBackup,
 } from '../utils';
+import { getBackupAgeStatus } from '../utils/whatsappReminder';
 
 interface YearDataModalProps {
   isOpen: boolean;
@@ -95,7 +97,7 @@ export function YearDataModal({
   onDownloadYearlyJSON,
   onRestoreBackup,
 }: YearDataModalProps) {
-  const canDeletePopulatedYear = currentRole === 'Manager R&D';
+  const canDeletePopulatedYear = currentRole === 'Manager R&D' || currentRole === 'Admin R&D';
   const isSectionScoped = sectionScope !== 'All';
 
   const nextSuggestedYear = useMemo(() => {
@@ -291,6 +293,20 @@ export function YearDataModal({
       kpiMonthEntryCount: matched.kpiEntryCount,
     };
   }, [exportTargetYear, yearCards]);
+
+  const todayISO = getWibTodayISO();
+  const activeBackupReminder = useMemo(() => {
+    const targetCard =
+      yearCards.find((c) => c.year === selectedYear) ||
+      yearCards.find((c) => c.year === exportTargetYear);
+    if (!targetCard || targetCard.isEmpty) return null;
+    const age = getBackupAgeStatus(targetCard.lastBackup, todayISO, 30);
+    if (age.status === 'fresh') return null;
+    return {
+      year: targetCard.year,
+      ...age,
+    };
+  }, [yearCards, selectedYear, exportTargetYear, todayISO]);
 
   if (!isOpen) return null;
 
@@ -579,7 +595,7 @@ export function YearDataModal({
               </div>
               {!canDeletePopulatedYear && (
                 <span className="text-[11px] text-slate-400">
-                  Hapus tahun berisi data khusus Manager R&amp;D
+                  Hapus tahun berisi data khusus Manager R&amp;D atau Admin R&amp;D
                 </span>
               )}
             </div>
@@ -599,6 +615,7 @@ export function YearDataModal({
                   const isActive = selectedYear === year;
                   const isPendingDelete = pendingDeleteYear === year;
                   const formattedBackup = formatBackupTimestamp(lastBackup);
+                  const backupAge = getBackupAgeStatus(lastBackup, todayISO, 30);
                   return (
                     <div
                       key={year}
@@ -636,9 +653,15 @@ export function YearDataModal({
                         </p>
                         <p className="text-[10px] mt-1">
                           {formattedBackup ? (
-                            <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                              <CheckCircle2 className="w-3 h-3" /> Backup terakhir: {formattedBackup}
-                            </span>
+                            backupAge.status === 'stale' ? (
+                              <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
+                                <AlertTriangle className="w-3 h-3" /> Backup: {formattedBackup} ({backupAge.daysSince} hari lalu)
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                                <CheckCircle2 className="w-3 h-3" /> Backup terakhir: {formattedBackup}
+                              </span>
+                            )
                           ) : isEmpty ? (
                             <span className="text-slate-400">Periode kosong</span>
                           ) : (
@@ -793,7 +816,7 @@ export function YearDataModal({
             ) : (
               <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
                 Penambahan dan penghapusan tahun hanya dapat dilakukan oleh{' '}
-                <strong>Manager R&amp;D</strong>.
+                <strong>Manager R&amp;D</strong> atau <strong>Admin R&amp;D</strong>.
               </p>
             )}
 
@@ -819,6 +842,33 @@ export function YearDataModal({
               <FileJson className="w-4 h-4 text-emerald-600" />
               <h3 className="text-sm font-bold text-slate-800">Simpan Backup JSON per Tahun</h3>
             </div>
+            {activeBackupReminder && (
+              <div
+                data-testid="backup-stale-reminder"
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-900"
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span className="leading-snug">
+                    <strong>Pengingat Backup Berkala:</strong> Tahun{' '}
+                    <strong>{activeBackupReminder.year}</strong>{' '}
+                    {activeBackupReminder.status === 'never'
+                      ? 'belum pernah di-backup ke JSON.'
+                      : `terakhir di-backup ${activeBackupReminder.daysSince} hari lalu (> 30 hari).`}{' '}
+                    Simpan salinan JSON sebagai arsip aman.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={isDownloading}
+                  onClick={() => handleDownloadClick(activeBackupReminder.year)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-[11px] font-semibold transition-colors shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  Simpan Backup Sekarang
+                </button>
+              </div>
+            )}
             <p className="text-xs text-slate-500">
               Unduh arsip lengkap (daftar proyek + Support Data KPI) khusus untuk tahun yang dipilih
               sebagai file JSON.
@@ -899,7 +949,7 @@ export function YearDataModal({
               {!canDeletePopulatedYear ? (
                 <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
                   Fitur Restore / Import JSON hanya tersedia untuk <strong>Manager R&amp;D</strong>{' '}
-                  agar data seluruh section tetap terjaga.
+                  atau <strong>Admin R&amp;D</strong> agar data seluruh section tetap terjaga.
                 </div>
               ) : (
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">

@@ -5,6 +5,7 @@ import {
   UserCheck,
   Database,
   Users,
+  ShieldCheck,
 } from 'lucide-react';
 import { AppView } from '../types';
 import { cn } from '../utils';
@@ -12,12 +13,14 @@ import { cn } from '../utils';
 interface MobileBottomNavProps {
   activeView: AppView;
   canManageTeam: boolean;
+  canManageSystem?: boolean;
   onViewChange: (view: AppView) => void;
 }
 
 export function MobileBottomNav({
   activeView,
   canManageTeam,
+  canManageSystem = false,
   onViewChange,
 }: MobileBottomNavProps) {
   const items: {
@@ -57,6 +60,16 @@ export function MobileBottomNav({
             label: 'Tim',
             ariaLabel: 'Buka Tim dan Akun',
             icon: Users,
+          },
+        ]
+      : []),
+    ...(canManageSystem
+      ? [
+          {
+            id: 'system' as const,
+            label: 'Sistem',
+            ariaLabel: 'Buka Sistem dan Monitoring',
+            icon: ShieldCheck,
           },
         ]
       : []),

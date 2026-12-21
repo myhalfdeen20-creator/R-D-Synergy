@@ -12,6 +12,9 @@ import {
   FileSpreadsheet,
   CheckCircle2,
   AlertCircle,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { Project, SLA_STEPS, Section, Status, UserAccount, UserPermissions, WorkSection } from '../types';
 import {
@@ -24,7 +27,18 @@ import {
 } from '../utils';
 import { isProjectExtended } from '../utils/dashboardAnalytics';
 import { InlineEditCell, isInlineCellEditing } from '../utils/layoutHelpers';
-import { getInitialsForPicKey, getUserByPicKey, hasAllSectionAccess } from '../auth/users';
+import {
+  ProjectSortKey,
+  ProjectSortState,
+  sortProjects,
+  toggleProjectSort,
+} from '../utils/projectSorting';
+import {
+  formatPicFilterOption,
+  getInitialsForPicKey,
+  getUserByPicKey,
+  hasAllSectionAccess,
+} from '../auth/users';
 import { useIsDesktop } from '../hooks/useIsDesktop';
 import { ProjectModal } from './ProjectModal';
 import { NewProjectModal } from './NewProjectModal';
@@ -84,7 +98,10 @@ interface ProjectTrackerProps {
   allProjects: Project[];
   availablePICs: string[];
   onAddProject: (project: Project) => Promise<void> | void;
-  onUpdateProject: (project: Project) => Promise<void> | void;
+  onUpdateProject: (
+    project: Project,
+    options?: { expectedUpdatedAt?: string; forceOverwrite?: boolean }
+  ) => Promise<void> | void;
   onDeleteProject?: (projectId: string) => Promise<void> | void;
   onImportExcelProjects?: (
     projects: Project[],
@@ -213,6 +230,7 @@ export function ProjectTracker({
   const [statusFilter, setStatusFilter] = useState('');
   const [picFilter, setPicFilter] = useState(initialPicFilter);
   const [kategoriFilter, setKategoriFilter] = useState('');
+  const [sortState, setSortState] = useState<ProjectSortState | null>(null);
 
   useEffect(() => {
     setEditingCell(null);
@@ -265,10 +283,29 @@ export function ProjectTracker({
     onFilteredProjectsChange?.(filteredProjects);
   }, [filteredProjects, onFilteredProjectsChange]);
 
-  const projectGroups = useMemo(
-    () => groupProjectsDynamically(filteredProjects),
-    [filteredProjects]
-  );
+  const projectGroups = useMemo(() => {
+    const groups = groupProjectsDynamically(filteredProjects);
+    if (!sortState) return groups;
+    return groups.map((group) => ({
+      ...group,
+      projects: sortProjects(group.projects, sortState),
+    }));
+  }, [filteredProjects, sortState]);
+
+  const handleSortColumn = (field: ProjectSortKey) => {
+    setSortState((prev) => toggleProjectSort(prev, field));
+  };
+
+  const renderSortIcon = (field: ProjectSortKey) => {
+    if (sortState?.key !== field) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-300 group-hover/sort:text-slate-500 shrink-0" />;
+    }
+    return sortState.direction === 'asc' ? (
+      <ArrowUp className="w-3 h-3 text-[#D9232E] shrink-0" />
+    ) : (
+      <ArrowDown className="w-3 h-3 text-[#D9232E] shrink-0" />
+    );
+  };
 
   // Sync selectedProject against allProjects so saving edits never closes the modal unexpectedly when a project leaves an active filter
   useEffect(() => {
@@ -595,7 +632,7 @@ export function ProjectTracker({
               <option value="">Semua PIC</option>
               {uniquePics.map((pic) => (
                 <option key={pic} value={pic}>
-                  {pic}
+                  {formatPicFilterOption(pic, teamUsers)}
                 </option>
               ))}
             </select>
@@ -626,6 +663,15 @@ export function ProjectTracker({
             </button>
           )}
           <div className="ml-auto flex items-center gap-2.5">
+            {sortState && (
+              <button
+                type="button"
+                onClick={() => setSortState(null)}
+                className="text-[11px] font-medium text-[#B91C26] bg-[#FEF2F2] hover:bg-[#FEE2E2] px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+              >
+                Reset Urutan
+              </button>
+            )}
             <span className="text-xs text-slate-500 tabular-nums">
               {filteredProjects.length} proyek
             </span>
@@ -733,8 +779,36 @@ export function ProjectTracker({
                                   {project.namaProject}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
-                                  <span className="font-medium text-slate-700">
-                                    {project.pic || 'TBD'}
+                                  <span className="inline-flex items-center gap-1 min-w-0">
+                                    <span className="font-medium text-slate-700">
+                                      {project.pic || 'TBD'}
+                                    </span>
+                                    {(() => {
+                                      const firstPic = extractPICs(project.pic)[0];
+                                      const member = firstPic
+                                        ? getUserByPicKey(firstPic, teamUsers)
+                                        : undefined;
+                                      if (!member || member.section === 'All') return null;
+                                      const isCrossSection = member.section !== project.section;
+                                      return (
+                                        <span
+                                          data-testid={`mobile-pic-section-${project.id}`}
+                                          title={
+                                            isCrossSection
+                                              ? `Lintas section: ${member.fullName} dari ${member.section}`
+                                              : `Section asal: ${member.section}`
+                                          }
+                                          className={cn(
+                                            'px-1 py-0 rounded text-[9px] font-semibold border leading-tight shrink-0',
+                                            isCrossSection
+                                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                              : 'bg-slate-100 text-slate-500 border-slate-200/70'
+                                          )}
+                                        >
+                                          {member.section}
+                                        </span>
+                                      );
+                                    })()}
                                   </span>
                                   <span aria-hidden="true" className="text-slate-300">
                                     ·
@@ -792,20 +866,134 @@ export function ProjectTracker({
                       {/* Desktop Table (>= md) — Compact 9-Column Layout with Lazy Click-to-Edit */}
                       {isExpanded && isDesktop && (
                         <div className="w-full overflow-x-auto">
-                          <table className="w-full min-w-[780px] text-xs text-left whitespace-nowrap border-collapse">
+                          <table className="w-full min-w-[820px] text-xs text-left whitespace-nowrap border-collapse">
                             <thead className="bg-[#FAFAFC] text-slate-500 border-b border-slate-200/75 text-[11px] font-medium">
                               <tr>
                                 <th className="pl-2.5 pr-1 py-2 text-center w-[30px] font-medium">No</th>
-                                <th className="px-1.5 py-2 w-[82px] font-medium">Kode</th>
-                                <th className="px-1.5 py-2 min-w-[164px] font-medium">Nama Project</th>
+                                <th
+                                  aria-sort={
+                                    sortState?.key === 'kodeProject'
+                                      ? sortState.direction === 'asc'
+                                        ? 'ascending'
+                                        : 'descending'
+                                      : 'none'
+                                  }
+                                  className="px-1.5 py-2 w-[82px] font-medium"
+                                >
+                                  <button
+                                    type="button"
+                                    data-testid="sort-col-kodeProject"
+                                    onClick={() => handleSortColumn('kodeProject')}
+                                    className="group/sort inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    <span>Kode</span>
+                                    {renderSortIcon('kodeProject')}
+                                  </button>
+                                </th>
+                                <th
+                                  aria-sort={
+                                    sortState?.key === 'namaProject'
+                                      ? sortState.direction === 'asc'
+                                        ? 'ascending'
+                                        : 'descending'
+                                      : 'none'
+                                  }
+                                  className="px-1.5 py-2 min-w-[164px] font-medium"
+                                >
+                                  <button
+                                    type="button"
+                                    data-testid="sort-col-namaProject"
+                                    onClick={() => handleSortColumn('namaProject')}
+                                    className="group/sort inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    <span>Nama Project</span>
+                                    {renderSortIcon('namaProject')}
+                                  </button>
+                                </th>
                                 <th className="px-1.5 py-2 w-[72px] font-medium">Request By</th>
-                                <th className="px-1.5 py-2 w-[78px] font-medium">PIC</th>
-                                <th className="px-1.5 py-2 w-[88px] font-medium">Target Selesai</th>
+                                <th
+                                  aria-sort={
+                                    sortState?.key === 'pic'
+                                      ? sortState.direction === 'asc'
+                                        ? 'ascending'
+                                        : 'descending'
+                                      : 'none'
+                                  }
+                                  className="px-1.5 py-2 w-[114px] font-medium"
+                                >
+                                  <button
+                                    type="button"
+                                    data-testid="sort-col-pic"
+                                    onClick={() => handleSortColumn('pic')}
+                                    className="group/sort inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    <span>PIC</span>
+                                    {renderSortIcon('pic')}
+                                  </button>
+                                </th>
+                                <th
+                                  aria-sort={
+                                    sortState?.key === 'targetPenyelesaian'
+                                      ? sortState.direction === 'asc'
+                                        ? 'ascending'
+                                        : 'descending'
+                                      : 'none'
+                                  }
+                                  className="px-1.5 py-2 w-[96px] font-medium"
+                                >
+                                  <button
+                                    type="button"
+                                    data-testid="sort-col-targetPenyelesaian"
+                                    onClick={() => handleSortColumn('targetPenyelesaian')}
+                                    className="group/sort inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    <span>Target Selesai</span>
+                                    {renderSortIcon('targetPenyelesaian')}
+                                  </button>
+                                </th>
                                 <th className="px-1 py-1.5 text-center w-[54px] font-medium whitespace-normal leading-tight">
                                   Progress Selesai
                                 </th>
-                                <th className="px-1.5 py-2 w-[74px] font-medium">Progress</th>
-                                <th className="pl-1.5 pr-2 py-2 w-[130px] font-medium">Status</th>
+                                <th
+                                  aria-sort={
+                                    sortState?.key === 'progress'
+                                      ? sortState.direction === 'asc'
+                                        ? 'ascending'
+                                        : 'descending'
+                                      : 'none'
+                                  }
+                                  className="px-1.5 py-2 w-[78px] font-medium"
+                                >
+                                  <button
+                                    type="button"
+                                    data-testid="sort-col-progress"
+                                    onClick={() => handleSortColumn('progress')}
+                                    className="group/sort inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    <span>Progress</span>
+                                    {renderSortIcon('progress')}
+                                  </button>
+                                </th>
+                                <th
+                                  aria-sort={
+                                    sortState?.key === 'status'
+                                      ? sortState.direction === 'asc'
+                                        ? 'ascending'
+                                        : 'descending'
+                                      : 'none'
+                                  }
+                                  className="pl-1.5 pr-2 py-2 w-[130px] font-medium"
+                                >
+                                  <button
+                                    type="button"
+                                    data-testid="sort-col-status"
+                                    onClick={() => handleSortColumn('status')}
+                                    className="group/sort inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    <span>Status</span>
+                                    {renderSortIcon('status')}
+                                  </button>
+                                </th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
@@ -873,8 +1061,20 @@ export function ProjectTracker({
                                     </td>
 
                                     {/* 5. PIC */}
-                                    <td className="px-1.5 py-2" title={project.pic}>
-                                      <div className="flex items-center gap-1.5">
+                                    <td
+                                      className="px-1.5 py-2"
+                                      title={(() => {
+                                        const firstPic = pics[0];
+                                        const matched = firstPic
+                                          ? getUserByPicKey(firstPic, teamUsers)
+                                          : undefined;
+                                        if (!matched) return project.pic;
+                                        return `${matched.fullName} (${project.pic}) · ${
+                                          matched.section === 'All' ? matched.role : matched.section
+                                        }`;
+                                      })()}
+                                    >
+                                      <div className="flex items-center gap-1.5 min-w-0">
                                         <div className="flex -space-x-1.5 shrink-0">
                                           {pics.slice(0, 2).map((picName) => {
                                             const matchedMember = getUserByPicKey(
@@ -882,7 +1082,11 @@ export function ProjectTracker({
                                               teamUsers
                                             );
                                             const tooltip = matchedMember
-                                              ? `${matchedMember.fullName} (${picName})`
+                                              ? `${matchedMember.fullName} (${picName}) · ${
+                                                  matchedMember.section === 'All'
+                                                    ? matchedMember.role
+                                                    : matchedMember.section
+                                                }`
                                               : picName;
                                             return (
                                               <span
@@ -895,9 +1099,32 @@ export function ProjectTracker({
                                             );
                                           })}
                                         </div>
-                                        <span className="text-[11px] font-medium text-slate-700 truncate max-w-[48px]">
-                                          {project.pic}
-                                        </span>
+                                        <div className="flex flex-col min-w-0 leading-tight">
+                                          <span className="text-[11px] font-medium text-slate-700 truncate max-w-[74px]">
+                                            {project.pic}
+                                          </span>
+                                          {(() => {
+                                            const firstPic = pics[0];
+                                            const member = firstPic
+                                              ? getUserByPicKey(firstPic, teamUsers)
+                                              : undefined;
+                                            if (!member || member.section === 'All') return null;
+                                            const isCrossSection = member.section !== project.section;
+                                            return (
+                                              <span
+                                                data-testid={`desktop-pic-section-${project.id}`}
+                                                className={cn(
+                                                  'inline-block self-start px-1 py-0 rounded text-[9px] font-semibold border leading-tight mt-0.5',
+                                                  isCrossSection
+                                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                                    : 'bg-slate-100 text-slate-500 border-slate-200/70'
+                                                )}
+                                              >
+                                                {member.section}
+                                              </span>
+                                            );
+                                          })()}
+                                        </div>
                                       </div>
                                     </td>
 

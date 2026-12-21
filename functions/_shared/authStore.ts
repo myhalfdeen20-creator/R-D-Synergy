@@ -2,6 +2,7 @@ import {
   USER_ACCOUNTS,
   getUserUsername,
   normalizeUsernameInput,
+  normalizeWhatsappNumber,
   suggestUniqueUsername,
 } from '../../src/auth/users';
 import { AccountStatus, Role, Section, UserAccount } from '../../src/types';
@@ -51,6 +52,7 @@ interface UserRow {
   initials: string;
   nik: string | null;
   email: string | null;
+  whatsapp_number?: string | null;
   status: AccountStatus;
   resigned_at: string | null;
   joined_at: string | null;
@@ -113,6 +115,7 @@ function sanitizeUserRow(row: UserRow): UserAccount {
     initials: row.initials,
     ...(row.nik ? { nik: row.nik } : {}),
     ...(row.email ? { email: row.email } : {}),
+    ...(row.whatsapp_number ? { whatsappNumber: row.whatsapp_number } : {}),
     status: row.status === 'inactive' ? 'inactive' : 'active',
     ...(row.resigned_at ? { resignedAt: row.resigned_at } : {}),
     ...(row.joined_at ? { joinedAt: row.joined_at } : {}),
@@ -133,6 +136,18 @@ export async function ensureSchema(db: D1Database): Promise<void> {
     tableNames.has('sessions') &&
     tableNames.has('login_attempts')
   ) {
+    // Idempotent column check for existing D1/SQLite databases
+    try {
+      const cols = await db
+        .prepare(`PRAGMA table_info(users)`)
+        .all<{ name: string }>();
+      const hasWhatsappCol = (cols.results || []).some((c) => c.name === 'whatsapp_number');
+      if (!hasWhatsappCol) {
+        await db.prepare(`ALTER TABLE users ADD COLUMN whatsapp_number TEXT`).run();
+      }
+    } catch {
+      // Ignore if column already exists concurrently
+    }
     return;
   }
 
@@ -148,6 +163,7 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       initials TEXT NOT NULL,
       nik TEXT,
       email TEXT,
+      whatsapp_number TEXT,
       status TEXT NOT NULL DEFAULT 'active',
       resigned_at TEXT,
       joined_at TEXT,
@@ -799,6 +815,10 @@ export async function syncUsersDirectory(
         typeof raw.email === 'string' && raw.email.trim()
           ? raw.email.trim().slice(0, 120)
           : undefined,
+      whatsappNumber:
+        typeof raw.whatsappNumber === 'string' && raw.whatsappNumber.trim()
+          ? normalizeWhatsappNumber(raw.whatsappNumber)
+          : undefined,
       status: raw.status === 'inactive' ? 'inactive' : 'active',
       resignedAt:
         typeof raw.resignedAt === 'string' && raw.resignedAt.trim()
@@ -855,6 +875,7 @@ export async function syncUsersDirectory(
         existing.initials !== user.initials ||
         (existing.nik ?? null) !== (user.nik ?? null) ||
         (existing.email ?? null) !== (user.email ?? null) ||
+        (existing.whatsapp_number ?? null) !== (user.whatsappNumber ?? null) ||
         existing.status !== nextStatus ||
         (existing.resigned_at ?? null) !== (user.resignedAt ?? null) ||
         (existing.joined_at ?? null) !== (user.joinedAt ?? null);
@@ -865,7 +886,7 @@ export async function syncUsersDirectory(
             .prepare(
               `UPDATE users
                SET username = ?, full_name = ?, pic_key = ?, role = ?, section = ?,
-                   title = ?, initials = ?, nik = ?, email = ?, status = ?,
+                   title = ?, initials = ?, nik = ?, email = ?, whatsapp_number = ?, status = ?,
                    resigned_at = ?, joined_at = ?, updated_at = ?
                WHERE id = ?`
             )
@@ -879,6 +900,7 @@ export async function syncUsersDirectory(
               user.initials,
               user.nik ?? null,
               user.email ?? null,
+              user.whatsappNumber ?? null,
               nextStatus,
               user.resignedAt ?? null,
               user.joinedAt ?? null,
@@ -919,10 +941,10 @@ export async function syncUsersDirectory(
           .prepare(
             `INSERT INTO users (
               id, username, full_name, pic_key, role, section, title, initials,
-              nik, email, status, resigned_at, joined_at,
+              nik, email, whatsapp_number, status, resigned_at, joined_at,
               password_hash, password_salt, must_change_password,
               last_login_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .bind(
             user.id,
@@ -935,6 +957,7 @@ export async function syncUsersDirectory(
             user.initials,
             user.nik ?? null,
             user.email ?? null,
+            user.whatsappNumber ?? null,
             user.status || 'active',
             user.resignedAt ?? null,
             user.joinedAt ?? null,

@@ -1,4 +1,26 @@
-import { YearsMetadataDoc } from '../types';
+import { Project, YearsMetadataDoc } from '../types';
+
+export class ApiConflictError extends Error {
+  readonly status = 409;
+  readonly code: string;
+  readonly serverProject?: Project;
+
+  constructor(message: string, code: string, serverProject?: Project) {
+    super(message);
+    this.name = 'ApiConflictError';
+    this.code = code;
+    this.serverProject = serverProject;
+  }
+}
+
+export function isProjectConflictError(err: unknown): err is ApiConflictError {
+  return (
+    err instanceof ApiConflictError ||
+    (Boolean(err) &&
+      typeof err === 'object' &&
+      (err as { code?: unknown }).code === 'VERSION_CONFLICT')
+  );
+}
 
 /**
  * Safely parses a fetch Response expected to contain a JSON object payload.
@@ -42,6 +64,15 @@ export async function parseJsonApiPayload<T extends Record<string, unknown>>(
       payloadObj && typeof payloadObj.error === 'string' && payloadObj.error.trim()
         ? payloadObj.error.trim()
         : fallbackErrorMessage;
+    if (response.status === 409 && payloadObj && payloadObj.code === 'VERSION_CONFLICT') {
+      const serverProject =
+        payloadObj.serverProject &&
+        typeof payloadObj.serverProject === 'object' &&
+        !Array.isArray(payloadObj.serverProject)
+          ? (payloadObj.serverProject as Project)
+          : undefined;
+      throw new ApiConflictError(message, 'VERSION_CONFLICT', serverProject);
+    }
     throw new Error(message);
   }
 

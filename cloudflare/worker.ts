@@ -14,6 +14,7 @@ import {
   createWorkspaceProject,
   deleteWorkspaceProject,
   deleteWorkspaceYear,
+  getAdminSystemStatus,
   getWorkspaceBootstrap,
   getWorkspacePicProjectCounts,
   getWorkspaceSyncRevision,
@@ -24,6 +25,7 @@ import {
   listWorkspaceActivityLogs,
   listWorkspaceKPIs,
   listWorkspaceProjects,
+  recordWaReminderAck,
   recordWorkspaceBackupHistory,
   restoreWorkspaceYearlyBackup,
   saveWorkspaceEmployeeMonthKPI,
@@ -240,7 +242,11 @@ async function handleWorkspaceRoute(
     }
 
     if (method === 'PUT') {
-      const body = await readJsonBody<{ project?: unknown }>(request);
+      const body = await readJsonBody<{
+        project?: unknown;
+        expectedUpdatedAt?: unknown;
+        forceOverwrite?: unknown;
+      }>(request);
       if (!body) {
         return jsonResponse(request, env, { error: 'Format permintaan tidak valid.' }, 400);
       }
@@ -248,11 +254,23 @@ async function handleWorkspaceRoute(
         bearerToken,
         projectId,
         project: body.project ?? body,
+        expectedUpdatedAt:
+          typeof body.expectedUpdatedAt === 'string' ? body.expectedUpdatedAt : undefined,
+        forceOverwrite: Boolean(body.forceOverwrite),
         envDefaultPassword,
       });
       return result.ok && result.data
         ? jsonResponse(request, env, result.data, 200)
-        : jsonResponse(request, env, { error: result.error }, result.status);
+        : jsonResponse(
+            request,
+            env,
+            {
+              error: result.error,
+              ...(result.conflictCode ? { code: result.conflictCode } : {}),
+              ...(result.serverProject ? { serverProject: result.serverProject } : {}),
+            },
+            result.status
+          );
     }
 
     if (method === 'DELETE') {
@@ -511,6 +529,42 @@ async function handleWorkspaceRoute(
     const result = await listWorkspaceActivityLogs(env.DB, {
       bearerToken,
       limit: Number.isFinite(limitParam) ? limitParam : 30,
+      envDefaultPassword,
+    });
+    return result.ok && result.data
+      ? jsonResponse(request, env, result.data, 200)
+      : jsonResponse(request, env, { error: result.error }, result.status);
+  }
+
+  // /api/system/status (Admin R&D only)
+  if (pathname === '/api/system/status') {
+    if (!env.DB) return dbMissingResponse(request, env);
+    if (method !== 'GET') {
+      return jsonResponse(request, env, { error: 'Metode HTTP tidak didukung.' }, 405);
+    }
+    const result = await getAdminSystemStatus(env.DB, {
+      bearerToken,
+      envDefaultPassword,
+    });
+    return result.ok && result.data
+      ? jsonResponse(request, env, result.data, 200)
+      : jsonResponse(request, env, { error: result.error }, result.status);
+  }
+
+  // /api/system/wa-reminder/ack (Admin R&D only)
+  if (pathname === '/api/system/wa-reminder/ack') {
+    if (!env.DB) return dbMissingResponse(request, env);
+    if (method !== 'POST') {
+      return jsonResponse(request, env, { error: 'Metode HTTP tidak didukung.' }, 405);
+    }
+    const body = await readJsonBody<{ weekKey?: unknown; note?: unknown }>(request);
+    if (!body) {
+      return jsonResponse(request, env, { error: 'Format pencatatan tidak valid.' }, 400);
+    }
+    const result = await recordWaReminderAck(env.DB, {
+      bearerToken,
+      weekKey: body.weekKey,
+      note: body.note,
       envDefaultPassword,
     });
     return result.ok && result.data

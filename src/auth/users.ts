@@ -581,6 +581,73 @@ export function formatEmployeeLabel(
   return `${user.fullName} (${user.picKey})${inactiveSuffix}`;
 }
 
+export function formatEmployeeLabelWithSection(
+  picKey: string,
+  users: UserAccount[] = USER_ACCOUNTS
+): string {
+  const user = getUserByPicKey(picKey, users);
+  if (!user) return picKey;
+  const inactiveSuffix = isUserActive(user) ? '' : ' · Nonaktif';
+  const sectionText = user.section === 'All' ? user.role : user.section;
+  if (user.fullName.toUpperCase() === user.picKey.toUpperCase()) {
+    return `${user.fullName} · ${sectionText}${inactiveSuffix}`;
+  }
+  return `${user.fullName} (${user.picKey}) · ${sectionText}${inactiveSuffix}`;
+}
+
+export function formatPicFilterOption(
+  picKey: string,
+  users: UserAccount[] = USER_ACCOUNTS
+): string {
+  const user = getUserByPicKey(picKey, users);
+  if (!user || user.section === 'All') return picKey;
+  return `${picKey} · ${user.section}`;
+}
+
+export function getEmployeeSectionOptions(
+  picKeys: string[],
+  users: UserAccount[] = USER_ACCOUNTS
+): Section[] {
+  const found = new Set<WorkSection>();
+  picKeys.forEach((picKey) => {
+    const user = getUserByPicKey(picKey, users);
+    if (user && user.section !== 'All') {
+      found.add(user.section);
+    }
+  });
+  const ordered = WORK_SECTIONS.filter((sec) => found.has(sec));
+  return ['All', ...ordered];
+}
+
+export function filterEmployeesBySection(
+  picKeys: string[],
+  section: Section,
+  users: UserAccount[] = USER_ACCOUNTS
+): string[] {
+  if (!section || section === 'All') return picKeys;
+  return picKeys.filter((picKey) => getUserByPicKey(picKey, users)?.section === section);
+}
+
+export function normalizeWhatsappNumber(raw?: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  let digits = raw.replace(/[^\d+]/g, '').trim();
+  if (!digits) return undefined;
+  if (digits.startsWith('+')) {
+    digits = digits.slice(1);
+  }
+  digits = digits.replace(/\D/g, '');
+  if (!digits) return undefined;
+  if (digits.startsWith('0')) {
+    digits = `62${digits.slice(1)}`;
+  } else if (digits.startsWith('8')) {
+    digits = `62${digits}`;
+  }
+  if (digits.length < 8 || digits.length > 16) {
+    return undefined;
+  }
+  return digits;
+}
+
 export function getUserPermissions(user: UserAccount): UserPermissions {
   const isManager = user.role === 'Manager R&D';
   const isAdmin = user.role === 'Admin R&D';
@@ -590,11 +657,13 @@ export function getUserPermissions(user: UserAccount): UserPermissions {
     canCreateProject: true,
     canImportExcel: isManager || isAdmin || isSectionHead,
     canReplaceExcelImport: isManager || isAdmin,
-    canDeleteProject: isManager || isSectionHead,
+    canDeleteProject: isManager || isAdmin || isSectionHead,
     canEditSupportData: true,
     canEditBehaviorScore: isManager || isSectionHead,
-    canManageYears: isManager,
+    canManageYears: isManager || isAdmin,
     canManageTeam: isManager,
+    canManageSystem: isAdmin,
+    canViewActivityLog: isManager || isAdmin,
     canExportBackupJSON: isManager || isAdmin || isSectionHead,
   };
 }

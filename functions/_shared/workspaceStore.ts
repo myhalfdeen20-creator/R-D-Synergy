@@ -1035,7 +1035,7 @@ export async function getWorkspaceBootstrap(
       manualKPIs: kpiDocsToRecord(kpiDocs),
       yearsMetadata,
       syncRevisions,
-      ...(user.role === 'Manager R&D'
+      ...(hasAllSectionAccess(user.role)
         ? { defaultPasswordConfigured: !isUsingFallbackInitialPassword(params.envDefaultPassword) }
         : {}),
     },
@@ -1585,10 +1585,17 @@ export async function updateWorkspaceProject(
     bearerToken: string | null;
     projectId: string;
     project: unknown;
+    expectedUpdatedAt?: string;
+    forceOverwrite?: boolean;
     envDefaultPassword?: string;
     seedProjects?: Project[];
   }
-): Promise<AuthActionResult<{ project: Project; revision: string }>> {
+): Promise<
+  AuthActionResult<{ project: Project; revision: string }> & {
+    conflictCode?: 'VERSION_CONFLICT';
+    serverProject?: Project;
+  }
+> {
   const auth = await requireAuthenticatedUser(
     db,
     params.bearerToken,
@@ -1627,6 +1634,24 @@ export async function updateWorkspaceProject(
       ok: false,
       status: 403,
       error: 'Anda tidak memiliki izin memindahkan proyek ke section atau PIC tersebut.',
+    };
+  }
+
+  const expectedUpdatedAt =
+    typeof params.expectedUpdatedAt === 'string' ? params.expectedUpdatedAt.trim() : '';
+  if (
+    expectedUpdatedAt &&
+    !params.forceOverwrite &&
+    existingRow.updated_at &&
+    existingRow.updated_at !== expectedUpdatedAt
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      error:
+        'Proyek ini sudah diperbarui oleh pengguna lain sejak Anda membukanya. Muat versi terbaru atau pilih timpa perubahan.',
+      conflictCode: 'VERSION_CONFLICT',
+      ...(existingProject ? { serverProject: existingProject } : {}),
     };
   }
 
@@ -1704,7 +1729,7 @@ export async function deleteWorkspaceProject(
     return {
       ok: false,
       status: 403,
-      error: 'Hanya Manager R&D atau Section Head yang dapat menghapus proyek.',
+      error: 'Hanya Manager R&D, Admin R&D, atau Section Head yang dapat menghapus proyek.',
     };
   }
 
@@ -1736,6 +1761,17 @@ export async function deleteWorkspaceProject(
       year: existingRow.year,
     }),
   ]);
+  await recordActivityLog(db, {
+    actionType: 'project_delete',
+    actor: user,
+    year: existingRow.year,
+    section: existingRow.section,
+    summary: {
+      projectId: cleanId,
+      kodeProject: existingRow.kode_project,
+      namaProject: existingProject?.namaProject || '',
+    },
+  });
   return { ok: true, status: 200, data: { ok: true, revision: rev } };
 }
 
@@ -3119,7 +3155,7 @@ export async function addWorkspaceCustomYear(
     return {
       ok: false,
       status: 403,
-      error: 'Hanya Manager R&D yang dapat mengelola tahun operasional.',
+      error: 'Hanya Manager R&D atau Admin R&D yang dapat mengelola tahun operasional.',
     };
   }
 
@@ -3171,7 +3207,7 @@ export async function deleteWorkspaceYear(
     return {
       ok: false,
       status: 403,
-      error: 'Hanya Manager R&D yang dapat menghapus data tahun operasional.',
+      error: 'Hanya Manager R&D atau Admin R&D yang dapat menghapus data tahun operasional.',
     };
   }
 
@@ -3500,7 +3536,7 @@ export async function restoreWorkspaceYearlyBackup(
     return {
       ok: false,
       status: 403,
-      error: 'Hanya Manager R&D yang dapat memulihkan (restore) backup tahunan.',
+      error: 'Hanya Manager R&D atau Admin R&D yang dapat memulihkan (restore) backup tahunan.',
     };
   }
 
@@ -3770,4 +3806,196 @@ export async function listWorkspaceActivityLogs(
   });
 
   return { ok: true, status: 200, data: { logs } };
+}
+
+export interface AdminSystemStatusData {
+  ok: boolean;
+  engine: 'cloudflare-d1';
+  dbLatencyMs: number;
+  databaseBytes: number;
+  storageLimitBytes: number;
+  totalProjects: number;
+  totalKpiDocs: number;
+  activeUsers: number;
+  inactiveUsers: number;
+  defaultPasswordConfigured: boolean;
+  waReminderAck: {
+    weekKey: string;
+    sentAt: string;
+    sentBy: string;
+    note?: string;
+  } | null;
+  checkedAt: string;
+}
+
+export async function getAdminSystemStatus(
+  db: D1Database,
+  params: {
+    bearerToken: string | null;
+    envDefaultPassword?: string;
+    seedProjects?: Project[];
+  }
+): Promise<AuthActionResult<{ status: AdminSystemStatusData }>> {
+  const auth = await requireAuthenticatedUser(
+    db,
+    params.bearerToken,
+    params.envDefaultPassword,
+    { seedProjects: params.seedProjects }
+  );
+  if (!auth.ok || !auth.data) return { ok: false, status: auth.status, error: auth.error };
+
+  if (!getUserPermissions(auth.data).canManageSystem) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Panel pemantauan sistem khusus untuk Admin R&D.',
+    };
+  }
+
+  const startedAt = Date.now();
+  await db.prepare(`SELECT 1 AS ok`).first<{ ok: number }>();
+  const dbLatencyMs = Math.max(1, Date.now() - startedAt);
+
+  const [projCountRow, kpiCountRow, usersRows, ackRow] = await Promise.all([
+    db.prepare(`SELECT COUNT(*) AS count FROM projects`).first<{ count: number }>(),
+    db.prepare(`SELECT COUNT(*) AS count FROM kpi_yearly`).first<{ count: number }>(),
+    db
+      .prepare(`SELECT status, COUNT(*) AS count FROM users GROUP BY status`)
+      .all<{ status: string; count: number }>(),
+    db
+      .prepare(`SELECT value FROM app_meta WHERE key = 'wa_reminder_ack' LIMIT 1`)
+      .first<{ value: string }>(),
+  ]);
+
+  let databaseBytes = 0;
+  try {
+    const [pageCountRow, pageSizeRow] = await Promise.all([
+      db.prepare(`PRAGMA page_count`).first<{ page_count?: number }>(),
+      db.prepare(`PRAGMA page_size`).first<{ page_size?: number }>(),
+    ]);
+    const pages = Number(pageCountRow?.page_count ?? 0);
+    const pageSize = Number(pageSizeRow?.page_size ?? 4096);
+    if (Number.isFinite(pages) && Number.isFinite(pageSize) && pages > 0 && pageSize > 0) {
+      databaseBytes = pages * pageSize;
+    }
+  } catch {
+    databaseBytes = 0;
+  }
+
+  let activeUsers = 0;
+  let inactiveUsers = 0;
+  for (const row of usersRows.results || []) {
+    if (row.status === 'inactive') {
+      inactiveUsers += Number(row.count || 0);
+    } else {
+      activeUsers += Number(row.count || 0);
+    }
+  }
+
+  let waReminderAck: AdminSystemStatusData['waReminderAck'] = null;
+  if (ackRow?.value) {
+    try {
+      const parsed = JSON.parse(ackRow.value) as Partial<NonNullable<AdminSystemStatusData['waReminderAck']>>;
+      if (parsed && typeof parsed.weekKey === 'string' && typeof parsed.sentAt === 'string') {
+        waReminderAck = {
+          weekKey: parsed.weekKey,
+          sentAt: parsed.sentAt,
+          sentBy: typeof parsed.sentBy === 'string' ? parsed.sentBy : 'Admin R&D',
+          ...(typeof parsed.note === 'string' && parsed.note.trim() ? { note: parsed.note.trim() } : {}),
+        };
+      }
+    } catch {
+      waReminderAck = null;
+    }
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      status: {
+        ok: true,
+        engine: 'cloudflare-d1',
+        dbLatencyMs,
+        databaseBytes,
+        storageLimitBytes: CLOUDFLARE_D1_FREE_LIMIT_BYTES,
+        totalProjects: Number(projCountRow?.count || 0),
+        totalKpiDocs: Number(kpiCountRow?.count || 0),
+        activeUsers,
+        inactiveUsers,
+        defaultPasswordConfigured: !isUsingFallbackInitialPassword(params.envDefaultPassword),
+        waReminderAck,
+        checkedAt: new Date().toISOString(),
+      },
+    },
+  };
+}
+
+export async function recordWaReminderAck(
+  db: D1Database,
+  params: {
+    bearerToken: string | null;
+    weekKey: unknown;
+    note?: unknown;
+    envDefaultPassword?: string;
+    seedProjects?: Project[];
+  }
+): Promise<
+  AuthActionResult<{
+    waReminderAck: { weekKey: string; sentAt: string; sentBy: string; note?: string };
+  }>
+> {
+  const auth = await requireAuthenticatedUser(
+    db,
+    params.bearerToken,
+    params.envDefaultPassword,
+    { seedProjects: params.seedProjects }
+  );
+  if (!auth.ok || !auth.data) return { ok: false, status: auth.status, error: auth.error };
+
+  if (!getUserPermissions(auth.data).canManageSystem) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Pencatatan pengingat WhatsApp khusus untuk Admin R&D.',
+    };
+  }
+
+  const weekKey = typeof params.weekKey === 'string' ? params.weekKey.trim() : '';
+  if (!/^\d{4}-W\d{2}$/.test(weekKey)) {
+    return { ok: false, status: 400, error: 'Format minggu pengingat tidak valid.' };
+  }
+
+  const note =
+    typeof params.note === 'string' && params.note.trim()
+      ? params.note.trim().slice(0, 200)
+      : undefined;
+
+  const nowIso = new Date().toISOString();
+  const payload = {
+    weekKey,
+    sentAt: nowIso,
+    sentBy: auth.data.fullName,
+    ...(note ? { note } : {}),
+  };
+
+  await db
+    .prepare(
+      `INSERT INTO app_meta (key, value, updated_at) VALUES ('wa_reminder_ack', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    )
+    .bind(JSON.stringify(payload), nowIso)
+    .run();
+
+  await recordActivityLog(db, {
+    actionType: 'wa_reminder',
+    actor: auth.data,
+    year: weekKey.slice(0, 4),
+    summary: {
+      weekKey,
+      ...(note ? { note } : {}),
+    },
+  });
+
+  return { ok: true, status: 200, data: { waReminderAck: payload } };
 }

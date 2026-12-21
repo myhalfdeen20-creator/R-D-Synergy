@@ -4,10 +4,12 @@
  */
 
 import React, { Suspense, lazy, useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { X } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { LoginScreen } from './components/LoginScreen';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   AppView,
   Section,
@@ -76,6 +78,7 @@ import {
   shouldAutoCollapseSidebar,
 } from './utils/layoutHelpers';
 import {
+  isProjectConflictError,
   mergeYearsMetadataState,
   normalizeYearsMetadata,
 } from './utils/apiResponseGuard';
@@ -106,6 +109,9 @@ const ImportIPPModal = lazy(() =>
 );
 const ChangePasswordModal = lazy(() =>
   import('./components/ChangePasswordModal').then((m) => ({ default: m.ChangePasswordModal }))
+);
+const AdminSystemPanel = lazy(() =>
+  import('./components/AdminSystemPanel').then((m) => ({ default: m.AdminSystemPanel }))
 );
 
 interface YearCacheEntry {
@@ -175,6 +181,7 @@ export default function App() {
   const [initialProjectIdToOpen, setInitialProjectIdToOpen] = useState<string | null>(null);
   const [supportTarget, setSupportTarget] = useState<{ emp: string; month: string } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+  const [isMustChangePasswordDismissed, setIsMustChangePasswordDismissed] = useState(false);
   const [isProdSecretBannerDismissed, setIsProdSecretBannerDismissed] = useState(false);
 
   // Auto-collapse sidebar when viewport enters laptop/narrow desktop range (< 1280px, e.g. 1024px)
@@ -973,6 +980,7 @@ export default function App() {
     setSelectedKPIEmployee('');
     setPicCountsCache({});
     setOperationError(null);
+    setIsMustChangePasswordDismissed(false);
     setIsProdSecretBannerDismissed(false);
     setIsChangePasswordOpen(false);
     setDefaultPasswordConfigured(null);
@@ -1017,12 +1025,15 @@ export default function App() {
     }
   };
 
-  const handleUpdateProject = async (updatedProject: Project) => {
+  const handleUpdateProject = async (
+    updatedProject: Project,
+    options?: { expectedUpdatedAt?: string; forceOverwrite?: boolean }
+  ) => {
     if (!currentUser) return;
     try {
       setOperationError(null);
       const prevProject = projectsRef.current.find((p) => p.id === updatedProject.id);
-      const saved = await dataStore.updateProject(updatedProject);
+      const saved = await dataStore.updateProject(updatedProject, options);
       setPicCountsCache({});
       invalidateRelatedYearCaches([prevProject?.year, saved.year]);
 
@@ -1044,6 +1055,17 @@ export default function App() {
       }
       notifyWorkspaceMutated(['projects']);
     } catch (err) {
+      if (isProjectConflictError(err)) {
+        if (err.serverProject) {
+          const latest = err.serverProject;
+          setProjects((prev) => {
+            const next = prev.map((p) => (p.id === latest.id ? latest : p));
+            syncYearCache(selectedYear, next, manualKPIsRef.current);
+            return next;
+          });
+        }
+        throw err;
+      }
       const msg =
         err instanceof Error ? err.message : 'Gagal memperbarui data proyek. Perubahan tidak tersimpan.';
       setOperationError(msg);
@@ -1647,6 +1669,7 @@ export default function App() {
         onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
         slaCompliance={slaCompliance}
         canManageTeam={permissions.canManageTeam}
+        canManageSystem={permissions.canManageSystem}
         canOpenYearManager={permissions.canExportBackupJSON}
         onOpenYearManager={() => setIsYearModalOpen(true)}
       />
@@ -1682,48 +1705,43 @@ export default function App() {
           }}
           onOpenYearManager={() => setIsYearModalOpen(true)}
         />
-        {currentUser.mustChangePassword && (
+        {currentUser.mustChangePassword && !isMustChangePasswordDismissed && (
           <div
             role="status"
             data-testid="must-change-password-banner"
-            className="px-4 py-2 bg-[#FFFBEB] border-b border-[#FDE68A] text-[#92400E] text-xs flex flex-wrap items-center justify-between gap-2 shrink-0"
+            className="px-3 sm:px-4 py-1.5 bg-[#FFFBEB] border-b border-[#FDE68A] text-[#92400E] text-xs flex items-center justify-between gap-2 shrink-0"
           >
-            <span>
-              Anda masih menggunakan kata sandi awal. Demi keamanan akun, segera ganti kata sandi
-              Anda sebelum melanjutkan pekerjaan rutin.
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+              />
+              <span className="truncate sm:hidden font-medium">Masih pakai sandi awal</span>
+              <span className="hidden sm:inline truncate">
+                Anda masih menggunakan kata sandi awal. Segera ganti demi keamanan akun Anda.
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsChangePasswordOpen(true)}
-                className="px-2.5 py-1 rounded-md bg-[#D9232E] hover:bg-[#B91C26] text-white font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1 rounded-md bg-[#D9232E] hover:bg-[#B91C26] text-white text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
-                Ganti Kata Sandi
+                <span className="sm:hidden">Ganti</span>
+                <span className="hidden sm:inline">Ganti Kata Sandi</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Tunda pengingat ganti kata sandi"
+                title="Ingatkan nanti"
+                onClick={() => setIsMustChangePasswordDismissed(true)}
+                className="p-1 rounded-md text-amber-800/80 hover:text-amber-950 hover:bg-amber-100 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
         )}
-        {currentUser.role === 'Manager R&D' &&
-          defaultPasswordConfigured === false &&
-          !isProdSecretBannerDismissed && (
-            <div
-              role="status"
-              data-testid="default-password-secret-warning"
-              className="px-4 py-1.5 bg-amber-50/90 border-b border-amber-200 text-amber-900 text-[11px] flex flex-wrap items-center justify-between gap-2 shrink-0"
-            >
-              <span>
-                <strong>Pengaturan Produksi:</strong> Secret <code className="px-1 py-0.5 rounded bg-amber-100 font-mono text-[10px]">DEFAULT_USER_PASSWORD</code> belum dikonfigurasi di server. Atur melalui Cloudflare Secrets sebelum penggunaan produksi agar akun baru/reset tidak memakai kata sandi bawaan.
-              </span>
-              <button
-                type="button"
-                aria-label="Tutup peringatan pengaturan produksi"
-                onClick={() => setIsProdSecretBannerDismissed(true)}
-                className="px-2 py-0.5 rounded text-amber-800 hover:bg-amber-100 font-semibold cursor-pointer shrink-0 transition-colors"
-              >
-                Tutup
-              </button>
-            </div>
-          )}
         {operationError && (
           <div
             role="alert"
@@ -1862,11 +1880,49 @@ export default function App() {
               allProjects={baseProjects}
               allYearsPicCounts={picCountsCache}
               onFetchPicCounts={handleFetchPicCounts}
+              onFetchActivityLogs={(limit) =>
+                dataStore.listActivityLogs ? dataStore.listActivityLogs(limit) : Promise.resolve([])
+              }
               selectedYear={selectedYear}
               currentUserId={currentUser.id}
               onSaveUsers={handleSaveTeamUsers}
               onResetUserPassword={handleResetUserPassword}
               onDeactivateWithHandover={handleDeactivateWithHandover}
+              showDefaultPasswordSecretWarning={false}
+              onDismissDefaultPasswordSecretWarning={() => setIsProdSecretBannerDismissed(true)}
+            />
+          ) : activeView === 'system' && permissions.canManageSystem ? (
+            <AdminSystemPanel
+              currentUser={currentUser}
+              projects={baseProjects}
+              teamUsers={teamUsers}
+              selectedYear={selectedYear}
+              availableYears={availableYears}
+              backupHistory={backupHistory}
+              yearsMetadata={yearsMetadata}
+              onFetchSystemStatus={async () => {
+                if (!dataStore.getSystemStatus) {
+                  throw new Error('Status sistem tidak tersedia.');
+                }
+                const status = await dataStore.getSystemStatus();
+                setDefaultPasswordConfigured(status.defaultPasswordConfigured);
+                return status;
+              }}
+              onRecordWaReminderAck={async (weekKey, note) => {
+                if (!dataStore.recordWaReminderAck) {
+                  throw new Error('Fitur pencatatan pengingat WA tidak tersedia.');
+                }
+                return dataStore.recordWaReminderAck(weekKey, note);
+              }}
+              onFetchActivityLogs={(limit) =>
+                dataStore.listActivityLogs ? dataStore.listActivityLogs(limit) : Promise.resolve([])
+              }
+              onRunSyncPing={async () => {
+                if (dataStore.getSyncRevisions) {
+                  await dataStore.getSyncRevisions(selectedYear);
+                }
+              }}
+              onOpenYearManager={() => setIsYearModalOpen(true)}
             />
           ) : (
             <PerformanceKPI
@@ -1890,8 +1946,10 @@ export default function App() {
       <MobileBottomNav
         activeView={activeView}
         canManageTeam={permissions.canManageTeam}
+        canManageSystem={permissions.canManageSystem}
         onViewChange={handleViewChange}
       />
+      <OfflineIndicator />
       <Suspense fallback={null}>
         {isChangePasswordOpen && (
           <ChangePasswordModal

@@ -10,6 +10,7 @@ import {
   createWorkspaceProject,
   deleteWorkspaceProject,
   deleteWorkspaceYear,
+  getAdminSystemStatus,
   getWorkspaceBootstrap,
   getWorkspacePicProjectCounts,
   getWorkspaceSyncRevision,
@@ -20,6 +21,7 @@ import {
   listWorkspaceActivityLogs,
   listWorkspaceKPIs,
   listWorkspaceProjects,
+  recordWaReminderAck,
   recordWorkspaceBackupHistory,
   restoreWorkspaceYearlyBackup,
   saveWorkspaceEmployeeMonthKPI,
@@ -1515,6 +1517,169 @@ test('Prioritas 2: lightweight getWorkspacePicProjectCounts preserves exact acti
   assert.deepEqual(yudiMap.NAUFAL, { active: 1, closed: 0 }); // Shared project cnt-1 only
   assert.equal(yudiMap.JAFAR, undefined);
 });
+
+test('Tahap 2 Optimistic Locking: stale expectedUpdatedAt returns 409 VERSION_CONFLICT with serverProject, and forceOverwrite succeeds', async () => {
+  const db = createTestDb();
+  const mgrLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const token = mgrLogin.data!.token;
+
+  const created = await createWorkspaceProject(db, {
+    bearerToken: token,
+    project: makeSampleProject({
+      id: 'opt-lock-1',
+      kodeProject: 'MTPP26-LOCK-1',
+      namaProject: 'Versi Awal',
+      pic: 'YUDI',
+      year: '2026',
+    }),
+    seedProjects: [],
+  });
+  assert.equal(created.ok, true);
+  const v1UpdatedAt = created.data!.project.updatedAt!;
+  assert.ok(v1UpdatedAt);
+
+  // User A saves with matching expectedUpdatedAt -> succeeds and advances updatedAt
+  await new Promise((r) => setTimeout(r, 15));
+  const updateA = await updateWorkspaceProject(db, {
+    bearerToken: token,
+    projectId: 'opt-lock-1',
+    project: { ...created.data!.project, namaProject: 'Versi A' },
+    expectedUpdatedAt: v1UpdatedAt,
+  });
+  assert.equal(updateA.ok, true);
+  assert.equal(updateA.status, 200);
+  assert.equal(updateA.data?.project.namaProject, 'Versi A');
+  assert.notEqual(updateA.data?.project.updatedAt, v1UpdatedAt);
+
+  // User B saves with stale v1UpdatedAt -> rejected with 409 VERSION_CONFLICT + latest serverProject
+  const updateB = await updateWorkspaceProject(db, {
+    bearerToken: token,
+    projectId: 'opt-lock-1',
+    project: { ...created.data!.project, namaProject: 'Versi B Stale' },
+    expectedUpdatedAt: v1UpdatedAt,
+  });
+  assert.equal(updateB.ok, false);
+  assert.equal(updateB.status, 409);
+  assert.equal(updateB.conflictCode, 'VERSION_CONFLICT');
+  assert.equal(updateB.serverProject?.namaProject, 'Versi A');
+
+  // User B explicitly confirms forceOverwrite -> succeeds
+  const updateForce = await updateWorkspaceProject(db, {
+    bearerToken: token,
+    projectId: 'opt-lock-1',
+    project: { ...created.data!.project, namaProject: 'Versi B Force' },
+    expectedUpdatedAt: v1UpdatedAt,
+    forceOverwrite: true,
+  });
+  assert.equal(updateForce.ok, true);
+  assert.equal(updateForce.status, 200);
+  assert.equal(updateForce.data?.project.namaProject, 'Versi B Force');
+});
+
+test('Tahap 3 RBAC: Admin R&D owns System/WA/Archive/Delete while Tim & Akun stays Manager-only and Manager gets Read-Only Audit Trail', async () => {
+  const db = createTestDb();
+  const mgrLogin = await loginWithPassword(db, { username: 'dyah', password: DEFAULT_PASS });
+  const adminLogin = await loginWithPassword(db, { username: 'radit', password: DEFAULT_PASS });
+  const staffLogin = await loginWithPassword(db, { username: 'yudi', password: DEFAULT_PASS });
+  const mgrToken = mgrLogin.data!.token;
+  const adminToken = adminLogin.data!.token;
+  const staffToken = staffLogin.data!.token;
+
+  // 1. Admin R&D CAN access /api/system/status and record weekly WA reminder ack
+  const adminStatus = await getAdminSystemStatus(db, {
+    bearerToken: adminToken,
+    envDefaultPassword: 'SecureProdPass2026!',
+  });
+  assert.equal(adminStatus.ok, true);
+  assert.equal(adminStatus.data?.status.defaultPasswordConfigured, true);
+  assert.equal(adminStatus.data?.status.waReminderAck, null);
+
+  const waAck = await recordWaReminderAck(db, {
+    bearerToken: adminToken,
+    weekKey: '2026-W25',
+    note: 'Terkirim ke Grup R&D',
+  });
+  assert.equal(waAck.ok, true);
+  assert.equal(waAck.data?.waReminderAck.weekKey, '2026-W25');
+
+  const adminStatusAfter = await getAdminSystemStatus(db, { bearerToken: adminToken });
+  assert.equal(adminStatusAfter.data?.status.waReminderAck?.weekKey, '2026-W25');
+
+  // 2. Manager R&D & PIC/Staff are blocked (403) from Admin-only System/WA endpoints
+  const mgrStatusDenied = await getAdminSystemStatus(db, { bearerToken: mgrToken });
+  assert.equal(mgrStatusDenied.ok, false);
+  assert.equal(mgrStatusDenied.status, 403);
+
+  const mgrWaDenied = await recordWaReminderAck(db, {
+    bearerToken: mgrToken,
+    weekKey: '2026-W25',
+  });
+  assert.equal(mgrWaDenied.ok, false);
+  assert.equal(mgrWaDenied.status, 403);
+
+  const staffStatusDenied = await getAdminSystemStatus(db, { bearerToken: staffToken });
+  assert.equal(staffStatusDenied.ok, false);
+  assert.equal(staffStatusDenied.status, 403);
+
+  // 3. Admin R&D CAN add custom year and delete individual projects (logged as project_delete)
+  const adminAddYr = await addWorkspaceCustomYear(db, {
+    bearerToken: adminToken,
+    year: '2028',
+    seedProjects: [],
+  });
+  assert.equal(adminAddYr.ok, true);
+
+  const created = await createWorkspaceProject(db, {
+    bearerToken: adminToken,
+    project: makeSampleProject({
+      id: 'admin-del-1',
+      kodeProject: 'NPL26-DEL-1',
+      section: 'NPL',
+      pic: 'JAFAR',
+      year: '2026',
+    }),
+    seedProjects: [],
+  });
+  assert.equal(created.ok, true);
+
+  const adminDel = await deleteWorkspaceProject(db, {
+    bearerToken: adminToken,
+    projectId: 'admin-del-1',
+  });
+  assert.equal(adminDel.ok, true);
+
+  // 4. Admin R&D STILL CANNOT manage Tim & Akun (403), while Manager R&D CAN save normalized whatsappNumber
+  const bootMgr = await getWorkspaceBootstrap(db, { bearerToken: mgrToken, year: '2026', seedProjects: [] });
+  const usersWithWa = (bootMgr.data?.users || []).map((u) =>
+    u.username === 'yudi' ? { ...u, whatsappNumber: '0812-3456-7890' } : u
+  );
+
+  const adminSyncDenied = await syncUsersDirectory(db, {
+    bearerToken: adminToken,
+    users: usersWithWa,
+  });
+  assert.equal(adminSyncDenied.ok, false);
+  assert.equal(adminSyncDenied.status, 403);
+
+  const mgrSyncOk = await syncUsersDirectory(db, {
+    bearerToken: mgrToken,
+    users: usersWithWa,
+  });
+  assert.equal(mgrSyncOk.ok, true);
+  const yudiSynced = mgrSyncOk.data?.users.find((u) => u.username === 'yudi');
+  assert.equal(yudiSynced?.whatsappNumber, '6281234567890');
+
+  // 5. Both Admin R&D and Manager R&D can view Audit Trail (including wa_reminder & project_delete)
+  const mgrLogs = await listWorkspaceActivityLogs(db, { bearerToken: mgrToken, limit: 20 });
+  assert.equal(mgrLogs.ok, true);
+  assert.ok(mgrLogs.data?.logs.some((l) => l.actionType === 'wa_reminder'));
+  assert.ok(mgrLogs.data?.logs.some((l) => l.actionType === 'project_delete'));
+
+  const adminLogs = await listWorkspaceActivityLogs(db, { bearerToken: adminToken, limit: 20 });
+  assert.equal(adminLogs.ok, true);
+  assert.ok(adminLogs.data?.logs.length >= 2);
+});
+
 
 
 

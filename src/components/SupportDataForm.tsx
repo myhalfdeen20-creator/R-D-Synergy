@@ -8,6 +8,7 @@ import {
   CostTrialEntry,
   CostTrialMaterial,
   Role,
+  Section,
   WorkSection,
 } from '../types';
 import {
@@ -33,12 +34,19 @@ import {
   RefreshCw,
   Upload,
 } from 'lucide-react';
-import { formatEmployeeLabel, getUserByPicKey } from '../auth/users';
+import {
+  filterEmployeesBySection,
+  formatEmployeeLabel,
+  formatEmployeeLabelWithSection,
+  getEmployeeSectionOptions,
+  getUserByPicKey,
+} from '../auth/users';
 import { isSectionHeadUser } from '../sectionHeadKpi';
 import { isImpStaffUser } from '../impStaffKpi';
 import { ExportDropdown } from './ExportDropdown';
 import { SectionHeadSupportPanel } from './SectionHeadSupportPanel';
 import { ImpStaffSupportPanel } from './ImpStaffSupportPanel';
+import { useBeforeUnloadWarning } from '../hooks/useBeforeUnloadWarning';
 
 interface SupportDataFormProps {
   projects: Project[];
@@ -204,12 +212,29 @@ export function SupportDataForm({
   onExport,
   isExporting = false,
 }: SupportDataFormProps) {
-  const employees = useMemo(
+  const allEmployees = useMemo(
     () =>
       allowedEmployees && allowedEmployees.length > 0
         ? allowedEmployees
         : getMasterPICs(projects),
     [allowedEmployees, projects]
+  );
+
+  const sectionOptions = useMemo(
+    () => getEmployeeSectionOptions(allEmployees, teamUsers),
+    [allEmployees, teamUsers]
+  );
+  const showSectionFilter = sectionOptions.length > 2;
+  const [sectionFilter, setSectionFilter] = useState<Section>('All');
+  const activeSectionFilter: Section =
+    showSectionFilter && sectionOptions.includes(sectionFilter) ? sectionFilter : 'All';
+
+  const employees = useMemo(
+    () =>
+      showSectionFilter
+        ? filterEmployeesBySection(allEmployees, activeSectionFilter, teamUsers)
+        : allEmployees,
+    [showSectionFilter, allEmployees, activeSectionFilter, teamUsers]
   );
 
   const smartDefaultEmployee = useMemo(
@@ -219,8 +244,9 @@ export function SupportDataForm({
         projects,
         manualKPIs,
         selectedYear,
+        currentSection: activeSectionFilter,
       }),
-    [employees, projects, manualKPIs, selectedYear]
+    [employees, projects, manualKPIs, selectedYear, activeSectionFilter]
   );
 
   const fallbackEmployee =
@@ -241,13 +267,15 @@ export function SupportDataForm({
   const [validationError, setValidationError] = useState('');
   const [expandedTrialIds, setExpandedTrialIds] = useState<Record<string, boolean>>({});
   const [pendingSwitch, setPendingSwitch] = useState<{
-    type: 'employee' | 'month';
+    type: 'employee' | 'month' | 'section';
     value: string;
   } | null>(null);
   const isDirtyRef = useRef(false);
   const hasManualSelectRef = useRef(Boolean(initialEmployee));
   const prevContextKeyRef = useRef<string | null>(null);
   const baseSnapshotRef = useRef<string | null>(null);
+
+  useBeforeUnloadWarning(isDirty);
 
   useEffect(() => {
     isDirtyRef.current = isDirty;
@@ -259,7 +287,11 @@ export function SupportDataForm({
 
   useEffect(() => {
     if (!initialEmployee && !initialMonth) return;
-    if (initialEmployee && employees.includes(initialEmployee)) {
+    if (initialEmployee && allEmployees.includes(initialEmployee)) {
+      const targetUser = getUserByPicKey(initialEmployee, teamUsers);
+      if (showSectionFilter && targetUser && targetUser.section !== 'All' && activeSectionFilter !== 'All' && activeSectionFilter !== targetUser.section) {
+        setSectionFilter('All');
+      }
       hasManualSelectRef.current = true;
       setSelectedEmployee(initialEmployee);
     }
@@ -267,7 +299,7 @@ export function SupportDataForm({
       setSelectedMonth(initialMonth);
     }
     onConsumeInitialTarget?.();
-  }, [initialEmployee, initialMonth, employees, onConsumeInitialTarget]);
+  }, [initialEmployee, initialMonth, allEmployees, teamUsers, showSectionFilter, activeSectionFilter, onConsumeInitialTarget]);
 
   useEffect(() => {
     if (employees.length === 0) return;
@@ -458,10 +490,28 @@ export function SupportDataForm({
     });
   };
 
-  const handleRequestSwitch = (type: 'employee' | 'month', value: string) => {
+  const applySectionSwitch = (nextSection: Section) => {
+    setSectionFilter(nextSection);
+    hasManualSelectRef.current = false;
+    const nextEmployees = filterEmployeesBySection(allEmployees, nextSection, teamUsers);
+    if (nextEmployees.length === 0) return;
+    const nextDefault = selectDefaultEmployeeWithData({
+      employees: nextEmployees,
+      projects,
+      manualKPIs,
+      selectedYear,
+      currentSection: nextSection,
+    });
+    const resolved = nextDefault || nextEmployees[0];
+    setSelectedEmployee(resolved);
+    onActiveEmployeeChange?.(resolved);
+  };
+
+  const handleRequestSwitch = (type: 'employee' | 'month' | 'section', value: string) => {
     if (
       (type === 'employee' && value === activeEmployee) ||
-      (type === 'month' && value === selectedMonth)
+      (type === 'month' && value === selectedMonth) ||
+      (type === 'section' && value === activeSectionFilter)
     ) {
       return;
     }
@@ -469,7 +519,9 @@ export function SupportDataForm({
       setPendingSwitch({ type, value });
       return;
     }
-    if (type === 'employee') {
+    if (type === 'section') {
+      applySectionSwitch(value as Section);
+    } else if (type === 'employee') {
       hasManualSelectRef.current = true;
       setSelectedEmployee(value);
       onActiveEmployeeChange?.(value);
@@ -484,7 +536,9 @@ export function SupportDataForm({
     setPendingSwitch(null);
     setValidationError('');
     setIsDirty(false);
-    if (next.type === 'employee') {
+    if (next.type === 'section') {
+      applySectionSwitch(next.value as Section);
+    } else if (next.type === 'employee') {
       hasManualSelectRef.current = true;
       setSelectedEmployee(next.value);
       onActiveEmployeeChange?.(next.value);
@@ -693,29 +747,100 @@ export function SupportDataForm({
       <div className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0">
         <div className="w-full">
           <div className="py-2 sm:py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2.5">
-            <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-2.5 min-w-0">
-              <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-start gap-2 sm:gap-2.5 min-w-0">
+              <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0">
+                {showSectionFilter && (
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial shrink-0">
+                    <label
+                      htmlFor="support-section-filter"
+                      className="hidden md:inline text-xs font-medium text-slate-500 shrink-0"
+                    >
+                      Section
+                    </label>
+                    <select
+                      id="support-section-filter"
+                      data-testid="support-section-filter"
+                      aria-label="Filter Section Support Data KPI"
+                      value={activeSectionFilter}
+                      onChange={(e) => handleRequestSwitch('section', e.target.value)}
+                      className="w-full sm:w-auto px-2.5 py-1.5 border border-slate-200/80 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-700 bg-white focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer"
+                    >
+                      {sectionOptions.map((sec) => (
+                        <option key={sec} value={sec}>
+                          {sec === 'All' ? 'Semua Section' : `Section ${sec}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {(onOpenIPPImport || onExport) && (
+                  <div className="sm:hidden flex items-center gap-1.5 shrink-0">
+                    {onOpenIPPImport && (
+                      <button
+                        type="button"
+                        onClick={onOpenIPPImport}
+                        data-testid="support-toolbar-import-ipp-mobile"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200/80 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[#D9232E]" />
+                        <span>Import</span>
+                      </button>
+                    )}
+                    {onExport && (
+                      <ExportDropdown
+                        label="Export KPI"
+                        mobileLabel="Export"
+                        testId="support-toolbar-export-mobile"
+                        isExporting={isExporting}
+                        items={[
+                          {
+                            id: 'support-excel',
+                            label: 'Export IPP KPI (Excel)',
+                            description: 'Template IPP bulanan & tahunan',
+                            icon: 'excel',
+                            onClick: () => onExport('excel'),
+                          },
+                          {
+                            id: 'support-pdf',
+                            label: 'Export KPI (PDF)',
+                            description: 'Ringkasan skor karyawan aktif',
+                            icon: 'pdf',
+                            onClick: () => onExport('pdf'),
+                          },
+                        ]}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial">
                 <label
                   htmlFor="support-emp-select"
-                  className="hidden sm:inline text-xs font-medium text-slate-500 shrink-0"
+                  className="text-xs font-medium text-slate-500 shrink-0"
                 >
-                  Karyawan
+                  <span className="sm:hidden">PIC</span>
+                  <span className="hidden sm:inline">Karyawan</span>
                 </label>
                 {employees.length <= 1 ? (
-                  <div className="px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50/70 truncate">
-                    {activeEmployee ? formatEmployeeLabel(activeEmployee, teamUsers) : '—'}
+                  <div className="w-full sm:w-auto px-2.5 py-1.5 border border-slate-200/80 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50/70 truncate">
+                    {activeEmployee
+                      ? formatEmployeeLabelWithSection(activeEmployee, teamUsers)
+                      : '—'}
                   </div>
                 ) : (
                   <select
                     id="support-emp-select"
+                    data-testid="support-emp-select"
                     aria-label="Pilih Karyawan"
                     value={activeEmployee}
                     onChange={(e) => handleRequestSwitch('employee', e.target.value)}
-                    className="w-full sm:w-auto max-w-full px-2.5 py-1.5 border border-slate-200/80 hover:border-slate-300 rounded-lg text-xs font-semibold text-slate-800 bg-white focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer truncate"
+                    className="w-full sm:w-auto min-w-0 max-w-full sm:max-w-[240px] px-2.5 py-1.5 border border-slate-200/80 hover:border-slate-300 rounded-lg text-xs font-semibold text-slate-800 bg-white focus:outline-none focus:border-[#D9232E] focus:ring-2 focus:ring-[#D9232E]/15 cursor-pointer truncate"
                   >
                     {employees.map((emp) => (
                       <option key={emp} value={emp}>
-                        {formatEmployeeLabel(emp, teamUsers)}
+                        {formatEmployeeLabelWithSection(emp, teamUsers)}
                       </option>
                     ))}
                   </select>
@@ -731,46 +856,6 @@ export function SupportDataForm({
               <span className="hidden sm:inline text-xs text-slate-400 tabular-nums whitespace-nowrap">
                 ({filledMonthsCount}/12 bulan terisi)
               </span>
-
-              {(onOpenIPPImport || onExport) && (
-                <div className="sm:hidden flex items-center gap-1.5 shrink-0">
-                  {onOpenIPPImport && (
-                    <button
-                      type="button"
-                      onClick={onOpenIPPImport}
-                      data-testid="support-toolbar-import-ipp-mobile"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200/80 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
-                    >
-                      <Upload className="w-3.5 h-3.5 text-[#D9232E]" />
-                      <span>Import</span>
-                    </button>
-                  )}
-                  {onExport && (
-                  <ExportDropdown
-                    label="Export KPI"
-                    mobileLabel="Export"
-                    testId="support-toolbar-export-mobile"
-                    isExporting={isExporting}
-                    items={[
-                      {
-                        id: 'support-excel',
-                        label: 'Export IPP KPI (Excel)',
-                        description: 'Template IPP bulanan & tahunan',
-                        icon: 'excel',
-                        onClick: () => onExport('excel'),
-                      },
-                      {
-                        id: 'support-pdf',
-                        label: 'Export KPI (PDF)',
-                        description: 'Ringkasan skor karyawan aktif',
-                        icon: 'pdf',
-                        onClick: () => onExport('pdf'),
-                      },
-                    ]}
-                  />
-                  )}
-                </div>
-              )}
             </div>
 
             {/* Compact mobile period status line (Row 2) */}

@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { HokBenEmblem } from './HokBenEmblem';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
   currentUser: UserAccount;
@@ -40,6 +41,7 @@ const VIEW_LABELS: Record<AppView, string> = {
   kpi: 'Performance KPI',
   support: 'Support Data KPI',
   team: 'Tim & Akun',
+  system: 'Sistem & Monitoring',
 };
 
 const MOBILE_VIEW_LABELS: Record<AppView, string> = {
@@ -48,6 +50,7 @@ const MOBILE_VIEW_LABELS: Record<AppView, string> = {
   kpi: 'KPI Kinerja',
   support: 'Support KPI',
   team: 'Tim & Akun',
+  system: 'Sistem',
 };
 
 export function Header({
@@ -374,11 +377,22 @@ export function Header({
           <button
             type="button"
             onClick={() => setIsMobileAccountOpen((prev) => !prev)}
-            aria-label="Menu akun"
+            aria-label={
+              currentUser.mustChangePassword
+                ? 'Menu akun (disarankan ganti kata sandi)'
+                : 'Menu akun'
+            }
             aria-expanded={isMobileAccountOpen}
-            className="w-8 h-8 rounded-full bg-[#D9232E] text-white flex items-center justify-center text-[11px] font-bold shrink-0 cursor-pointer ring-2 ring-[#FDB913]/40"
+            className="relative w-8 h-8 rounded-full bg-[#D9232E] text-white flex items-center justify-center text-[11px] font-bold shrink-0 cursor-pointer ring-2 ring-[#FDB913]/40"
           >
             {currentUser.initials}
+            {currentUser.mustChangePassword && (
+              <span
+                data-testid="mobile-password-dot"
+                aria-hidden="true"
+                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-white"
+              />
+            )}
           </button>
 
           {isMobileAccountOpen && (
@@ -394,12 +408,29 @@ export function Header({
                     setIsMobileAccountOpen(false);
                     onOpenChangePassword();
                   }}
-                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left cursor-pointer"
                 >
-                  <KeyRound className="w-4 h-4 text-slate-500 shrink-0" />
-                  Ganti Kata Sandi
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <KeyRound
+                      className={`w-4 h-4 shrink-0 ${
+                        currentUser.mustChangePassword ? 'text-amber-600' : 'text-slate-500'
+                      }`}
+                    />
+                    <span className="truncate">Ganti Kata Sandi</span>
+                  </span>
+                  {currentUser.mustChangePassword && (
+                    <span className="text-[10px] font-semibold text-amber-700 shrink-0">
+                      Sandi awal
+                    </span>
+                  )}
                 </button>
               )}
+              <div className="px-1 empty:hidden">
+                <PWAInstallButton
+                  variant="menu-item"
+                  onAfterClick={() => setIsMobileAccountOpen(false)}
+                />
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -434,11 +465,22 @@ export function Header({
               type="button"
               onClick={onOpenChangePassword}
               aria-label="Ganti kata sandi"
-              title="Ganti Kata Sandi"
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 text-slate-600 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title={
+                currentUser.mustChangePassword
+                  ? 'Ganti Kata Sandi (masih memakai sandi awal)'
+                  : 'Ganti Kata Sandi'
+              }
+              className="relative inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 text-slate-600 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <KeyRound className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden xl:inline">Sandi</span>
+              {currentUser.mustChangePassword && (
+                <span
+                  data-testid="desktop-password-dot"
+                  aria-hidden="true"
+                  className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-white"
+                />
+              )}
             </button>
           )}
 

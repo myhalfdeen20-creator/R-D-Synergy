@@ -7,16 +7,19 @@ import {
   UserCheck,
   Database,
   Users,
+  ShieldCheck,
   Archive,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
 import { HokBenEmblem } from './HokBenEmblem';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   activeView: AppView;
   onViewChange: (view: AppView) => void;
   canManageTeam?: boolean;
+  canManageSystem?: boolean;
   canOpenYearManager?: boolean;
   onOpenYearManager?: () => void;
   isCollapsed: boolean;
@@ -28,6 +31,7 @@ export function Sidebar({
   activeView,
   onViewChange,
   canManageTeam = false,
+  canManageSystem = false,
   canOpenYearManager = false,
   onOpenYearManager,
   isCollapsed,
@@ -44,6 +48,9 @@ export function Sidebar({
     { id: 'kpi', label: 'Performance KPI', icon: UserCheck },
     { id: 'support', label: 'Support Data KPI', icon: Database },
     ...(canManageTeam ? [{ id: 'team' as const, label: 'Tim & Akun', icon: Users }] : []),
+    ...(canManageSystem
+      ? [{ id: 'system' as const, label: 'Sistem & Monitoring', icon: ShieldCheck }]
+      : []),
   ];
 
   const slaBarColor =
@@ -156,14 +163,14 @@ export function Sidebar({
         </div>
       </nav>
 
-      {/* Utility: Arsip & Kelola Tahun */}
-      {canOpenYearManager && onOpenYearManager && (
-        <div
-          className={cn(
-            'border-t border-slate-200/75 shrink-0',
-            isCollapsed ? 'px-2 py-2' : 'px-2.5 py-2'
-          )}
-        >
+      {/* Utility: Arsip & Kelola Tahun + Install PWA */}
+      <div
+        className={cn(
+          'border-t border-slate-200/75 shrink-0 space-y-1.5 empty:hidden',
+          isCollapsed ? 'px-2 py-2' : 'px-2.5 py-2'
+        )}
+      >
+        {canOpenYearManager && onOpenYearManager && (
           <button
             type="button"
             onClick={onOpenYearManager}
@@ -177,8 +184,9 @@ export function Sidebar({
             <Archive className="w-4 h-4 text-slate-400 shrink-0" />
             {!isCollapsed && <span className="truncate">Arsip &amp; Tahun</span>}
           </button>
-        </div>
-      )}
+        )}
+        <PWAInstallButton variant="sidebar" isCollapsed={isCollapsed} />
+      </div>
 
       {/* Flattened Quiet SLA Rate Footer */}
       <div

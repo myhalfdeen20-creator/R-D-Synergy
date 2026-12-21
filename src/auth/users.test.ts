@@ -6,9 +6,13 @@ import {
   canDeactivateUser,
   canViewProject,
   deriveBaseUsername,
+  filterEmployeesBySection,
   filterProjectsForUser,
   formatEmployeeLabel,
+  formatEmployeeLabelWithSection,
+  formatPicFilterOption,
   getAccessibleSections,
+  getEmployeeSectionOptions,
   getInitialsForPicKey,
   getSelectablePICsForSection,
   getUserById,
@@ -16,6 +20,7 @@ import {
   getUserUsername,
   getVisibleKPIEmployees,
   normalizeUsernameInput,
+  normalizeWhatsappNumber,
   suggestUniquePicKey,
   suggestUniqueUsername,
   validateTeamMemberInput,
@@ -86,9 +91,11 @@ test('Manager R&D sees all 6 sections including LAB and ADM, all projects, and h
   assert.equal(perms.canEditBehaviorScore, true);
   assert.equal(perms.canManageYears, true);
   assert.equal(perms.canManageTeam, true);
+  assert.equal(perms.canManageSystem, false);
+  assert.equal(perms.canViewActivityLog, true);
 });
 
-test('Admin R&D (Radit) belongs to Section ADM with hybrid cross-section access and restricted manager controls', () => {
+test('Admin R&D (Radit) belongs to Section ADM with full archive/system/delete controls while Tim & Akun stays Manager-only', () => {
   const radit = getUserById('radit')!;
   const admProject = makeProject({ id: 'adm-1', kodeProject: 'ADM26-01', section: 'ADM', pic: 'RADIT' });
   const visible = filterProjectsForUser([...sampleProjects, admProject], radit);
@@ -100,10 +107,12 @@ test('Admin R&D (Radit) belongs to Section ADM with hybrid cross-section access 
   assert.equal(perms.canCreateProject, true);
   assert.equal(perms.canEditSupportData, true);
   assert.equal(perms.canExportBackupJSON, true);
-  assert.equal(perms.canDeleteProject, false);
+  assert.equal(perms.canDeleteProject, true);
   assert.equal(perms.canEditBehaviorScore, false);
-  assert.equal(perms.canManageYears, false);
+  assert.equal(perms.canManageYears, true);
   assert.equal(perms.canManageTeam, false);
+  assert.equal(perms.canManageSystem, true);
+  assert.equal(perms.canViewActivityLog, true);
 
   const kpiEmps = getVisibleKPIEmployees(radit, visible);
   assert.equal(kpiEmps.includes('RADIT'), true);
@@ -326,4 +335,29 @@ test('1-word username derivation extracts first word cleanly and prevents collis
   assert.equal(suggestUniqueUsername('Dyah Rahmawati', USER_ACCOUNTS), 'dyah2');
   assert.equal(suggestUniqueUsername('Budi Santoso', USER_ACCOUNTS), 'budi');
 });
+
+test('normalizeWhatsappNumber converts local 08xx numbers to international 62xx and rejects junk', () => {
+  assert.equal(normalizeWhatsappNumber('0812-3456-7890'), '6281234567890');
+  assert.equal(normalizeWhatsappNumber('+62 812 3456 7890'), '6281234567890');
+  assert.equal(normalizeWhatsappNumber('81234567890'), '6281234567890');
+  assert.equal(normalizeWhatsappNumber('12345'), undefined);
+  assert.equal(normalizeWhatsappNumber(''), undefined);
+});
+
+test('section filter & label helpers format sections cleanly without duplication and filter PICs accurately', () => {
+  assert.equal(formatEmployeeLabelWithSection('RADIT'), 'Radit · ADM');
+  assert.equal(formatEmployeeLabelWithSection('DYAH'), 'Dyah Tantri Fridahni (DYAH) · Manager R&D');
+  assert.equal(formatEmployeeLabelWithSection('YUDI'), 'Yudi Tri Wicaksono (YUDI) · MTPP');
+  assert.equal(formatPicFilterOption('YUDI'), 'YUDI · MTPP');
+  assert.equal(formatPicFilterOption('DYAH'), 'DYAH');
+  assert.equal(formatPicFilterOption('UNKNOWN'), 'UNKNOWN');
+
+  const sampleKeys = ['YUDI', 'NAUFAL', 'RADIT', 'JAFAR', 'DYAH'];
+  assert.deepEqual(getEmployeeSectionOptions(sampleKeys), ['All', 'NPL', 'MTPP', 'ADM']);
+  assert.deepEqual(filterEmployeesBySection(sampleKeys, 'All'), sampleKeys);
+  assert.deepEqual(filterEmployeesBySection(sampleKeys, 'MTPP'), ['YUDI', 'NAUFAL']);
+  assert.deepEqual(filterEmployeesBySection(sampleKeys, 'ADM'), ['RADIT']);
+  assert.deepEqual(filterEmployeesBySection(sampleKeys, 'LAB'), []);
+});
+
 

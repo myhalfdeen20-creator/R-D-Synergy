@@ -1,5 +1,6 @@
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +21,7 @@ import {
   deleteWorkspaceProject,
   deleteWorkspaceYear,
   ensureWorkspaceSeeded,
+  getAdminSystemStatus,
   getWorkspaceBootstrap,
   getWorkspacePicProjectCounts,
   getWorkspaceSyncRevision,
@@ -30,6 +32,7 @@ import {
   listWorkspaceActivityLogs,
   listWorkspaceKPIs,
   listWorkspaceProjects,
+  recordWaReminderAck,
   recordWorkspaceBackupHistory,
   restoreWorkspaceYearlyBackup,
   saveWorkspaceEmployeeMonthKPI,
@@ -471,10 +474,17 @@ async function startServer() {
         bearerToken: extractBearerToken(req),
         projectId: req.params.id,
         project: body.project ?? body,
+        expectedUpdatedAt:
+          typeof body.expectedUpdatedAt === 'string' ? body.expectedUpdatedAt : undefined,
+        forceOverwrite: Boolean(body.forceOverwrite),
         envDefaultPassword,
       });
       if (!result.ok || !result.data) {
-        res.status(result.status).json({ error: result.error });
+        res.status(result.status).json({
+          error: result.error,
+          ...(result.conflictCode ? { code: result.conflictCode } : {}),
+          ...(result.serverProject ? { serverProject: result.serverProject } : {}),
+        });
         return;
       }
       res.status(200).json(result.data);
@@ -729,16 +739,77 @@ async function startServer() {
     }
   });
 
+  app.get('/api/system/status', async (req, res) => {
+    try {
+      const result = await getAdminSystemStatus(db, {
+        bearerToken: extractBearerToken(req),
+        envDefaultPassword,
+      });
+      if (!result.ok || !result.data) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.status(200).json(result.data);
+    } catch {
+      res.status(500).json({ error: 'Terjadi kesalahan saat memeriksa status sistem.' });
+    }
+  });
+
+  app.post('/api/system/wa-reminder/ack', async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const result = await recordWaReminderAck(db, {
+        bearerToken: extractBearerToken(req),
+        weekKey: body.weekKey,
+        note: body.note,
+        envDefaultPassword,
+      });
+      if (!result.ok || !result.data) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.status(200).json(result.data);
+    } catch {
+      res.status(500).json({ error: 'Terjadi kesalahan saat mencatat pengiriman pengingat WA.' });
+    }
+  });
+
   app.all('/api/{*splat}', (_req, res) => {
     res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
   });
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
+    const disableHmrWs = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
+      plugins: disableHmrWs
+        ? [
+            {
+              name: 'disable-hmr-client-ws',
+              enforce: 'post',
+              transform(code, id) {
+                if (id.includes('vite/dist/client/client.mjs')) {
+                  return code
+                    .replace(
+                      'transport.connect(createHMRHandler(handleMessage));',
+                      '/* HMR WebSocket disabled via DISABLE_HMR=true */'
+                    )
+                    .replace(
+                      'throw new Error("send was called before connect");',
+                      'return;'
+                    );
+                }
+              },
+            },
+          ]
+        : [],
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        allowedHosts: ['.run.app'],
+        ws: disableHmrWs ? false : undefined,
+        hmr: disableHmrWs ? false : { server: httpServer },
       },
       appType: 'spa',
     });
@@ -751,7 +822,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`HokBen R&D Synergy server listening on http://0.0.0.0:${PORT}`);
   });
 }

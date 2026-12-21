@@ -33,6 +33,8 @@ import {
   recalculateProjectMetrics,
 } from '../utils';
 import { reconcileRemoteDraft, serializeDraftSnapshot } from '../utils/draftSyncGuard';
+import { isProjectConflictError } from '../utils/apiResponseGuard';
+import { useBeforeUnloadWarning } from '../hooks/useBeforeUnloadWarning';
 import {
   USER_ACCOUNTS,
   WORK_SECTIONS,
@@ -44,7 +46,10 @@ import {
 interface ProjectModalProps {
   project: Project | null;
   onClose: () => void;
-  onUpdateProject?: (project: Project) => Promise<void> | void;
+  onUpdateProject?: (
+    project: Project,
+    options?: { expectedUpdatedAt?: string; forceOverwrite?: boolean }
+  ) => Promise<void> | void;
   onDeleteProject?: (projectId: string) => Promise<void> | void;
   onValidateDuplicateCode?: (
     kodeProject: string,
@@ -90,6 +95,7 @@ export function ProjectModal({
   const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [hasRemoteUpdate, setHasRemoteUpdate] = useState(false);
+  const [conflictServerProject, setConflictServerProject] = useState<Project | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
@@ -100,10 +106,13 @@ export function ProjectModal({
   const prevProjectIdRef = useRef<string | null>(null);
   const isDirtyRef = useRef(false);
   const baseSnapshotRef = useRef<string | null>(null);
+  const openedUpdatedAtRef = useRef<string | undefined>(undefined);
   const [showOtherSectionsPics, setShowOtherSectionsPics] = useState(false);
   const [recordHandoverLog, setRecordHandoverLog] = useState(true);
   const [handoverReason, setHandoverReason] = useState('');
   const [picError, setPicError] = useState('');
+
+  useBeforeUnloadWarning(Boolean(project && isDirty));
 
   useEffect(() => {
     isDirtyRef.current = isDirty;
@@ -152,10 +161,12 @@ export function ProjectModal({
 
       prevProjectIdRef.current = project.id;
       baseSnapshotRef.current = incomingSnapshot;
+      openedUpdatedAtRef.current = project.updatedAt;
       isDirtyRef.current = false;
       setDraft(normalizedIncoming);
       setIsDirty(false);
       setHasRemoteUpdate(false);
+      setConflictServerProject(null);
       setSaveError('');
       setShowUnsavedConfirm(false);
       setPicError('');
@@ -173,23 +184,28 @@ export function ProjectModal({
     } else {
       prevProjectIdRef.current = null;
       baseSnapshotRef.current = null;
+      openedUpdatedAtRef.current = undefined;
       isDirtyRef.current = false;
       setDraft(null);
       setIsDirty(false);
       setHasRemoteUpdate(false);
+      setConflictServerProject(null);
       setSaveError('');
       setShowUnsavedConfirm(false);
     }
   }, [project]);
 
-  const handleReloadLatestRemote = () => {
-    if (!project) return;
-    const normalizedIncoming = normalizeForDraft(project);
+  const handleReloadLatestRemote = (overrideProject?: Project) => {
+    const source = overrideProject || project;
+    if (!source) return;
+    const normalizedIncoming = normalizeForDraft(source);
     baseSnapshotRef.current = serializeDraftSnapshot(normalizedIncoming);
+    openedUpdatedAtRef.current = source.updatedAt;
     isDirtyRef.current = false;
     setDraft(normalizedIncoming);
     setIsDirty(false);
     setHasRemoteUpdate(false);
+    setConflictServerProject(null);
     setSaveError('');
     setPicError('');
     setShowUnsavedConfirm(false);
@@ -310,7 +326,7 @@ export function ProjectModal({
     });
   };
 
-  const handleSaveChanges = async () => {
+  const handleSaveChanges = async (forceOverwrite = false) => {
     if (!draft || !project || !onUpdateProject || isSaving) return;
 
     const picTokens = extractPICs(draft.pic);
@@ -403,17 +419,26 @@ export function ProjectModal({
         }
       }
       isDirtyRef.current = false;
-      await onUpdateProject(finalDraft);
+      await onUpdateProject(finalDraft, {
+        expectedUpdatedAt: openedUpdatedAtRef.current,
+        forceOverwrite,
+      });
       setIsDirty(false);
       setHasRemoteUpdate(false);
+      setConflictServerProject(null);
       setShowUnsavedConfirm(false);
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 2000);
     } catch (err) {
       isDirtyRef.current = true;
-      setSaveError(
-        err instanceof Error ? err.message : 'Gagal menyimpan perubahan. Silakan coba lagi.'
-      );
+      if (isProjectConflictError(err)) {
+        setConflictServerProject(err.serverProject || project);
+        setSaveError('');
+      } else {
+        setSaveError(
+          err instanceof Error ? err.message : 'Gagal menyimpan perubahan. Silakan coba lagi.'
+        );
+      }
     } finally {
       setIsSaving(false);
     }
@@ -1799,8 +1824,43 @@ export function ProjectModal({
           </div>
         </div>
 
+        {/* Optimistic Locking Conflict Banner (HTTP 409 VERSION_CONFLICT) */}
+        {conflictServerProject && (
+          <div
+            role="alert"
+            data-testid="project-version-conflict-banner"
+            className="px-3.5 sm:px-5 py-3 bg-rose-50 border-t border-rose-200 flex flex-wrap items-center justify-between gap-2.5 shrink-0"
+          >
+            <div className="flex items-start gap-2 text-xs font-medium text-rose-900 min-w-0 flex-1">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>
+                <strong>Konflik Versi Terdeteksi:</strong> Proyek ini sudah diubah oleh pengguna lain
+                saat Anda sedang mengedit. Pilih muat versi terbaru atau timpa dengan perubahan Anda.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => handleReloadLatestRemote(conflictServerProject)}
+                className="px-2.5 py-1.5 bg-white border border-rose-300 text-rose-800 text-xs font-semibold rounded-md hover:bg-rose-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Muat Versi Terbaru
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => void handleSaveChanges(true)}
+                className="px-2.5 py-1.5 bg-[#D9232E] hover:bg-[#B91C26] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Timpa dengan Perubahan Saya
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Inline Remote Sync Conflict Guard (protects unsaved edits from 45s auto-sync) */}
-        {hasRemoteUpdate && isDirty && (
+        {hasRemoteUpdate && isDirty && !conflictServerProject && (
           <div
             role="status"
             data-testid="project-remote-update-banner"
@@ -1814,7 +1874,7 @@ export function ProjectModal({
             </div>
             <button
               type="button"
-              onClick={handleReloadLatestRemote}
+              onClick={() => handleReloadLatestRemote()}
               className="px-2.5 py-1.5 bg-white border border-amber-300 text-amber-800 text-xs font-semibold rounded-md hover:bg-amber-100 transition-colors cursor-pointer whitespace-nowrap"
             >
               Muat Versi Terbaru
@@ -1927,7 +1987,7 @@ export function ProjectModal({
             <button
               type="button"
               disabled={!isDirty || isSaving}
-              onClick={handleSaveChanges}
+              onClick={() => void handleSaveChanges(false)}
               className="px-3.5 sm:px-4 py-2 bg-[#D9232E] text-white text-xs font-semibold rounded-lg hover:bg-[#B91C26] disabled:bg-slate-300 disabled:cursor-not-allowed flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" />

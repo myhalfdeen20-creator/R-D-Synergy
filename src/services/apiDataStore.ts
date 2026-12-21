@@ -1,4 +1,5 @@
 import {
+  ActivityLogEntry,
   EmployeeSupportData,
   EmployeeYearKPIDoc,
   HandoverResult,
@@ -9,7 +10,9 @@ import {
   Project,
   RestoreMode,
   Section,
+  SystemHealthStatus,
   UserAccount,
+  WaReminderAckInfo,
   WorkSection,
   YearlyBackupPayload,
   YearsMetadataDoc,
@@ -270,12 +273,19 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       return data.project;
     },
 
-    async updateProject(project: Project): Promise<Project> {
+    async updateProject(
+      project: Project,
+      options?: { expectedUpdatedAt?: string; forceOverwrite?: boolean }
+    ): Promise<Project> {
       const data = await workspaceApiRequest<{ project?: Project; revision?: string }>(
         `/api/projects/${encodeURIComponent(project.id)}`,
         {
           method: 'PUT',
-          body: { project },
+          body: {
+            project,
+            ...(options?.expectedUpdatedAt ? { expectedUpdatedAt: options.expectedUpdatedAt } : {}),
+            ...(options?.forceOverwrite ? { forceOverwrite: true } : {}),
+          },
         }
       );
       if (!data.project || typeof data.project !== 'object') {
@@ -293,6 +303,36 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
         }
       );
       recordMutationRevision(data);
+    },
+
+    async listActivityLogs(limit = 50): Promise<ActivityLogEntry[]> {
+      const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
+      const data = await workspaceApiRequest<{ logs?: ActivityLogEntry[] }>(
+        `/api/activity?limit=${safeLimit}`
+      );
+      return Array.isArray(data.logs) ? data.logs : [];
+    },
+
+    async getSystemStatus(): Promise<SystemHealthStatus> {
+      const data = await workspaceApiRequest<{ status?: SystemHealthStatus }>('/api/system/status');
+      if (!data.status) {
+        throw new Error('Respons status sistem dari server tidak valid.');
+      }
+      return data.status;
+    },
+
+    async recordWaReminderAck(weekKey: string, note?: string): Promise<WaReminderAckInfo> {
+      const data = await workspaceApiRequest<{ waReminderAck?: WaReminderAckInfo }>(
+        '/api/system/wa-reminder/ack',
+        {
+          method: 'POST',
+          body: { weekKey, ...(note ? { note } : {}) },
+        }
+      );
+      if (!data.waReminderAck) {
+        throw new Error('Respons pencatatan pengingat WhatsApp tidak valid.');
+      }
+      return data.waReminderAck;
     },
 
     async saveEmployeeMonthKPI(

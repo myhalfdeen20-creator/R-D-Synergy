@@ -1,4 +1,5 @@
 import {
+  ActivityLogEntry,
   EmployeeSupportData,
   EmployeeYearKPIDoc,
   HandoverResult,
@@ -10,7 +11,9 @@ import {
   Project,
   RestoreMode,
   Section,
+  SystemHealthStatus,
   UserAccount,
+  WaReminderAckInfo,
   WorkSection,
   YearlyBackupPayload,
   YearsMetadataDoc,
@@ -137,8 +140,16 @@ export interface DataStoreAdapter {
 
   // Granular 1-write CRUD (NEVER overwrites whole collection in Firestore)
   createProject(project: Project): Promise<Project>;
-  updateProject(project: Project): Promise<Project>;
+  updateProject(
+    project: Project,
+    options?: { expectedUpdatedAt?: string; forceOverwrite?: boolean }
+  ): Promise<Project>;
   deleteProject(projectId: string): Promise<void>;
+
+  // Audit Trail & Admin System Monitoring
+  listActivityLogs?(limit?: number): Promise<ActivityLogEntry[]>;
+  getSystemStatus?(): Promise<SystemHealthStatus>;
+  recordWaReminderAck?(weekKey: string, note?: string): Promise<WaReminderAckInfo>;
 
   // Granular 1-write KPI update (writes ONLY `${picKey}__${year}` doc)
   saveEmployeeMonthKPI(
@@ -1045,7 +1056,10 @@ export function createLocalDataStore(
       return normalized;
     },
 
-    async updateProject(project: Project): Promise<Project> {
+    async updateProject(
+      project: Project,
+      _options?: { expectedUpdatedAt?: string; forceOverwrite?: boolean }
+    ): Promise<Project> {
       const normalized: Project = {
         ...normalizeProject(project),
         updatedAt: new Date().toISOString(),
