@@ -22,6 +22,12 @@ import {
   selectImpStaffClosedProjects,
 } from './impStaffKpi';
 
+import {
+  CLEAN_THIN_BORDER,
+  CLEAN_TOTAL_BORDER,
+  MTPP_EXCEL_THEME,
+} from './ippExcelTheme';
+
 export interface ImpStaffIPPExportOptions {
   projects: Project[];
   manualKPIs: Record<string, EmployeeSupportData>;
@@ -41,41 +47,31 @@ export interface ImpStaffIPPExportResult {
   reportDocCount: number;
 }
 
-const FONT_NAME = 'Calibri';
-const NAVY_DARK = 'FF1B365D';
-const NAVY_SUB = 'FF2C5282';
-const TEAL_BANNER = 'FF2C7A7B';
-const AMBER_BANNER = 'FF975A16';
-const GREEN_TAB = 'FF2F855A';
-const ROW_ZEBRA = 'FFF7FAFC';
-const ROW_WHITE = 'FFFFFFFF';
-const ROW_SUBTOTAL = 'FFDCE8F5';
-const ROW_GROUP = 'FFEBF3FA';
-const ROW_SECTION = 'FFD6E4F0';
-const ROW_PROJ_HDR = 'FFE2E8F0';
-const ROW_CREAM = 'FFFFFBEB';
-const ROW_AMBER_SOFT = 'FFFEFCBF';
-const ROW_META = 'FFF1F5F9';
-const TEXT_DARK = 'FF1A202C';
-const TEXT_MUTED = 'FF4A5568';
-const TEXT_GREEN = 'FF137333';
-const TEXT_AMBER = 'FFB06000';
-const TEXT_RED = 'FFC5221F';
-const BORDER_COLOR = 'FFCBD5E1';
+const FONT_NAME = MTPP_EXCEL_THEME.fontName;
+const NAVY_DARK = MTPP_EXCEL_THEME.textTitle;
+const HEADER_BLUE = MTPP_EXCEL_THEME.headerBg;
+const NAVY_SUB = MTPP_EXCEL_THEME.sectionStripBg;
+const TEAL_BANNER = MTPP_EXCEL_THEME.sectionStripBg;
+const AMBER_BANNER = MTPP_EXCEL_THEME.sectionStripBg;
+const GREEN_TAB = MTPP_EXCEL_THEME.headerBg;
+const ROW_ZEBRA = MTPP_EXCEL_THEME.dataWhite;
+const ROW_WHITE = MTPP_EXCEL_THEME.dataWhite;
+const ROW_SUBTOTAL = MTPP_EXCEL_THEME.totalBg;
+const ROW_GROUP = MTPP_EXCEL_THEME.sectionStripBg;
+const ROW_SECTION = MTPP_EXCEL_THEME.sectionStripBg;
+const ROW_PROJ_HDR = MTPP_EXCEL_THEME.subGroupBg;
+const ROW_CREAM = MTPP_EXCEL_THEME.emptySlotBg;
+const ROW_AMBER_SOFT = MTPP_EXCEL_THEME.default100Bg;
+const ROW_META = MTPP_EXCEL_THEME.metaBg;
+const TEXT_DARK = MTPP_EXCEL_THEME.textDark;
+const TEXT_MUTED = MTPP_EXCEL_THEME.textMuted;
+const TEXT_GREEN = MTPP_EXCEL_THEME.textGreen;
+const TEXT_AMBER = MTPP_EXCEL_THEME.textAmber;
+const TEXT_RED = MTPP_EXCEL_THEME.textRed;
 
-const THIN_BORDER: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: BORDER_COLOR } },
-  bottom: { style: 'thin', color: { argb: BORDER_COLOR } },
-  left: { style: 'thin', color: { argb: BORDER_COLOR } },
-  right: { style: 'thin', color: { argb: BORDER_COLOR } },
-};
+const THIN_BORDER: Partial<ExcelJS.Borders> = CLEAN_THIN_BORDER;
 
-const MED_BOTTOM_NAVY: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: NAVY_DARK } },
-  bottom: { style: 'medium', color: { argb: NAVY_DARK } },
-  left: { style: 'thin', color: { argb: BORDER_COLOR } },
-  right: { style: 'thin', color: { argb: BORDER_COLOR } },
-};
+const MED_BOTTOM_NAVY: Partial<ExcelJS.Borders> = CLEAN_TOTAL_BORDER;
 
 const MONTH_DROPDOWN_LIST = `"${IPP_MONTHS_ID.join(',')}"`;
 const SENSORY_DROPDOWN_LIST =
@@ -190,25 +186,25 @@ function buildSheetBanner(
   title: string,
   subtitle: string,
   lastCol = 12,
-  bannerFill = NAVY_DARK
+  _bannerFill = HEADER_BLUE
 ) {
   ws.mergeCells(2, 2, 2, lastCol);
   const titleCell = ws.getCell(2, 2);
   titleCell.value = title;
   styleRange(ws, 2, 2, 2, lastCol, {
-    fill: bannerFill,
-    font: { size: 12, bold: true, color: { argb: 'FFFFFFFF' } },
-    alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
+    fill: ROW_WHITE,
+    font: { size: 12, bold: true, color: { argb: NAVY_DARK } },
+    alignment: { vertical: 'middle', horizontal: 'left' },
   });
-  ws.getRow(2).height = 26;
+  ws.getRow(2).height = 24;
 
   ws.mergeCells(3, 2, 3, lastCol);
   const subCell = ws.getCell(3, 2);
   subCell.value = subtitle;
   styleRange(ws, 3, 2, 3, lastCol, {
-    fill: ROW_META,
-    font: { size: 8, italic: true, color: { argb: TEXT_MUTED } },
-    alignment: { vertical: 'middle', horizontal: 'left', indent: 1, wrapText: true },
+    fill: ROW_WHITE,
+    font: { size: 8.5, italic: true, color: { argb: TEXT_MUTED } },
+    alignment: { vertical: 'middle', horizontal: 'left', wrapText: true },
   });
   ws.getRow(3).height = 19;
 }
@@ -219,16 +215,17 @@ function buildTableHeaderBanner(
   title: string,
   definition: string,
   headers: string[],
-  bannerFill = NAVY_SUB
+  _bannerFill = NAVY_SUB
 ): number {
   ws.mergeCells(row, 2, row, 12);
   ws.getCell(row, 2).value = title;
   styleRange(ws, row, 2, row, 12, {
-    fill: bannerFill,
-    font: { size: 10, bold: true, color: { argb: 'FFFFFFFF' } },
+    fill: ROW_SECTION,
+    font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
     alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
+    border: THIN_BORDER,
   });
-  ws.getRow(row).height = 22;
+  ws.getRow(row).height = 21;
 
   ws.mergeCells(row + 1, 2, row + 1, 12);
   ws.getCell(row + 1, 2).value = definition;
@@ -237,14 +234,14 @@ function buildTableHeaderBanner(
     font: { size: 8, italic: true, color: { argb: TEXT_MUTED } },
     alignment: { vertical: 'middle', horizontal: 'left', indent: 1, wrapText: true },
   });
-  ws.getRow(row + 1).height = 20;
+  ws.getRow(row + 1).height = 19;
 
   const hdrRow = row + 2;
   headers.forEach((h, idx) => {
     const cell = ws.getCell(hdrRow, 2 + idx);
     cell.value = h;
-    cell.fill = fillSolid(NAVY_DARK);
-    cell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = fillSolid(HEADER_BLUE);
+    cell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: NAVY_DARK } };
     cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.border = THIN_BORDER;
   });
@@ -458,27 +455,27 @@ export async function buildImpStaffIPPWorkbook(
   const s5Name = 'Improvement';
 
   const wsScore = wb.addWorksheet(scorecardSheetName, {
-    properties: { tabColor: { argb: NAVY_DARK } },
+    properties: { tabColor: { argb: HEADER_BLUE } },
     views: [{ zoomScale: 85, showGridLines: true }],
   });
   const wsS1 = wb.addWorksheet(s1Name, {
-    properties: { tabColor: { argb: NAVY_SUB } },
+    properties: { tabColor: { argb: 'FFBDD7EE' } },
     views: [{ zoomScale: 90, showGridLines: true }],
   });
   const wsS2 = wb.addWorksheet(s2Name, {
-    properties: { tabColor: { argb: 'FF2B6CB0' } },
+    properties: { tabColor: { argb: 'FFBDD7EE' } },
     views: [{ zoomScale: 90, showGridLines: true }],
   });
   const wsS3 = wb.addWorksheet(s3Name, {
-    properties: { tabColor: { argb: TEAL_BANNER } },
+    properties: { tabColor: { argb: 'FFBDD7EE' } },
     views: [{ zoomScale: 90, showGridLines: true }],
   });
   const wsCost = wb.addWorksheet(s4Name, {
-    properties: { tabColor: { argb: AMBER_BANNER } },
+    properties: { tabColor: { argb: 'FFD9E1F2' } },
     views: [{ zoomScale: 90, showGridLines: true }],
   });
   const wsImp = wb.addWorksheet(s5Name, {
-    properties: { tabColor: { argb: GREEN_TAB } },
+    properties: { tabColor: { argb: 'FFD9E1F2' } },
     views: [{ zoomScale: 60, showGridLines: true }],
   });
 
@@ -795,7 +792,14 @@ export async function buildImpStaffIPPWorkbook(
     const rowFill = isEmpty ? ROW_CREAM : slot.seqNo % 2 === 0 ? ROW_ZEBRA : ROW_WHITE;
     const stdDays = slot.resolved?.stdDays ?? null;
     const actDays = slot.resolved?.actualDays ?? null;
-    const achRatio = stdDays !== null && actDays !== null && actDays > 0 ? stdDays / actDays : null;
+    const achRatio =
+      stdDays !== null && actDays !== null
+        ? actDays === 0
+          ? stdDays >= 0
+            ? 1
+            : 0
+          : stdDays / actDays
+        : null;
     const speedIdx = slot.resolved ? slot.resolved.speedIndex : null;
 
     wsS1.getCell(curRow, 2).value = { formula: `IF(D${src}="","",B${src})`, result: slot.resolved ? slot.seqNo : '' };
@@ -808,7 +812,7 @@ export async function buildImpStaffIPPWorkbook(
     wsS1.getCell(curRow, 6).value = stdDays !== null ? stdDays : '';
     wsS1.getCell(curRow, 7).value = actDays !== null ? actDays : '';
     wsS1.getCell(curRow, 8).value = {
-      formula: `IF(OR(F${curRow}="",G${curRow}="",G${curRow}=0),"",F${curRow}/G${curRow})`,
+      formula: `IF(OR(F${curRow}="",G${curRow}=""),"",IF(G${curRow}=0,IF(F${curRow}>=0,1,0),F${curRow}/G${curRow}))`,
       result: achRatio !== null ? achRatio : '',
     };
     wsS1.getCell(curRow, 9).value = {
@@ -1434,25 +1438,26 @@ export async function buildImpStaffIPPWorkbook(
       formula: `IF('${s1Name}'!D${src}="","",'${s1Name}'!E${src})`,
       result: slot.resolved ? shortPicLabel : '',
     };
-    wsS3.getCell(s3Row, 6).value = slot.resolved ? isoToExcelDate(slot.resolved.targetEndDate) : '';
-    wsS3.getCell(s3Row, 7).value = slot.resolved ? isoToExcelDate(slot.resolved.actualEndDate) : '';
+    wsS3.getCell(s3Row, 6).value = slot.resolved?.targetEndDate ? isoToExcelDate(slot.resolved.targetEndDate) : '';
+    wsS3.getCell(s3Row, 7).value = slot.resolved?.actualEndDate ? isoToExcelDate(slot.resolved.actualEndDate) : '';
     wsS3.getCell(s3Row, 8).value = {
       formula: `IF(OR(F${s3Row}="",G${s3Row}=""),"",IF(G${s3Row}<=F${s3Row},1,0))`,
-      result: tlIdx !== null ? tlIdx : '',
+      result: slot.resolved?.targetEndDate && slot.resolved?.actualEndDate && tlIdx !== null ? tlIdx : '',
     };
     wsS3.getCell(s3Row, 9).value = {
       formula: `IF(H${s3Row}="","",H${s3Row})`,
-      result: tlIdx !== null ? tlIdx : '',
+      result: slot.resolved?.targetEndDate && slot.resolved?.actualEndDate && tlIdx !== null ? tlIdx : '',
     };
     wsS3.getCell(s3Row, 11).value = {
       formula: `IF(OR(F${s3Row}="",G${s3Row}=""),"",IF(G${s3Row}<F${s3Row},"Lebih cepat "&(F${s3Row}-G${s3Row})&" hari",IF(G${s3Row}=F${s3Row},"Tepat waktu","Terlambat "&(G${s3Row}-F${s3Row})&" hari")))`,
-      result: slot.resolved
-        ? slot.resolved.actualEndDate < slot.resolved.targetEndDate
-          ? 'Lebih cepat dari target'
-          : slot.resolved.actualEndDate === slot.resolved.targetEndDate
-            ? 'Tepat waktu'
-            : 'Terlambat dari target'
-        : '',
+      result:
+        slot.resolved?.targetEndDate && slot.resolved?.actualEndDate
+          ? slot.resolved.actualEndDate < slot.resolved.targetEndDate
+            ? 'Lebih cepat dari target'
+            : slot.resolved.actualEndDate === slot.resolved.targetEndDate
+              ? 'Tepat waktu'
+              : 'Terlambat dari target'
+          : '',
     };
 
     styleRange(wsS3, s3Row, 2, s3Row, 12, {
@@ -1753,21 +1758,21 @@ export async function buildImpStaffIPPWorkbook(
   wsCost.mergeCells('A2:G2');
   wsCost.getCell('A2').value = `COST TRIAL LAB TRIAL & PRODUCTION TRIAL ${year} — ${displayName.toUpperCase()}`;
   styleRange(wsCost, 2, 1, 2, 7, {
-    fill: AMBER_BANNER,
-    font: { size: 11, bold: true, color: { argb: 'FFFFFFFF' } },
-    alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
+    fill: ROW_WHITE,
+    font: { size: 12, bold: true, color: { argb: NAVY_DARK } },
+    alignment: { vertical: 'middle', horizontal: 'left' },
   });
-  wsCost.getRow(2).height = 26;
+  wsCost.getRow(2).height = 24;
 
   wsCost.mergeCells('A3:G3');
   wsCost.getCell('A3').value =
     `Nama project terhubung otomatis dari Sheet "${s1Name}" (Tabel A). Isi Jumlah & Harga/satuan untuk hitung Harga otomatis, atau ketik total langsung di kolom Harga.`;
   styleRange(wsCost, 3, 1, 3, 7, {
-    fill: ROW_META,
+    fill: ROW_WHITE,
     font: { size: 8, italic: true, color: { argb: TEXT_MUTED } },
-    alignment: { vertical: 'middle', horizontal: 'left', indent: 1, wrapText: true },
+    alignment: { vertical: 'middle', horizontal: 'left', wrapText: true },
   });
-  wsCost.getRow(3).height = 22;
+  wsCost.getRow(3).height = 20;
 
   const rupiahFmt = '"Rp "#,##0;\\-"Rp "#,##0;"-"';
   let cRow = 5;
@@ -1783,9 +1788,10 @@ export async function buildImpStaffIPPWorkbook(
     wsCost.mergeCells(cRow, 1, cRow, 7);
     wsCost.getCell(cRow, 1).value = `COSTING LAB TRIAL DAN PROD TRIAL ${mNameUpper} ${year}`;
     styleRange(wsCost, cRow, 1, cRow, 7, {
-      fill: NAVY_SUB,
-      font: { size: 10, bold: true, color: { argb: 'FFFFFFFF' } },
-      alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
+      fill: HEADER_BLUE,
+      font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
+      alignment: { vertical: 'middle', horizontal: 'center' },
+      border: THIN_BORDER,
     });
     wsCost.getRow(cRow).height = 22;
     cRow += 2;
@@ -1828,8 +1834,8 @@ export async function buildImpStaffIPPWorkbook(
       costHeaders.forEach((h, i) => {
         const cell = wsCost.getCell(cRow, i + 1);
         cell.value = h;
-        cell.fill = fillSolid(NAVY_DARK);
-        cell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = fillSolid(HEADER_BLUE);
+        cell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: NAVY_DARK } };
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
         cell.border = THIN_BORDER;
       });
@@ -1904,8 +1910,8 @@ export async function buildImpStaffIPPWorkbook(
       result: monthSum,
     };
     styleRange(wsCost, cRow, 1, cRow, 7, {
-      fill: ROW_AMBER_SOFT,
-      font: { size: 9, bold: true, color: { argb: 'FF744210' } },
+      fill: ROW_SUBTOTAL,
+      font: { size: 9, bold: true, color: { argb: NAVY_DARK } },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', horizontal: 'right' },
     });
@@ -1920,16 +1926,16 @@ export async function buildImpStaffIPPWorkbook(
   wsCost.mergeCells('I2:K2');
   wsCost.getCell('I2').value = `REKAP COST TRIAL ${year}`;
   styleRange(wsCost, 2, 9, 2, 11, {
-    fill: NAVY_DARK,
-    font: { size: 10, bold: true, color: { argb: 'FFFFFFFF' } },
+    fill: HEADER_BLUE,
+    font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
     alignment: { vertical: 'middle', horizontal: 'center' },
     border: THIN_BORDER,
   });
   ['Bulan', 'Jml Project', 'Total Biaya (Rp)'].forEach((h, i) => {
     const cell = wsCost.getCell(3, 9 + i);
     cell.value = h;
-    cell.fill = fillSolid(NAVY_SUB);
-    cell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = fillSolid(ROW_SECTION);
+    cell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: NAVY_DARK } };
     cell.alignment = { vertical: 'middle', horizontal: 'center' };
     cell.border = THIN_BORDER;
   });
@@ -2001,8 +2007,8 @@ export async function buildImpStaffIPPWorkbook(
   wsImp.mergeCells('C10:N10');
   wsImp.getCell('C10').value = 'Improvement';
   styleRange(wsImp, 10, 2, 11, 14, {
-    fill: NAVY_DARK,
-    font: { size: 10, bold: true, color: { argb: 'FFFFFFFF' } },
+    fill: HEADER_BLUE,
+    font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
     alignment: { vertical: 'middle', horizontal: 'center' },
     border: THIN_BORDER,
   });
@@ -2010,7 +2016,7 @@ export async function buildImpStaffIPPWorkbook(
     const cell = wsImp.getCell(11, 3 + m);
     cell.value = new Date(Date.UTC(Number(year) || 2026, m, 1));
     cell.numFmt = 'mmmm yyyy';
-    cell.fill = fillSolid(NAVY_SUB);
+    cell.fill = fillSolid(ROW_SECTION);
   }
   wsImp.getRow(10).height = 22;
   wsImp.getRow(11).height = 22;
@@ -2059,14 +2065,15 @@ export async function buildImpStaffIPPWorkbook(
   wsScore.mergeCells('B2:Z2');
   wsScore.getCell('B2').value = 'PT. EKA BOGAINTI';
   wsScore.getCell('B2').font = { name: FONT_NAME, size: 11, bold: true, color: { argb: NAVY_DARK } };
+  wsScore.getCell('B2').alignment = { vertical: 'middle', horizontal: 'left' };
   wsScore.getRow(2).height = 22;
 
   wsScore.mergeCells('B3:Z3');
   wsScore.getCell('B3').value = `ACHIEVEMENT PERFORMANCE ${year} — INDIVIDUAL PERFORMANCE PLAN (IPP)`;
   styleRange(wsScore, 3, 2, 3, 26, {
-    fill: NAVY_DARK,
-    font: { size: 11, bold: true, color: { argb: 'FFFFFFFF' } },
-    alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
+    fill: ROW_WHITE,
+    font: { size: 13, bold: true, color: { argb: NAVY_DARK } },
+    alignment: { vertical: 'middle', horizontal: 'center' },
   });
   wsScore.getRow(3).height = 26;
 
@@ -2081,10 +2088,9 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.getCell(r, 2).value = lbl;
     wsScore.getCell(r, 6).value = val;
     styleRange(wsScore, r, 2, r, 14, {
-      fill: ROW_META,
+      fill: ROW_WHITE,
       font: { size: 9, bold: true, color: { argb: TEXT_DARK } },
-      border: THIN_BORDER,
-      alignment: { vertical: 'middle' },
+      alignment: { vertical: 'middle', horizontal: 'left' },
     });
     wsScore.getCell(r, 6).font = { name: FONT_NAME, size: 9, bold: false, color: { argb: TEXT_DARK } };
     wsScore.getRow(r).height = 19;
@@ -2100,9 +2106,10 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.mergeCells(startRow, 2, startRow, 26);
     wsScore.getCell(startRow, 2).value = bannerLabel;
     styleRange(wsScore, startRow, 2, startRow, 26, {
-      fill: NAVY_SUB,
-      font: { size: 10, bold: true, color: { argb: 'FFFFFFFF' } },
+      fill: ROW_SECTION,
+      font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
       alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
+      border: THIN_BORDER,
     });
     wsScore.getRow(startRow).height = 22;
 
@@ -2131,12 +2138,12 @@ export async function buildImpStaffIPPWorkbook(
       wsScore.getCell(h2, baseCol + 2).value = 'Value';
     }
     styleRange(wsScore, h1, 2, h2, 26, {
-      fill: NAVY_DARK,
-      font: { size: 9, bold: true, color: { argb: 'FFFFFFFF' } },
+      fill: HEADER_BLUE,
+      font: { size: 9, bold: true, color: { argb: NAVY_DARK } },
       alignment: { vertical: 'middle', horizontal: 'center', wrapText: true },
       border: THIN_BORDER,
     });
-    wsScore.getRow(h1).height = 20;
+    wsScore.getRow(h1).height = 21;
     wsScore.getRow(h2).height = 19;
 
     const goalsCatRow = startRow + 3; // 12 or 42
@@ -2241,7 +2248,7 @@ export async function buildImpStaffIPPWorkbook(
           ? { formula: `IF(${srcRef}="","",${srcRef})`, result: yRatio !== null ? yRatio : '' }
           : '';
         actCell.numFmt = '0.0%';
-        actCell.alignment = { vertical: 'middle', horizontal: 'right' };
+        actCell.alignment = { vertical: 'middle', horizontal: 'center' };
 
         const achCell = wsScore.getCell(r, baseCol + 1);
         achCell.value = {
@@ -2249,7 +2256,7 @@ export async function buildImpStaffIPPWorkbook(
           result: yRatio !== null ? yRatio : '',
         };
         achCell.numFmt = '0.0%';
-        achCell.alignment = { vertical: 'middle', horizontal: 'right' };
+        achCell.alignment = { vertical: 'middle', horizontal: 'center' };
         achCell.font = {
           name: FONT_NAME,
           size: 9,
@@ -2263,7 +2270,7 @@ export async function buildImpStaffIPPWorkbook(
           result: valNum !== null ? valNum : '',
         };
         valCell.numFmt = '0.00';
-        valCell.alignment = { vertical: 'middle', horizontal: 'right' };
+        valCell.alignment = { vertical: 'middle', horizontal: 'center' };
         valCell.font = { name: FONT_NAME, size: 9, bold: true };
       }
       wsScore.getRow(r).height = 21;
@@ -2275,12 +2282,12 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.getCell(goalsSubRow, 7).value = 1;
     wsScore.getCell(goalsSubRow, 7).numFmt = '0%';
     styleRange(wsScore, goalsSubRow, 2, goalsSubRow, 26, {
-      fill: ROW_SUBTOTAL,
+      fill: ROW_SECTION,
       font: { size: 9, bold: true, color: { argb: NAVY_DARK } },
       border: MED_BOTTOM_NAVY,
-      alignment: { vertical: 'middle', horizontal: 'right' },
+      alignment: { vertical: 'middle', horizontal: 'center' },
     });
-    wsScore.getCell(goalsSubRow, 7).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsScore.getCell(goalsSubRow, 2).alignment = { vertical: 'middle', horizontal: 'left' };
     for (let i = 0; i < 6; i++) {
       const mIdx = monthStart + i;
       const valCol = 9 + i * 3 + 2;
@@ -2358,7 +2365,7 @@ export async function buildImpStaffIPPWorkbook(
         actCell.value = ratio !== null ? ratio : '';
         actCell.fill = fillSolid(ROW_CREAM);
         actCell.numFmt = '0.0%';
-        actCell.alignment = { vertical: 'middle', horizontal: 'right' };
+        actCell.alignment = { vertical: 'middle', horizontal: 'center' };
 
         const achCell = wsScore.getCell(r, baseCol + 1);
         achCell.value = {
@@ -2366,7 +2373,7 @@ export async function buildImpStaffIPPWorkbook(
           result: ratio !== null ? ratio : '',
         };
         achCell.numFmt = '0.0%';
-        achCell.alignment = { vertical: 'middle', horizontal: 'right' };
+        achCell.alignment = { vertical: 'middle', horizontal: 'center' };
 
         const valCell = wsScore.getCell(r, baseCol + 2);
         valCell.value = {
@@ -2374,7 +2381,7 @@ export async function buildImpStaffIPPWorkbook(
           result: cellMetric.value !== null ? cellMetric.value : '',
         };
         valCell.numFmt = '0.00';
-        valCell.alignment = { vertical: 'middle', horizontal: 'right' };
+        valCell.alignment = { vertical: 'middle', horizontal: 'center' };
       }
       wsScore.getRow(r).height = 19;
     });
@@ -2385,12 +2392,12 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.getCell(behSubRow, 7).value = 1;
     wsScore.getCell(behSubRow, 7).numFmt = '0%';
     styleRange(wsScore, behSubRow, 2, behSubRow, 26, {
-      fill: ROW_ZEBRA,
+      fill: ROW_SECTION,
       font: { size: 9, bold: true, color: { argb: TEXT_DARK } },
       border: THIN_BORDER,
-      alignment: { vertical: 'middle', horizontal: 'right' },
+      alignment: { vertical: 'middle', horizontal: 'center' },
     });
-    wsScore.getCell(behSubRow, 7).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsScore.getCell(behSubRow, 2).alignment = { vertical: 'middle', horizontal: 'left' };
     for (let i = 0; i < 6; i++) {
       const mIdx = monthStart + i;
       const valCol = 9 + i * 3 + 2;
@@ -2416,13 +2423,11 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.mergeCells(totalRow, 5, totalRow, 8);
     wsScore.getCell(totalRow, 5).value = 'SKOR TOTAL (GOALS + BEHAVIOR)';
     styleRange(wsScore, totalRow, 2, totalRow, 26, {
-      fill: NAVY_DARK,
-      font: { size: 10, bold: true, color: { argb: 'FFFFFFFF' } },
+      fill: ROW_SUBTOTAL,
+      font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
       border: MED_BOTTOM_NAVY,
-      alignment: { vertical: 'middle', horizontal: 'right' },
+      alignment: { vertical: 'middle', horizontal: 'center' },
     });
-    wsScore.getCell(totalRow, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsScore.getCell(totalRow, 4).alignment = { vertical: 'middle', horizontal: 'center' };
     wsScore.getCell(totalRow, 5).alignment = { vertical: 'middle', horizontal: 'left' };
     for (let i = 0; i < 6; i++) {
       const mIdx = monthStart + i;
@@ -2447,7 +2452,7 @@ export async function buildImpStaffIPPWorkbook(
   wsScore.getCell('B67').value =
     'Catatan: (1) Seluruh nilai Actual ditarik langsung dari kolom L (Act Performance YTD) pada masing-masing tabel detail di Sheet 1–3 (Opsi A — tanpa tabel rekap terpisah). (2) Kuartal Audit Documentation & Filling yang belum terbit dibiarkan kosong agar tidak dihitung 0%.';
   styleRange(wsScore, 67, 2, 67, 26, {
-    fill: ROW_META,
+    fill: ROW_WHITE,
     font: { size: 8, italic: true, color: { argb: TEXT_MUTED } },
     alignment: { vertical: 'middle', horizontal: 'left', wrapText: true },
   });
@@ -2471,8 +2476,8 @@ export async function buildImpStaffIPPWorkbook(
       wsScore.mergeCells(r, c1, r, c2);
       wsScore.getCell(r, c1).value = vals[idx];
       styleRange(wsScore, r, c1, r, c2, {
-        fill: isHdr ? NAVY_SUB : ROW_WHITE,
-        font: { size: 9, bold: isHdr || idx === 0, color: { argb: isHdr ? 'FFFFFFFF' : TEXT_DARK } },
+        fill: isHdr ? HEADER_BLUE : ROW_WHITE,
+        font: { size: 9, bold: isHdr || idx === 0, color: { argb: isHdr ? NAVY_DARK : TEXT_DARK } },
         alignment: { vertical: 'middle', horizontal: idx === 0 ? 'left' : 'center' },
         border: THIN_BORDER,
       });

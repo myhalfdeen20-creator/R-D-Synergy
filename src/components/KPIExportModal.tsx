@@ -25,6 +25,14 @@ import {
   isImpStaffUser,
   selectImpStaffClosedProjects,
 } from '../impStaffKpi';
+import {
+  isRtlStaffUser,
+  selectRtlStaffClosedProjects,
+} from '../rtlStaffKpi';
+import {
+  isRtlSectionHeadUser,
+  selectRtlSectionHeadProjects,
+} from '../rtlSectionHeadKpi';
 import { resolveEffectiveKPIProjects } from '../ippReconcile';
 import { resolveProjectKpiDate } from '../utils';
 
@@ -47,10 +55,30 @@ function getDefaultCutoffMonth(
   teamUsers: UserAccount[]
 ): number {
   const emp = getUserByPicKey(picKey, teamUsers);
-  const isSH = isSectionHeadUser(emp);
+  const isRtlSH = isRtlSectionHeadUser(emp);
+  const isRtlStaff = isRtlStaffUser(emp);
+  const isSH = !isRtlSH && isSectionHeadUser(emp);
   const { projects: effProjects } = resolveEffectiveKPIProjects(projects, picKey, manualKPIs, year, {
-    isSectionHead: isSH,
+    isSectionHead: isSH || isRtlSH,
   });
+  if (isRtlSH) {
+    const { closedRows } = selectRtlSectionHeadProjects(effProjects, year, 12, {
+      includeOnGoingSlots: false,
+      manualKPIs,
+      shPicKey: picKey,
+    });
+    if (closedRows.length > 0) {
+      return Math.max(...closedRows.map((r) => (r.monthIndex ?? 0) + 1));
+    }
+    return 12;
+  }
+  if (isRtlStaff) {
+    const rtlClosed = selectRtlStaffClosedProjects(effProjects, picKey, year, 12, manualKPIs);
+    if (rtlClosed.length > 0) {
+      return Math.max(...rtlClosed.map((r) => r.monthIndex + 1));
+    }
+    return 12;
+  }
   if (isSH && emp && emp.section !== 'All') {
     const sectionClosed = selectSectionClosedProjects(effProjects, emp.section, year);
     const months = sectionClosed
@@ -124,36 +152,110 @@ export function KPIExportModal({
     [selectedPic, teamUsers]
   );
 
-  const isSectionHead = isSectionHeadUser(activeEmployee);
+  const isRtlSectionHead = isRtlSectionHeadUser(activeEmployee);
+  const isRtlStaff = isRtlStaffUser(activeEmployee);
+  const isSectionHead = !isRtlSectionHead && isSectionHeadUser(activeEmployee);
   const isImpStaff = isImpStaffUser(activeEmployee);
 
   const { projects: effectiveProjects, snapshotInfo } = useMemo(
     () =>
       resolveEffectiveKPIProjects(projects, selectedPic, manualKPIs, resolvedYear, {
-        isSectionHead,
+        isSectionHead: isSectionHead || isRtlSectionHead,
       }),
-    [projects, selectedPic, manualKPIs, resolvedYear, isSectionHead]
+    [projects, selectedPic, manualKPIs, resolvedYear, isSectionHead, isRtlSectionHead]
   );
 
   const summarySheetName = useMemo(
     () =>
-      isSectionHead
+      isRtlSectionHead
+        ? 'Section Head RTL'
+        : isRtlStaff
+        ? 'RTL-Sr Staff'
+        : isSectionHead
         ? 'SH'
         : isImpStaff
         ? `IPP Sr Staff ${resolvedYear}`
         : resolveIppSummarySheetName(activeEmployee, selectedPic),
-    [isSectionHead, isImpStaff, resolvedYear, activeEmployee, selectedPic]
+    [isRtlSectionHead, isRtlStaff, isSectionHead, isImpStaff, resolvedYear, activeEmployee, selectedPic]
   );
 
   const previewStats = useMemo(() => {
     if (!selectedPic) {
       return {
         completedCount: 0,
+        onGoingCount: 0,
         kaizenCount: 0,
         slaCount: 0,
         costTrialTotal: 0,
         projectCostCount: 0,
         monthsWithProjects: 0,
+      };
+    }
+
+    if (isRtlSectionHead && activeEmployee) {
+      const { closedRows, onGoingRows } = selectRtlSectionHeadProjects(
+        effectiveProjects,
+        resolvedYear,
+        upToMonth,
+        { includeOnGoingSlots: true, manualKPIs, shPicKey: selectedPic }
+      );
+      const monthsWithProjects = new Set(
+        closedRows.map((r) => r.monthIndex).filter((m): m is number => m !== null)
+      ).size;
+      let kaizenCount = 0;
+      let slaCount = 0;
+      let costTrialTotal = 0;
+      let projectCostCount = 0;
+      closedRows.forEach((r) => {
+        if (r.costBudgetRp !== null || r.costActualRp !== null) {
+          projectCostCount++;
+          costTrialTotal += Number(r.costActualRp || 0);
+        }
+      });
+      for (let m = 1; m <= upToMonth; m++) {
+        const mData = getMonthSupportData(manualKPIs, selectedPic, resolvedYear, MONTHS[m - 1]);
+        if (mData) {
+          kaizenCount += (mData.kaizenEntries || []).filter((k) => k.desc.trim().length > 0).length;
+          slaCount += (mData.rtlSectionHead?.slaActivities || []).length || (mData.slaEntries || []).length;
+        }
+      }
+      return {
+        completedCount: closedRows.length,
+        onGoingCount: onGoingRows.length,
+        kaizenCount,
+        slaCount,
+        costTrialTotal,
+        projectCostCount,
+        monthsWithProjects,
+      };
+    }
+
+    if (isRtlStaff) {
+      const rtlClosed = selectRtlStaffClosedProjects(
+        effectiveProjects,
+        selectedPic,
+        resolvedYear,
+        upToMonth,
+        manualKPIs
+      );
+      const monthsWithProjects = new Set(rtlClosed.map((r) => r.monthIndex)).size;
+      let kaizenCount = 0;
+      let slaCount = 0;
+      for (let m = 1; m <= upToMonth; m++) {
+        const mData = getMonthSupportData(manualKPIs, selectedPic, resolvedYear, MONTHS[m - 1]);
+        if (mData) {
+          kaizenCount += (mData.kaizenEntries || []).filter((k) => k.desc.trim().length > 0).length;
+          slaCount += (mData.rtlStaff?.slaActivities || []).length || (mData.slaEntries || []).length;
+        }
+      }
+      return {
+        completedCount: rtlClosed.length,
+        onGoingCount: 0,
+        kaizenCount,
+        slaCount,
+        costTrialTotal: 0,
+        projectCostCount: 0,
+        monthsWithProjects,
       };
     }
 
@@ -239,15 +341,16 @@ export function KPIExportModal({
     );
     const costTrialTotal = costTotals.reduce((sum, item) => sum + item.total, 0);
 
-    return {
-      completedCount: ippProjects.length,
-      kaizenCount,
-      slaCount,
-      costTrialTotal,
-      projectCostCount: 0,
-      monthsWithProjects,
-    };
-  }, [effectiveProjects, manualKPIs, selectedPic, resolvedYear, upToMonth, isSectionHead, isImpStaff, activeEmployee, teamUsers]);
+      return {
+        completedCount: ippProjects.length,
+        onGoingCount: 0,
+        kaizenCount,
+        slaCount,
+        costTrialTotal,
+        projectCostCount: 0,
+        monthsWithProjects,
+      };
+    }, [effectiveProjects, manualKPIs, selectedPic, resolvedYear, upToMonth, isRtlSectionHead, isRtlStaff, isSectionHead, isImpStaff, activeEmployee, teamUsers]);
 
   if (!isOpen) return null;
 
@@ -264,7 +367,36 @@ export function KPIExportModal({
     setExportError('');
     setExportedFile('');
     try {
-      if (isSectionHead && activeEmployee) {
+      if (isRtlSectionHead && activeEmployee) {
+        const { exportRtlSectionHeadIPPToExcel } = await import('../ippRtlSectionHeadExport');
+        const managerUser = teamUsers.find((u) => u.role === 'Manager R&D' && u.status !== 'inactive');
+        const filename = await exportRtlSectionHeadIPPToExcel({
+          projects: effectiveProjects,
+          manualKPIs,
+          shUser: activeEmployee,
+          year: resolvedYear,
+          upToMonth,
+          teamUsers,
+          managerName: managerUser?.fullName || 'Manager R&D',
+          includeOnGoingSlots: true,
+        });
+        setExportedFile(filename);
+      } else if (isRtlStaff) {
+        const { exportRtlStaffIPPToExcel } = await import('../ippRtlStaffExport');
+        const managerUser = teamUsers.find((u) => u.role === 'Manager R&D' && u.status !== 'inactive');
+        const shRtl = teamUsers.find((u) => u.section === 'RTL' && u.role === 'Section Head' && u.status !== 'inactive');
+        const filename = await exportRtlStaffIPPToExcel({
+          projects: effectiveProjects,
+          manualKPIs,
+          picKey: selectedPic,
+          year: resolvedYear,
+          upToMonth,
+          employee: activeEmployee,
+          sectionHeadName: shRtl?.fullName || 'Rifky Dwi Ananda',
+          managerName: managerUser?.fullName || 'Manager R&D',
+        });
+        setExportedFile(filename);
+      } else if (isSectionHead && activeEmployee) {
         const { exportSectionHeadIPPToExcel } = await import('../ippSectionHeadExport');
         const managerUser = teamUsers.find((u) => u.role === 'Manager R&D' && u.status !== 'inactive');
         const filename = await exportSectionHeadIPPToExcel({
@@ -312,7 +444,16 @@ export function KPIExportModal({
     }
   };
 
-  const sheetTabs = isSectionHead
+  const sheetTabs = isRtlSectionHead
+    ? ['Section Head RTL (Scorecard B:AR + 12 Tabel Rumus AU:BH + Slot On-Going 1A)']
+    : isRtlStaff
+    ? [
+        'RTL-Sr Staff',
+        '1_Formulation_Sensory',
+        '2_Prod_Improv_SLA',
+        '3_Maintaining_RTL_Std',
+      ]
+    : isSectionHead
     ? ['SH (Scorecard H1 & H2 + Rincian Tim H1 AD:AN & H2 AQ:BA)']
     : isImpStaff
     ? [
@@ -354,7 +495,11 @@ export function KPIExportModal({
                 Export IPP Achievement Performance
               </h2>
               <p className="text-[11px] text-slate-500">
-                {isSectionHead
+                {isRtlSectionHead
+                  ? 'Format resmi 1 sheet Section Head RTL (12 indikator, kumulatif Jan–Des, slot dinamis On-Going 1A) dengan rumus Excel aktif'
+                  : isRtlStaff
+                  ? 'Format resmi 4 sheet RTL Sr. Staff (Auto Direct Link 3B1, 11 SOP 3A, 6 dokumen 3B2) dengan rumus Excel aktif'
+                  : isSectionHead
                   ? 'Format resmi 1 sheet SH berdampingan (Scorecard H1 & H2 + Rincian Tim) dengan rumus Excel aktif'
                   : isImpStaff
                   ? 'Format resmi 6 sheet IMP PPRI (termasuk tabel Improvement & rumus Excel aktif)'
@@ -492,35 +637,51 @@ export function KPIExportModal({
           <div className="grid grid-cols-3 gap-2.5 tabular-nums">
             <div className="p-3 rounded-lg border border-slate-200/80 bg-white">
               <div className="text-[10.5px] font-medium text-slate-500">
-                {isSectionHead ? `Project Tim ${activeEmployee?.section}` : 'Project Completed'}
+                {isRtlSectionHead
+                  ? 'Project RTL Closed'
+                  : isSectionHead
+                  ? `Project Tim ${activeEmployee?.section}`
+                  : 'Project Completed'}
               </div>
               <div className="text-lg font-bold text-slate-900 mt-0.5">
                 {previewStats.completedCount}
               </div>
               <div className="text-[10px] text-slate-400">
-                di {previewStats.monthsWithProjects} bulan (Jan–{IPP_MONTHS_ID[upToMonth - 1].slice(0, 3)})
+                {isRtlSectionHead && (previewStats.onGoingCount || 0) > 0
+                  ? `+ ${previewStats.onGoingCount} slot On-Going 1A`
+                  : `di ${previewStats.monthsWithProjects} bulan (Jan–${IPP_MONTHS_ID[upToMonth - 1].slice(0, 3)})`}
               </div>
             </div>
             <div className="p-3 rounded-lg border border-slate-200/80 bg-white">
               <div className="text-[10.5px] font-medium text-slate-500">
-                {isSectionHead ? 'Kaizen & SLA Tim' : 'Kaizen & SLA'}
+                {isSectionHead || isRtlSectionHead ? 'Kaizen & SLA Tim' : 'Kaizen & SLA'}
               </div>
               <div className="text-lg font-bold text-slate-900 mt-0.5">
                 {previewStats.kaizenCount} / {previewStats.slaCount}
               </div>
               <div className="text-[10px] text-slate-400">
-                {isSectionHead ? 'agregasi section' : 'entri tercatat'}
+                {isSectionHead || isRtlSectionHead ? 'agregasi section' : 'entri tercatat'}
               </div>
             </div>
             <div className="p-3 rounded-lg border border-slate-200/80 bg-white">
               <div className="text-[10.5px] font-medium text-slate-500">
-                {isSectionHead ? 'Project Cost (1b)' : 'Cost Trial'}
+                {isRtlSectionHead
+                  ? 'RTL Project Cost (1B)'
+                  : isRtlStaff
+                  ? 'Struktur Format'
+                  : isSectionHead
+                  ? 'Project Cost (1b)'
+                  : 'Cost Trial'}
               </div>
               <div className="text-sm font-bold text-emerald-700 mt-1 truncate">
-                Rp {previewStats.costTrialTotal.toLocaleString('id-ID')}
+                {isRtlStaff
+                  ? '4 Sheet RTL'
+                  : `Rp ${previewStats.costTrialTotal.toLocaleString('id-ID')}`}
               </div>
               <div className="text-[10px] text-slate-400">
-                {isSectionHead
+                {isRtlStaff
+                  ? '11 indikator · Direct Link 3B1'
+                  : isSectionHead || isRtlSectionHead
                   ? `${previewStats.projectCostCount} item tercatat`
                   : 'termasuk grafik PNG'}
               </div>
@@ -538,7 +699,11 @@ export function KPIExportModal({
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
               <Layers className="w-3.5 h-3.5 text-[#D9232E]" />
               <span>
-                {isSectionHead
+                {isRtlSectionHead
+                  ? '1 Worksheet Section Head RTL dalam Workbook (.xlsx):'
+                  : isRtlStaff
+                  ? '4 Worksheet RTL Sr. Staff dalam Workbook (.xlsx):'
+                  : isSectionHead
                   ? '1 Worksheet Section Head dalam Workbook (.xlsx):'
                   : isImpStaff
                   ? '6 Worksheet IMP PPRI dalam Workbook (.xlsx):'

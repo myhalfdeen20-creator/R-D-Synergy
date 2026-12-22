@@ -44,8 +44,14 @@ import {
 import { IPPParseResult } from '../ippImport';
 import { SectionHeadIPPParseResult } from '../ippSectionHeadImport';
 import { ImpStaffIPPParseResult } from '../ippImpStaffImport';
+import {
+  RtlSectionHeadIPPParseResult,
+  RtlStaffIPPParseResult,
+} from '../ippRtlImport';
 import { buildSectionHeadMonthlyKPI } from '../sectionHeadKpi';
 import { buildImpStaffMonthlyKPI } from '../impStaffKpi';
+import { buildRtlStaffMonthlyKPI } from '../rtlStaffKpi';
+import { buildRtlSectionHeadMonthlyKPI } from '../rtlSectionHeadKpi';
 import {
   ReconciliationItem,
   buildProjectedProjectsForSyncMode,
@@ -108,6 +114,8 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
   const [parsed, setParsed] = useState<IPPParseResult | null>(null);
   const [shParsed, setShParsed] = useState<SectionHeadIPPParseResult | null>(null);
   const [impParsed, setImpParsed] = useState<ImpStaffIPPParseResult | null>(null);
+  const [rtlStaffParsed, setRtlStaffParsed] = useState<RtlStaffIPPParseResult | null>(null);
+  const [rtlShParsed, setRtlShParsed] = useState<RtlSectionHeadIPPParseResult | null>(null);
 
   // Safe KPI-only default across all staff & all sections
   const [projectSyncMode, setProjectSyncMode] = useState<IPPProjectSyncMode>('kpi-only');
@@ -151,6 +159,8 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     setParsed(null);
     setShParsed(null);
     setImpParsed(null);
+    setRtlStaffParsed(null);
+    setRtlShParsed(null);
     setProjectSyncMode('kpi-only');
     setReconcileFilter('all-diffs');
     setIsReconcileExpanded(true);
@@ -243,11 +253,66 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       );
       const format = await detectIPPWorkbookFormat(buffer);
 
+      if (format === 'rtl-section-head') {
+        if (currentUser.role === 'PIC / Staff') {
+          setParsed(null);
+          setShParsed(null);
+          setImpParsed(null);
+          setRtlStaffParsed(null);
+          setRtlShParsed(null);
+          setParseError(
+            'Format IPP Section Head RTL hanya dapat diimpor oleh Section Head, Manager R&D, atau Admin R&D.'
+          );
+          return;
+        }
+        const { parseRtlSectionHeadIPPWorkbook } = await import('../ippRtlImport');
+        const rtlShResult = await parseRtlSectionHeadIPPWorkbook(buffer, {
+          fileName: file.name,
+          fallbackPicKey: defaultPic,
+          fallbackSection: 'RTL',
+          fallbackYear: targetYear,
+          teamUsers,
+        });
+        setImportScope('rtl-section-head');
+        setParsed(null);
+        setShParsed(null);
+        setImpParsed(null);
+        setRtlStaffParsed(null);
+        setRtlShParsed(rtlShResult);
+        applyDetectedTarget(rtlShResult.metadata.detectedPicKey, rtlShResult.metadata.detectedYear, 'RTL');
+        return;
+      }
+
+      if (format === 'rtl-staff') {
+        const { parseRtlStaffIPPWorkbook } = await import('../ippRtlImport');
+        const rtlStaffResult = await parseRtlStaffIPPWorkbook(buffer, {
+          fileName: file.name,
+          fallbackPicKey: defaultPic,
+          fallbackSection: 'RTL',
+          fallbackYear: targetYear,
+          teamUsers,
+        });
+        setImportScope('rtl-staff');
+        setParsed(null);
+        setShParsed(null);
+        setImpParsed(null);
+        setRtlShParsed(null);
+        setRtlStaffParsed(rtlStaffResult);
+        applyDetectedTarget(
+          rtlStaffResult.metadata.detectedPicKey,
+          rtlStaffResult.metadata.detectedYear,
+          'RTL'
+        );
+        return;
+      }
+
       if (format === 'section-head') {
         if (currentUser.role === 'PIC / Staff') {
           setParsed(null);
           setShParsed(null);
           setImpParsed(null);
+          setRtlStaffParsed(null);
+          setRtlShParsed(null);
           setParseError(
             'Format IPP Section Head (sheet SH) hanya dapat diimpor oleh Section Head, Manager R&D, atau Admin R&D.'
           );
@@ -263,6 +328,8 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
         setImportScope('section-head');
         setParsed(null);
         setImpParsed(null);
+        setRtlStaffParsed(null);
+        setRtlShParsed(null);
         setShParsed(shResult);
         applyDetectedTarget(shResult.metadata.detectedPicKey, shResult.metadata.detectedYear);
         return;
@@ -280,6 +347,8 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
         setImportScope('imp-staff');
         setParsed(null);
         setShParsed(null);
+        setRtlStaffParsed(null);
+        setRtlShParsed(null);
         setImpParsed(impResult);
         applyDetectedTarget(impResult.metadata.detectedPicKey, impResult.metadata.detectedYear, 'IMP');
         return;
@@ -297,12 +366,16 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       setImportScope('staff');
       setShParsed(null);
       setImpParsed(null);
+      setRtlStaffParsed(null);
+      setRtlShParsed(null);
       setParsed(result);
       applyDetectedTarget(result.metadata.detectedPicKey, result.metadata.detectedYear);
     } catch (err) {
       setParsed(null);
       setShParsed(null);
       setImpParsed(null);
+      setRtlStaffParsed(null);
+      setRtlShParsed(null);
       setParseError(
         err instanceof Error
           ? err.message
@@ -331,7 +404,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
   };
 
   const isSHSelfImport =
-    importScope === 'section-head' &&
+    (importScope === 'section-head' || importScope === 'rtl-section-head') &&
     currentUser.role === 'Section Head' &&
     targetPic.trim().toUpperCase() === currentUser.picKey.trim().toUpperCase();
 
@@ -342,6 +415,10 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       ? shParsed
       : importScope === 'imp-staff'
       ? impParsed
+      : importScope === 'rtl-staff'
+      ? rtlStaffParsed
+      : importScope === 'rtl-section-head'
+      ? rtlShParsed
       : parsed
   );
 
@@ -349,11 +426,21 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
   const incomingProjectsForTarget = useMemo(() => {
     const cleanPic = targetPic.trim().toUpperCase();
     const cleanYear = targetYear.trim();
+    if (importScope === 'rtl-section-head') {
+      const combined = [...(rtlShParsed?.projects || []), ...(rtlShParsed?.onGoingProjects || [])];
+      return combined.map((p) => ({
+        ...p,
+        section: 'RTL' as WorkSection,
+        year: cleanYear,
+      }));
+    }
     const rawList =
       importScope === 'section-head'
         ? shParsed?.shOwnProjects || []
         : importScope === 'imp-staff'
         ? impParsed?.projects || []
+        : importScope === 'rtl-staff'
+        ? rtlStaffParsed?.projects || []
         : parsed?.projects || [];
 
     return rawList.map((p) => ({
@@ -363,7 +450,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       pic: cleanPic,
       picKeys: [cleanPic],
     }));
-  }, [importScope, shParsed, impParsed, parsed, targetPic, targetSection, targetYear]);
+  }, [importScope, shParsed, impParsed, rtlStaffParsed, rtlShParsed, parsed, targetPic, targetSection, targetYear]);
 
   const reconcileReport = useMemo(() => {
     if (!hasParsedWorkbook || !targetPic || !/^\d{4}$/.test(targetYear)) return null;
@@ -446,6 +533,10 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
         ? shParsed?.months
         : importScope === 'imp-staff'
         ? impParsed?.months
+        : importScope === 'rtl-staff'
+        ? rtlStaffParsed?.months
+        : importScope === 'rtl-section-head'
+        ? rtlShParsed?.months
         : parsed?.months;
 
     if (!incomingMonthsMap) return null;
@@ -549,6 +640,85 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       };
     }
 
+    if (importScope === 'rtl-staff' && rtlStaffParsed) {
+      const projectedRtl = buildRtlStaffMonthlyKPI(
+        projectedProjects,
+        cleanPic,
+        projectedManualKPIs,
+        cleanYear,
+        MONTHS
+      );
+      const comparisonRows = MONTHS.map((m) => {
+        const excelScore = rtlStaffParsed.scorecardTotals[m];
+        const row = projectedRtl[m];
+        const appScore = row?.totalScore ?? 0;
+        const diff = excelScore !== null ? Number((appScore - excelScore).toFixed(2)) : null;
+        const isAligned = diff !== null ? Math.abs(diff) <= 0.15 : true;
+        return {
+          month: m,
+          semester: (MONTHS.indexOf(m) < 6 ? 'H1' : 'H2') as 'H1' | 'H2',
+          projectCount: row?.closedCount ?? 0,
+          excelScore,
+          appScore,
+          diff,
+          isAligned,
+        };
+      });
+      const activeMonthsWithExcel = comparisonRows.filter((r) => r.excelScore !== null);
+      const alignedCount = activeMonthsWithExcel.filter((r) => r.isAligned).length;
+      return {
+        comparisonRows,
+        activeMonthsWithExcelCount: activeMonthsWithExcel.length,
+        alignedCount,
+      };
+    }
+
+    if (importScope === 'rtl-section-head' && rtlShParsed) {
+      const matchedSh = getUserByPicKey(cleanPic, teamUsers);
+      const shUserObj: UserAccount = matchedSh || {
+        id: 'rtl-sh-preview',
+        fullName: rtlShParsed.metadata.detectedName || 'Rifky Dwi Ananda',
+        username: 'rifky',
+        email: 'rifky@sariroti.com',
+        role: 'Section Head',
+        section: 'RTL',
+        picKey: cleanPic,
+        title: 'Section Head RTL',
+        nik: rtlShParsed.metadata.detectedNik || '2221091',
+      };
+      const projectedRtlSh = buildRtlSectionHeadMonthlyKPI(
+        projectedProjects,
+        shUserObj,
+        projectedManualKPIs,
+        cleanYear,
+        teamUsers,
+        MONTHS
+      );
+      const comparisonRows = MONTHS.map((m) => {
+        const excelScore = rtlShParsed.scorecardTotals[m];
+        const row = projectedRtlSh[m];
+        const appScore = row?.totalScore ?? 0;
+        const diff = excelScore !== null ? Number((appScore - excelScore).toFixed(2)) : null;
+        const isAligned = diff !== null ? Math.abs(diff) <= 0.15 : true;
+        return {
+          month: m,
+          semester: (MONTHS.indexOf(m) < 6 ? 'H1' : 'H2') as 'H1' | 'H2',
+          projectCount: row?.closedCount ?? 0,
+          excelScore,
+          appScore,
+          diff,
+          isAligned,
+        };
+      });
+      const activeMonthsWithExcel = comparisonRows.filter((r) => r.excelScore !== null);
+      const alignedCount = activeMonthsWithExcel.filter((r) => r.isAligned).length;
+      return {
+        comparisonRows,
+        activeMonthsWithExcelCount: activeMonthsWithExcel.length,
+        alignedCount,
+      };
+    }
+
     if (!parsed) return null;
 
     const projectedCumulative = buildCumulativeMonthlyKPI(
@@ -615,6 +785,8 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     parsed,
     shParsed,
     impParsed,
+    rtlStaffParsed,
+    rtlShParsed,
     targetPic,
     targetSection,
     targetYear,
@@ -636,6 +808,10 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       ? shParsed?.metadata
       : importScope === 'imp-staff'
       ? impParsed?.metadata
+      : importScope === 'rtl-staff'
+      ? rtlStaffParsed?.metadata
+      : importScope === 'rtl-section-head'
+      ? rtlShParsed?.metadata
       : parsed?.metadata;
 
   const activeWarnings =
@@ -643,6 +819,10 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       ? shParsed?.warnings || []
       : importScope === 'imp-staff'
       ? impParsed?.warnings || []
+      : importScope === 'rtl-staff'
+      ? rtlStaffParsed?.warnings || []
+      : importScope === 'rtl-section-head'
+      ? rtlShParsed?.warnings || []
       : parsed?.warnings || [];
 
   const detectedPicFromWorkbook = activeMetadata?.detectedPicKey;
@@ -781,6 +961,10 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
           ? shParsed?.months
           : importScope === 'imp-staff'
           ? impParsed?.months
+          : importScope === 'rtl-staff'
+          ? rtlStaffParsed?.months
+          : importScope === 'rtl-section-head'
+          ? rtlShParsed?.months
           : parsed?.months;
 
       if (!monthsPayload) return;
@@ -996,7 +1180,11 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                     className="text-[11px] font-semibold text-[#B91C26]"
                   >
                     Format Terdeteksi:{' '}
-                    {importScope === 'section-head'
+                    {importScope === 'rtl-section-head'
+                      ? 'Section Head RTL (1-Sheet · 12 Indikator)'
+                      : importScope === 'rtl-staff'
+                      ? 'RTL Sr. Staff (4-Sheet · 11 Indikator)'
+                      : importScope === 'section-head'
                       ? 'Section Head (1-Sheet SH)'
                       : importScope === 'imp-staff'
                       ? 'Staff / PIC IMP (6-Sheet PPRI)'
@@ -1195,6 +1383,92 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">
                       Akumulasi 12 bulan
+                    </div>
+                  </div>
+                </div>
+              ) : importScope === 'rtl-staff' && rtlStaffParsed ? (
+                <div
+                  data-testid="import-ipp-summary-grid"
+                  className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 rounded-lg border border-slate-200/80 bg-white overflow-hidden"
+                >
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Proyek RTL Closed</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {rtlStaffParsed.projects.length}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {rtlStaffParsed.zeroClosedMonths.length > 0
+                        ? `0 proyek: ${rtlStaffParsed.zeroClosedMonths.join(', ')}`
+                        : 'Master 3B1 terbaca'}
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Kaizen (2B) &amp; SLA (2C)</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {rtlStaffParsed.kaizenTotal} · {rtlStaffParsed.slaTotal}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Aktivitas tercatat
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Audit Doc (3C)</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {rtlStaffParsed.populatedAuditQuarters}/4 Kuartal
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Kuartal kosong dibiarkan
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Format Workbook</div>
+                    <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+                      4 Sheet RTL
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Kumulatif Jan–Des
+                    </div>
+                  </div>
+                </div>
+              ) : importScope === 'rtl-section-head' && rtlShParsed ? (
+                <div
+                  data-testid="import-ipp-summary-grid"
+                  className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 rounded-lg border border-slate-200/80 bg-white overflow-hidden"
+                >
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Proyek RTL (1A)</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {rtlShParsed.projects.length}
+                    </div>
+                    <div className="text-[11px] text-emerald-700 mt-0.5">
+                      +{rtlShParsed.onGoingProjects.length} slot On-Going dinamis
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Project Cost (1B)</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {rtlShParsed.projectCostCount}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Dukung [OVER APPROVED] &amp; N/A
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Culinary (4) &amp; Align (5)</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {rtlShParsed.culinaryCount} · {rtlShParsed.alignmentCount}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Slot Sem 2 dibiarkan kosong
+                    </div>
+                  </div>
+                  <div className="p-3">
+                    <div className="text-[11px] font-medium text-slate-500">Audit Doc (3C)</div>
+                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {rtlShParsed.populatedAuditQuarters}/4 Kuartal
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Kumulatif Jan–Des (tanpa reset)
                     </div>
                   </div>
                 </div>

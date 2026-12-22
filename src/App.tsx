@@ -1443,8 +1443,12 @@ export default function App() {
         year,
         section,
         importScope:
-          matchedUser?.role === 'Section Head'
+          matchedUser?.role === 'Section Head' && section === 'RTL'
+            ? 'rtl-section-head'
+            : matchedUser?.role === 'Section Head'
             ? 'section-head'
+            : section === 'RTL'
+            ? 'rtl-staff'
             : section === 'IMP'
             ? 'imp-staff'
             : 'staff',

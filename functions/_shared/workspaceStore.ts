@@ -2420,6 +2420,14 @@ function sanitizeIncomingMonthData(raw: unknown): MonthData {
 
   const sectionHead = sanitizeSectionHeadMonthData(obj.sectionHead);
   const impStaff = sanitizeImpStaffMonthData(obj.impStaff);
+  const rtlStaff =
+    obj.rtlStaff && typeof obj.rtlStaff === 'object' && !Array.isArray(obj.rtlStaff)
+      ? (obj.rtlStaff as MonthData['rtlStaff'])
+      : undefined;
+  const rtlSectionHead =
+    obj.rtlSectionHead && typeof obj.rtlSectionHead === 'object' && !Array.isArray(obj.rtlSectionHead)
+      ? (obj.rtlSectionHead as MonthData['rtlSectionHead'])
+      : undefined;
 
   let kpiSnapshotProjects: Project[] | undefined;
   if (Array.isArray(obj.kpiSnapshotProjects)) {
@@ -2440,7 +2448,11 @@ function sanitizeIncomingMonthData(raw: unknown): MonthData {
         ? 'section-head'
         : mRec.importScope === 'imp-staff'
           ? 'imp-staff'
-          : 'staff';
+          : mRec.importScope === 'rtl-staff'
+            ? 'rtl-staff'
+            : mRec.importScope === 'rtl-section-head'
+              ? 'rtl-section-head'
+              : 'staff';
     kpiSnapshotMeta = {
       ...(sanitizeBoundedText(mRec.sourceFileName, 200)
         ? { sourceFileName: sanitizeBoundedText(mRec.sourceFileName, 200) }
@@ -2461,6 +2473,8 @@ function sanitizeIncomingMonthData(raw: unknown): MonthData {
     costTrials,
     ...(sectionHead ? { sectionHead } : {}),
     ...(impStaff ? { impStaff } : {}),
+    ...(rtlStaff ? { rtlStaff } : {}),
+    ...(rtlSectionHead ? { rtlSectionHead } : {}),
     ...(kpiSnapshotProjects !== undefined ? { kpiSnapshotProjects } : {}),
     ...(kpiSnapshotMeta ? { kpiSnapshotMeta } : {}),
   };
@@ -2509,8 +2523,13 @@ export async function importWorkspaceIPP(
       ? 'section-head'
       : params.importScope === 'imp-staff'
         ? 'imp-staff'
-        : 'staff';
-  const isSectionHeadImport = importScope === 'section-head';
+        : params.importScope === 'rtl-staff'
+          ? 'rtl-staff'
+          : params.importScope === 'rtl-section-head'
+            ? 'rtl-section-head'
+            : 'staff';
+  const isSectionHeadImport =
+    importScope === 'section-head' || importScope === 'rtl-section-head';
   const isImpStaffImport = importScope === 'imp-staff';
 
   // Server-enforced default: 'kpi-only' (ZERO writes to projects table unless explicitly 'sync-selected')

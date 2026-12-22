@@ -122,8 +122,10 @@ export interface Project {
   /** Indexed uppercase PIC keys for Firestore array-contains queries */
   picKeys?: string[];
   targetPenyelesaian: string;
-  /** Optional initial planned target before Extend/revision (Excel col H/X) */
+  /** Optional initial planned target before Extend/revision (Excel col H/X/Y) */
   initialTargetDate?: string;
+  /** Optional explicit actual close/completion date (Excel col AG) — never copied from Target */
+  actualCloseDate?: string;
   /** Optional text note when target date is empty (e.g. 'Planning 2027', 'Inisiasi Trial in 2026') */
   targetNote?: string;
   /** Optional sheet classification for official 2-sheet Excel export */
@@ -168,6 +170,8 @@ export interface Project {
   ippExcludedPics?: string[];
   /** Optional IPP Excel title alias remembered when an IPP row is linked to an official Hub project with a slightly different name */
   ippAliasName?: string;
+  /** Optional Section RTL IPP evaluation details (1A-1D Formulation/Sensory, 1B Cost, 3A 11 SOP, 3B1 [EKSTERNAL], 3B2 6 Docs) */
+  rtlMeta?: RtlProjectEvaluation;
   updatedAt?: string;
 }
 
@@ -300,6 +304,169 @@ export interface ImpStaffMonthData {
   docAuditScore?: number | null;
 }
 
+export interface RtlSopStageRecord {
+  stageName: string;
+  targetDate?: string;
+  actualDate?: string;
+  /** Explicit index override (0 | 1 | null) when imported from official RTL IPP */
+  index?: 0 | 1 | null;
+  note?: string;
+}
+
+export interface RtlReportDocRecord {
+  docType: string;
+  /** null = N/A (-) */
+  revisions: number | null;
+  /** Explicit index override (0 | 1 | null) */
+  index?: 0 | 1 | null;
+  isDefault100?: boolean;
+  note?: string;
+}
+
+export interface RtlProjectEvaluation {
+  /** Sequence number from RTL IPP master table (3B1 / 1A) */
+  ippSeqNo?: number;
+  /** Target Perubahan (revised target date YYYY-MM-DD) for 3B1 / 1A Target Acuan */
+  revisedTargetDate?: string;
+  /** Actual closed date YYYY-MM-DD (empty when ON GOING dynamic slot) */
+  actualClosedDate?: string;
+  /** Explicit RTL status ('CLOSED' | 'ON GOING') */
+  rtlStatus?: 'CLOSED' | 'ON GOING';
+  /** Justification/notes for 3B1 / 1A (supports [EKSTERNAL] and [DELAY PR]) */
+  timelineNote?: string;
+  /** Explicit 3B1 / 1A Timeline index override */
+  timelineIndex?: 0 | 1 | null;
+  /** 1A / 1C Formulation Quality (Acceptance Level): 'Tersedia Hasil Analisa', numeric string e.g. '0.75', or '-' (N/A) */
+  formQualityStandard?: string;
+  formQualityActual?: string;
+  formQualityIndex?: 0 | 1 | null;
+  formQualityNote?: string;
+  formQualityDefault100?: boolean;
+  /** 1B Repetition of Formulation (Staff, std <= 3): null = N/A (-) */
+  formRepStandard?: number | null;
+  formRepActual?: number | null;
+  formRepIndex?: 0 | 1 | null;
+  formRepNote?: string;
+  formRepDefault100?: boolean;
+  /** 1C Sensory Analysis Quality (Staff, 2 sub-rows: Metode Uji & Atribut Panel) */
+  sensoryMethodStandard?: string;
+  sensoryMethodActual?: string;
+  sensoryMethodIndex?: 0 | 1 | null;
+  sensoryAttrStandard?: string;
+  sensoryAttrActual?: string;
+  sensoryAttrIndex?: 0 | 1 | null;
+  sensoryQualityNote?: string;
+  sensoryQualityDefault100?: boolean;
+  /** 1D Repetition of Sensory Analysis (Staff, std <= 1): null = N/A (-) */
+  sensoryRepStandard?: number | null;
+  sensoryRepActual?: number | null;
+  sensoryRepIndex?: 0 | 1 | null;
+  sensoryRepNote?: string;
+  sensoryRepDefault100?: boolean;
+  /** 1B RTL Dev Project Cost (Section Head): budget=0 => N/A (-); [OVER APPROVED] => index 1 */
+  costBudgetRp?: number | null;
+  costActualRp?: number | null;
+  costIndex?: 0 | 1 | null;
+  costNote?: string;
+  /** 3A Sistem Compliance (11 SOP RTL stages) */
+  sopStages?: RtlSopStageRecord[];
+  /** 3B2 / 3B Report Accuracy (6 official RTL doc types) */
+  reportDocs?: RtlReportDocRecord[];
+}
+
+export interface RtlSlaActivityEntry {
+  id: string;
+  date?: string;
+  pic?: string;
+  activity: string;
+  /** null = N/A / no request in this month */
+  standard: number | null;
+  actual: number | null;
+  note?: string;
+}
+
+export interface RtlAuditQuarterEntry {
+  quarter: 'Q1' | 'Q2' | 'Q3' | 'Q4';
+  auditedProject: string;
+  /** null = empty input slot (e.g. Q3/Q4) */
+  actual: number | null;
+  note?: string;
+}
+
+export interface RtlDisciplinaryEntry {
+  id: string;
+  personLabel: string;
+  picKey: string;
+  nik?: string;
+  /** null = empty Sem 2 input slot; <= 2 => 100% */
+  lateCount: number | null;
+  lateNote?: string;
+  /** null = empty Sem 2 input slot; = 0 => 100% */
+  absentCount: number | null;
+  absentNote?: string;
+}
+
+export interface RtlCulinaryEntry {
+  id: string;
+  specTitle: string;
+  standard: number;
+  /** null = empty Sem 2 input slot */
+  actual: number | null;
+  note?: string;
+}
+
+export interface RtlAlignmentSubRow {
+  id: string;
+  indicator: string;
+  /** '-' or numeric string e.g. '20', '25', '30' */
+  standard: string;
+  /** '' (blank), '-' (N/A), numeric string, or date string */
+  achievement: string;
+  /** null = N/A or blank; 0 or 1 when evaluated */
+  index: 0 | 1 | null;
+  note?: string;
+}
+
+export interface RtlStaffMonthData {
+  /** True when month explicitly had 0 closed projects (e.g. July) and should score 0% in 1A-1D, 2A, 3A, 3B1, 3B2 */
+  zeroClosedProjectMonth?: boolean;
+  /** Explicit Kaizen actual count for 2B (null = blank slot in Sem 2; 0 = explicit 0% like June) */
+  kaizenActualOverride?: number | null;
+  kaizenNote?: string;
+  /** Detailed RTL SLA log (2C) */
+  slaActivities?: RtlSlaActivityEntry[];
+  /** Explicit flag indicating 2C SLA had no requests this month (carry-forward cumulative vs blank Oct-Dec slot) */
+  slaNoRequestCarryForward?: boolean;
+  /** Quarterly audit entry (stored on Jan/Apr/Jul/Oct or matching month) */
+  auditEntry?: RtlAuditQuarterEntry;
+  /** Optional explicit monthly 1A-1D/3A/3B1/3B2 project evaluations keyed by projectId or seqNo */
+  projectOverrides?: Record<string, RtlProjectEvaluation>;
+}
+
+export interface RtlSectionHeadMonthData {
+  /** 2A Disciplinary & Absenteeism (4 rows/month: Rifky & Gerry x Terlambat <=2 & Mangkir =0) */
+  disciplinaryEntries?: RtlDisciplinaryEntry[];
+  /** 2B Headcount (default 1.5 = SH 0.5 + Staff 1.0) */
+  headcount?: number;
+  /** 2C Improvement actual (null = blank slot in Sem 2) */
+  improvementActualOverride?: number | null;
+  improvementNote?: string;
+  /** 2D Combined RTL Team SLA log */
+  slaActivities?: RtlSlaActivityEntry[];
+  /** 2D carry-forward flag when a month has no SLA request */
+  slaNoRequestCarryForward?: boolean;
+  /** 3C Quarterly Audit Q1-Q4 (synced with Gerry) */
+  auditEntry?: RtlAuditQuarterEntry;
+  /** 4 Culinary Innovation (1 spec/month; null actual = blank Sem 2 slot) */
+  culinaryEntry?: RtlCulinaryEntry;
+  /** 5 Penyelarasan Performance Sr. Staff s/d Manager (5 sub-rows/month) */
+  alignmentSubRows?: RtlAlignmentSubRow[];
+  /** Flag marking Sem 2 project cost (1B) as blank input slot */
+  projectCostBlankSlot?: boolean;
+  /** Optional per-project overrides keyed by projectId */
+  projectOverrides?: Record<string, RtlProjectEvaluation>;
+}
+
 export interface KPISnapshotMeta {
   sourceFileName?: string;
   importedAt: string;
@@ -315,6 +482,8 @@ export interface MonthData {
   costTrials?: CostTrialEntry[];
   sectionHead?: SectionHeadMonthData;
   impStaff?: ImpStaffMonthData;
+  rtlStaff?: RtlStaffMonthData;
+  rtlSectionHead?: RtlSectionHeadMonthData;
   /** Isolated IPP project snapshot for this month when user chooses "Simpan di KPI Saja (Snapshot KPI)" — leaves Project Hub untouched */
   kpiSnapshotProjects?: Project[];
   /** Metadata attached to the first active snapshot month (or Jan) when Snapshot KPI mode is active */
@@ -400,7 +569,12 @@ export interface StorageEstimate {
   status: 'safe' | 'warning' | 'critical';
 }
 
-export type IPPImportScope = 'staff' | 'imp-staff' | 'section-head';
+export type IPPImportScope =
+  | 'staff'
+  | 'imp-staff'
+  | 'section-head'
+  | 'rtl-staff'
+  | 'rtl-section-head';
 
 export type IPPProjectSyncMode = 'kpi-only' | 'kpi-snapshot' | 'sync-selected';
 
@@ -447,6 +621,8 @@ export interface IPPImportResultSummary {
   shAlignmentCount?: number;
   impSensoryCount?: number;
   impReportDocCount?: number;
+  rtlOnGoingCount?: number;
+  rtlCulinaryCount?: number;
 }
 
 

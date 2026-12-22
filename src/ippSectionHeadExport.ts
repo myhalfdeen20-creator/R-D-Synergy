@@ -139,6 +139,18 @@ function setFormulaCell(
   if (numFmt) cell.numFmt = numFmt;
 }
 
+function safeMerge(
+  ws: ExcelJS.Worksheet,
+  r1: number,
+  c1: number,
+  r2: number,
+  c2: number
+) {
+  if (r2 > r1 || c2 > c1) {
+    ws.mergeCells(r1, c1, r2, c2);
+  }
+}
+
 function applyBoxBorder(
   ws: ExcelJS.Worksheet,
   r1: number,
@@ -152,6 +164,94 @@ function applyBoxBorder(
       cell.border = THIN_BORDER;
     }
   }
+}
+
+function estimateWrappedRowHeight(
+  texts: Array<{ value: unknown; colWidth: number }>,
+  minHeight = 19,
+  lineHeight = 13.5
+): number {
+  let maxLines = 1;
+  for (const item of texts) {
+    if (typeof item.value !== 'string' || !item.value) continue;
+    const widthChars = Math.max(8, Math.floor(item.colWidth - 2));
+    let lines = 0;
+    for (const part of item.value.split('\n')) {
+      lines += Math.max(1, Math.ceil(part.length / widthChars));
+    }
+    if (lines > maxLines) maxLines = lines;
+  }
+  return Math.max(minHeight, Math.ceil(maxLines * lineHeight + 6));
+}
+
+function writeDetailSectionTitle(
+  ws: ExcelJS.Worksheet,
+  r: number,
+  startCol: number,
+  text: string,
+  font: Partial<ExcelJS.Font>,
+  rowHeight = 19
+) {
+  safeMerge(ws, r, startCol, r, startCol + 10);
+  const cell = ws.getCell(r, startCol);
+  cell.value = text;
+  cell.font = { name: FONT_NAME, ...font };
+  cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+  ws.getRow(r).height = Math.max(ws.getRow(r).height || 0, rowHeight);
+}
+
+interface DetailRowStyleOptions {
+  /** Column offsets (0..10) that should be left-aligned (default: [1] and notesColOffset) */
+  leftOffsets?: number[];
+  /** Column offsets (0..10) that should be right-aligned (e.g., currency Rp columns) */
+  rightOffsets?: number[];
+  /** Column offsets (0..10) that should be bold */
+  boldOffsets?: number[];
+  /** Optional subtle fill for header/group rows */
+  rowFill?: ExcelJS.Fill;
+  /** Minimum row height */
+  minHeight?: number;
+}
+
+function styleDetailDataRow(
+  ws: ExcelJS.Worksheet,
+  r: number,
+  startCol: number,
+  opts: DetailRowStyleOptions = {}
+) {
+  const leftSet = new Set(opts.leftOffsets ?? [1, 10]);
+  const rightSet = new Set(opts.rightOffsets ?? []);
+  const boldSet = new Set(opts.boldOffsets ?? []);
+  const colWidths = [5, 42, 14, 15, 13, 15, 9, 8, 12, 14, 18];
+  const wrapCandidates: Array<{ value: unknown; colWidth: number }> = [];
+
+  for (let offset = 0; offset <= 10; offset++) {
+    const cell = ws.getCell(r, startCol + offset);
+    const existingBold = Boolean(cell.font?.bold);
+    cell.font = {
+      name: FONT_NAME,
+      size: 8.5,
+      bold: existingBold || boldSet.has(offset),
+      color: cell.font?.color || { argb: 'FF0F172A' },
+    };
+    const horizontal: ExcelJS.Alignment['horizontal'] = rightSet.has(offset)
+      ? 'right'
+      : leftSet.has(offset)
+      ? 'left'
+      : 'center';
+    cell.alignment = { horizontal, vertical: 'middle', wrapText: true };
+    cell.border = THIN_BORDER;
+    if (opts.rowFill) {
+      cell.fill = opts.rowFill;
+    }
+    if (typeof cell.value === 'string' && cell.value.length > 0) {
+      wrapCandidates.push({ value: cell.value, colWidth: colWidths[offset] || 14 });
+    }
+  }
+
+  const computedHeight = estimateWrappedRowHeight(wrapCandidates, opts.minHeight ?? 19);
+  const currentHeight = ws.getRow(r).height || 0;
+  ws.getRow(r).height = Math.max(currentHeight, computedHeight);
 }
 
 function writeScorecardBlock(
@@ -338,19 +438,24 @@ function writeScorecardBlock(
 
   for (const def of rows) {
     const r = goalsStartRow + def.offset;
-    ws.getRow(r).height = 17;
+    const paramWidth = def.code ? 44 : 48.5;
+    ws.getRow(r).height = estimateWrappedRowHeight(
+      [{ value: def.label, colWidth: paramWidth }],
+      18,
+      13
+    );
 
     if (def.code) {
       ws.getCell(r, 5).value = def.code;
       ws.getCell(r, 5).alignment = { horizontal: 'center', vertical: 'middle' };
       ws.getCell(r, 5).font = { name: FONT_NAME, size: 8.5, bold: Boolean(def.isHeader) };
       ws.getCell(r, 6).value = def.label;
-      ws.getCell(r, 6).alignment = { horizontal: 'left', vertical: 'middle' };
+      ws.getCell(r, 6).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
       ws.getCell(r, 6).font = { name: FONT_NAME, size: 8.5, bold: Boolean(def.isHeader) };
     } else {
       ws.mergeCells(r, 5, r, 6);
       ws.getCell(r, 5).value = def.label;
-      ws.getCell(r, 5).alignment = { horizontal: 'left', vertical: 'middle' };
+      ws.getCell(r, 5).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
       ws.getCell(r, 5).font = { name: FONT_NAME, size: 8.5, bold: Boolean(def.isHeader) };
     }
 
@@ -462,14 +567,14 @@ function writeScorecardBlock(
 
         [actCell, achCell, valCell].forEach((c, ci) => {
           c.font = { name: FONT_NAME, size: 8.5, bold: ci === 2 };
-          c.alignment = { horizontal: 'right', vertical: 'middle' };
+          c.alignment = { horizontal: 'center', vertical: 'middle' };
         });
       });
     }
   }
 
   // TOTAL row (Spec Modul E.1: guarded SUM over active Value cells)
-  ws.getRow(totalRow).height = 19;
+  ws.getRow(totalRow).height = 20;
   ws.mergeCells(totalRow, 2, totalRow, 3);
   ws.getCell(totalRow, 2).value = 'TOTAL';
   ws.getCell(totalRow, 2).font = { name: FONT_NAME, size: 9, bold: true };
@@ -480,11 +585,17 @@ function writeScorecardBlock(
   ws.getCell(totalRow, 4).font = { name: FONT_NAME, size: 9, bold: true };
   ws.getCell(totalRow, 4).alignment = { horizontal: 'center', vertical: 'middle' };
 
+  ws.mergeCells(totalRow, 5, totalRow, 8);
+  ws.getCell(totalRow, 5).alignment = { horizontal: 'center', vertical: 'middle' };
+
   monthIndices1Based.forEach((mNum, idx) => {
-    const valCol = 9 + idx * 3 + 2;
+    const baseCol = 9 + idx * 3;
+    const valCol = baseCol + 2;
     const valColL = colLetter(valCol);
     const monthShort = MONTHS[mNum - 1];
     const mKpi = monthlyMap[monthShort];
+    // Merge the 2 empty Actual/% Ach cells under each month on the TOTAL row so layout is crisp
+    ws.mergeCells(totalRow, baseCol, totalRow, baseCol + 1);
     const totalCell = ws.getCell(totalRow, valCol);
     if (mNum <= upToMonth && mKpi && mKpi.totalScoreExact > 0) {
       setFormulaCell(
@@ -496,7 +607,7 @@ function writeScorecardBlock(
       totalCell.fill = TOTAL_PEACH_FILL;
     }
     totalCell.font = { name: FONT_NAME, size: 9, bold: true };
-    totalCell.alignment = { horizontal: 'right', vertical: 'middle' };
+    totalCell.alignment = { horizontal: 'center', vertical: 'middle' };
   });
 
   applyBoxBorder(ws, goalsStartRow, 2, totalRow, 26);
@@ -563,24 +674,26 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   // 100% Dynamic row cursor (Spec Modul B.1: ZERO hardcoded row constants across all sections)
   let r = 3;
 
-  ws.getCell(r, startCol).value = 'DEFINISI PARAMETER';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 10, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'DEFINISI PARAMETER', { size: 10, bold: true }, 20);
   r += 2;
 
-  ws.getCell(r, startCol).value = 'BUSINESS RESULT';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9.5, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'BUSINESS RESULT', { size: 9.5, bold: true }, 19);
   r += 1;
 
-  ws.getCell(r, startCol).value = `1. Effectiveness of ${sectionLabel} Research Improvement Project-machine & tools, Packaging`;
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(
+    ws,
+    r,
+    startCol,
+    `1. Effectiveness of ${sectionLabel} Research Improvement Project-machine & tools, Packaging`,
+    { size: 9, bold: true },
+    19
+  );
   r += 1;
 
-  ws.getCell(r, startCol).value = periodTitle;
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 8.5, italic: true };
+  writeDetailSectionTitle(ws, r, startCol, periodTitle, { size: 8.5, italic: true }, 18);
   r += 1;
 
-  ws.getCell(r, startCol).value = 'TOOLS';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 8.5, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'TOOLS', { size: 8.5, bold: true }, 18);
   r += 1;
 
   // Single Source of Truth: exact Completed projects per month in this semester
@@ -598,8 +711,7 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   // =========================================================================
   // 1A. TIMELINE ACCURACY
   // =========================================================================
-  ws.getCell(r, startCol).value = 'A. TIMELINE ACCURACY';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'A. TIMELINE ACCURACY', { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -679,9 +791,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
         setActRef('timeline', grp.mNum, actRef);
       }
       ws.getCell(r, startCol + 10).value = '';
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [1, 10],
+        boldOffsets: idx === 0 ? [8, 9] : [],
+      });
       r += 1;
     });
+    safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
+    safeMerge(ws, monthStartRow, startCol + 9, monthEndRow, startCol + 9);
   }
   const tlDataEndRow = r - 1;
   r += 2; // Dynamic spacing: prevSectionEndRow + 2
@@ -689,8 +806,7 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   // =========================================================================
   // 1B. PROJECT COST (Unlimited dynamic rows — supports 18+ H1 & 23+ H2)
   // =========================================================================
-  ws.getCell(r, startCol).value = `B. ${sectionLabel.toUpperCase()} PROJECT COST`;
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, `B. ${sectionLabel.toUpperCase()} PROJECT COST`, { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -771,17 +887,22 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
         setActRef('projectCost', mNum, actRef);
       }
       ws.getCell(r, startCol + 9).value = item.note || '';
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [1, 9],
+        rightOffsets: [3, 5],
+        boldOffsets: idx === 0 ? [8, 10] : [],
+      });
       r += 1;
     });
+    safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
+    safeMerge(ws, monthStartRow, startCol + 10, monthEndRow, startCol + 10);
   }
   r += 2;
 
   // =========================================================================
   // 1C. IMPROVEMENT BENEFIT LEVEL (Spec Modul C)
   // =========================================================================
-  ws.getCell(r, startCol).value = 'C. IMPROVEMENT BENEFIT LEVEL';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'C. IMPROVEMENT BENEFIT LEVEL', { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -855,17 +976,21 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
         setActRef('benefit', grp.mNum, actRef);
       }
       ws.getCell(r, startCol + 10).value = '';
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [1, 10],
+        boldOffsets: idx === 0 ? [8, 9] : [],
+      });
       r += 1;
     });
+    safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
+    safeMerge(ws, monthStartRow, startCol + 9, monthEndRow, startCol + 9);
   }
   r += 2;
 
   // =========================================================================
   // 2A. DISCIPLINARY & ABSENTEEISM LEVEL
   // =========================================================================
-  ws.getCell(r, startCol).value = 'A. DISCIPLINARY & ABSENTEEISM LEVEL*';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'A. DISCIPLINARY & ABSENTEEISM LEVEL*', { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -969,9 +1094,16 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
         );
         setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, '');
       }
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [10],
+        boldOffsets: idx === 0 ? [1, 8, 9] : [],
+      });
       r += 1;
     });
+    safeMerge(ws, discStartRow, startCol, discEndRow, startCol);
+    safeMerge(ws, discStartRow, startCol + 1, discEndRow, startCol + 1);
+    safeMerge(ws, discStartRow, startCol + 4, discEndRow, startCol + 4);
+    safeMerge(ws, discStartRow, startCol + 8, discEndRow, startCol + 8);
 
     entries.forEach((e, idx) => {
       const aIdx = evaluateAbsenteeismRowIndex(e);
@@ -1013,17 +1145,25 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
         );
         setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, '');
       }
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [10],
+        boldOffsets: idx === 0 ? [1, 8] : [],
+      });
       r += 1;
     });
+    safeMerge(ws, absStartRow, startCol, absEndRow, startCol);
+    safeMerge(ws, absStartRow, startCol + 1, absEndRow, startCol + 1);
+    safeMerge(ws, absStartRow, startCol + 4, absEndRow, startCol + 4);
+    safeMerge(ws, absStartRow, startCol + 8, absEndRow, startCol + 8);
+    // Merge Act Performance across the full month block (Disciplinary + Absenteeism)
+    safeMerge(ws, discStartRow, startCol + 9, absEndRow, startCol + 9);
   }
   r += 2;
 
   // =========================================================================
   // 2B. PRODUCTIVITY LEVEL (Spec Modul A.3: COUNTIF directly from 1A Timeline!)
   // =========================================================================
-  ws.getCell(r, startCol).value = 'B. PRODUCTIVITY LEVEL';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'B. PRODUCTIVITY LEVEL', { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -1098,18 +1238,26 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
       );
       setActRef('productivity', mNum, actRef);
     }
-    applyBoxBorder(ws, r, startCol, r, startCol + 10);
+    styleDetailDataRow(ws, r, startCol, {
+      leftOffsets: [1, 10],
+      boldOffsets: [8, 9],
+    });
     r += 1;
   });
-  ws.getCell(r, startCol).value = `Std Productivitas : ${baseHeadConfig.staffPicKeys.length * 3}/${effHeadcountWeight} = ${effStdProductivity}`;
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 8, italic: true };
+  writeDetailSectionTitle(
+    ws,
+    r,
+    startCol,
+    `Std Productivitas : ${baseHeadConfig.staffPicKeys.length * 3}/${effHeadcountWeight} = ${effStdProductivity}`,
+    { size: 8, italic: true },
+    17
+  );
   r += 2;
 
   // =========================================================================
   // 2C. IMPROVEMENT LEVEL (KAIZEN)
   // =========================================================================
-  ws.getCell(r, startCol).value = 'C. IMPROVEMENT LEVEL';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'C. IMPROVEMENT LEVEL', { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -1188,17 +1336,21 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
         );
         setActRef('improvement', mNum, actRef);
       }
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [1, 9],
+        boldOffsets: idx === 0 ? [8, 10] : [],
+      });
       r += 1;
     });
+    safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
+    safeMerge(ws, monthStartRow, startCol + 10, monthEndRow, startCol + 10);
   }
   r += 2;
 
   // =========================================================================
   // 3. SLA
   // =========================================================================
-  ws.getCell(r, startCol).value = '3. SLA';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, '3. SLA', { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -1265,20 +1417,23 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
         );
         setActRef('sla', mNum, actRef);
       }
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [1, 9],
+        boldOffsets: idx === 0 ? [8, 10] : [],
+      });
       r += 1;
     });
+    safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
+    safeMerge(ws, monthStartRow, startCol + 10, monthEndRow, startCol + 10);
   }
   r += 2;
 
   // =========================================================================
   // BUSINESS PROCESS/INITIATIVES — BP-1A. SISTEM COMPLIANCE (Spec Modul D)
   // =========================================================================
-  ws.getCell(r, startCol).value = 'BUSINESS PROCESS/INITIATIVES';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9.5, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'BUSINESS PROCESS/INITIATIVES', { size: 9.5, bold: true }, 19);
   r += 1;
-  ws.getCell(r, startCol).value = 'A. SISTEM COMPLIANCE';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'A. SISTEM COMPLIANCE', { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -1318,7 +1473,11 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
       ws.getCell(r, startCol + 1).font = { name: FONT_NAME, size: 8.5, bold: true };
       ws.getCell(r, startCol + 2).value = p.pic || (p.picKeys || []).join(', ');
       ws.getCell(r, startCol + 3).value = IPP_MONTHS_ID[grp.mNum - 1];
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [1, 9],
+        boldOffsets: [0, 1, 8, 10],
+        rowFill: SUBHEADER_GRAY_FILL,
+      });
       r += 1;
 
       const stageStartRow = r;
@@ -1361,7 +1520,9 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
         }
         setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, st.index);
 
-        applyBoxBorder(ws, r, startCol, r, startCol + 10);
+        styleDetailDataRow(ws, r, startCol, {
+          leftOffsets: [1, 9],
+        });
         r += 1;
       }
       const stageEndRow = r - 1;
@@ -1379,8 +1540,10 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
         ws.getCell(projHeaderRow, startCol + 8).value = Number((projScore / 100).toFixed(4));
         ws.getCell(projHeaderRow, startCol + 8).numFmt = '0.0%';
       }
+      safeMerge(ws, projHeaderRow, startCol + 8, Math.max(projHeaderRow, stageEndRow), startCol + 8);
     });
 
+    const monthLastRow = r - 1;
     const actRef = cellAddr(startCol + 10, monthFirstHeaderRow);
     setFormulaCell(
       ws.getCell(monthFirstHeaderRow, startCol + 10),
@@ -1388,6 +1551,7 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
       Number(((mKpi?.metrics.sistemCompliance.actualPct || 0) / 100).toFixed(4)),
       '0.00%'
     );
+    safeMerge(ws, monthFirstHeaderRow, startCol + 10, monthLastRow, startCol + 10);
     setActRef('sistemCompliance', grp.mNum, actRef);
   }
   r += 2;
@@ -1395,8 +1559,7 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   // =========================================================================
   // BP-1B. BASIC PRINCIPLE OPERATIONAL COMPLIANCE
   // =========================================================================
-  ws.getCell(r, startCol).value = 'B. BASIC PRINCIPLE OPERATIONAL COMPLIANCE';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'B. BASIC PRINCIPLE OPERATIONAL COMPLIANCE', { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -1426,12 +1589,16 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     let docPassSum = 0;
     let docTotalCount = 0;
 
-    grp.projects.forEach((p) => {
+    grp.projects.forEach((p, pIdx) => {
       ws.getCell(r, startCol).value = bpSeq++;
       ws.getCell(r, startCol + 1).value = p.namaProject;
       ws.getCell(r, startCol + 1).font = { name: FONT_NAME, size: 8.5, bold: true };
       ws.getCell(r, startCol + 2).value = p.pic || (p.picKeys || []).join(', ');
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [1, 9],
+        boldOffsets: pIdx === 0 ? [0, 1, 8, 10] : [0, 1],
+        rowFill: SUBHEADER_GRAY_FILL,
+      });
       r += 1;
 
       const docs =
@@ -1458,7 +1625,9 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
           '0%'
         );
         setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, pass);
-        applyBoxBorder(ws, r, startCol, r, startCol + 10);
+        styleDetailDataRow(ws, r, startCol, {
+          leftOffsets: [1, 9],
+        });
         r += 1;
       }
     });
@@ -1480,6 +1649,8 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
       Number(((mKpi?.metrics.basicPrinciple.actualPct || 0) / 100).toFixed(4)),
       '0.00%'
     );
+    safeMerge(ws, monthFirstRow, startCol + 8, monthLastRow, startCol + 8);
+    safeMerge(ws, monthFirstRow, startCol + 10, monthLastRow, startCol + 10);
     setActRef('basicPrinciple', grp.mNum, actRef);
   }
   r += 2;
@@ -1487,8 +1658,7 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   // =========================================================================
   // BP-1C. DOCUMENTATION & FILING (Spec Modul E.3: Q4 -> Q3 fallback ref)
   // =========================================================================
-  ws.getCell(r, startCol).value = 'C. DOCUMENTATION & FILLING';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, 'C. DOCUMENTATION & FILLING', { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -1657,9 +1827,17 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
           );
         }
       }
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [1, 9],
+        boldOffsets: idx === 0 ? [8, 10] : [],
+      });
       r += 1;
     });
+    safeMerge(ws, qStartRow, startCol, qEndRow, startCol);
+    safeMerge(ws, qStartRow, startCol + 1, qEndRow, startCol + 1);
+    safeMerge(ws, qStartRow, startCol + 3, qEndRow, startCol + 3);
+    safeMerge(ws, qStartRow, startCol + 8, qEndRow, startCol + 8);
+    safeMerge(ws, qStartRow, startCol + 10, qEndRow, startCol + 10);
 
     if (q.key === 'Q1') q1DocRef = qActRef;
     else if (q.key === 'Q2') q2DocRef = qActRef;
@@ -1677,8 +1855,7 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   // =========================================================================
   // BP-2. IMPROVEMENT 1 - REPORTING SKILL
   // =========================================================================
-  ws.getCell(r, startCol).value = '2. IMPROVEMENT 1 - REPORTING SKILL';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(ws, r, startCol, '2. IMPROVEMENT 1 - REPORTING SKILL', { size: 9, bold: true }, 19);
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -1715,6 +1892,7 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   const repEntryMonRefs: string[] = [];
   let repFirstActRef: string | undefined;
 
+  const repFirstRow = r;
   semReportingEntries.forEach((e, idx) => {
     const revPass = e.revisions < 2 ? 1 : 0;
     const sysPass = e.sistematikaOk ? 1 : 0;
@@ -1748,15 +1926,15 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     if (idx === 0) {
       repFirstActRef = cellAddr(startCol + 10, r1);
     }
-    applyBoxBorder(ws, r1, startCol, r1, startCol + 10);
+    styleDetailDataRow(ws, r1, startCol, {
+      leftOffsets: [1, 9],
+      boldOffsets: idx === 0 ? [8, 10] : [8],
+      minHeight: 20,
+    });
 
     // Row 2: Sistematika 7 poin
     const achRef2 = cellAddr(startCol + 5, r2);
     const pctRef2 = cellAddr(startCol + 6, r2);
-    ws.getCell(r2, startCol).value = idx + 1;
-    ws.getCell(r2, startCol + 1).value = e.title;
-    ws.getCell(r2, startCol + 2).value = e.pic;
-    ws.getCell(r2, startCol + 3).value = e.periodLabel;
     ws.getCell(r2, startCol + 4).value = sysText;
     ws.getCell(r2, startCol + 5).value = e.sistematikaOk ? 'OK' : 'NOT OK';
     setFormulaCell(
@@ -1766,9 +1944,19 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
       '0.0%'
     );
     setFormulaCell(ws.getCell(r2, startCol + 7), `IF(${pctRef2}="","",${pctRef2})`, sysPass);
-    applyBoxBorder(ws, r2, startCol, r2, startCol + 10);
+    styleDetailDataRow(ws, r2, startCol, {
+      leftOffsets: [1, 4, 9],
+      minHeight: 112,
+    });
+
+    safeMerge(ws, r1, startCol, r2, startCol);
+    safeMerge(ws, r1, startCol + 1, r2, startCol + 1);
+    safeMerge(ws, r1, startCol + 2, r2, startCol + 2);
+    safeMerge(ws, r1, startCol + 3, r2, startCol + 3);
+    safeMerge(ws, r1, startCol + 8, r2, startCol + 8);
     r += 2;
   });
+  const repLastRow = r - 1;
 
   if (repFirstActRef && repEntryMonRefs.length > 0) {
     const avgRep =
@@ -1780,6 +1968,7 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
       Number(avgRep.toFixed(4)),
       '0%'
     );
+    safeMerge(ws, repFirstRow, startCol + 10, repLastRow, startCol + 10);
     for (const mNum of monthIndices) {
       if (mNum <= upToMonth && monthlyMap[MONTHS[mNum - 1]]?.metrics.reportingSkill.active) {
         setActRef('reportingSkill', mNum, repFirstActRef);
@@ -1791,8 +1980,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   // =========================================================================
   // BP-3. IMPROVEMENT 2 - PENYELARASAN PERFORMANCE SR.STAFF sd MANAGER
   // =========================================================================
-  ws.getCell(r, startCol).value = '3. IMPROVEMENT 2 - PENYELARASAN PERFORMANCE SR.STAFF sd MANAGER';
-  ws.getCell(r, startCol).font = { name: FONT_NAME, size: 9, bold: true };
+  writeDetailSectionTitle(
+    ws,
+    r,
+    startCol,
+    '3. IMPROVEMENT 2 - PENYELARASAN PERFORMANCE SR.STAFF sd MANAGER',
+    { size: 9, bold: true },
+    19
+  );
   r += 1;
 
   styleDetailHeaderRow(ws, r, startCol, [
@@ -1876,9 +2071,16 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
         );
         setActRef('penyelarasan', mNum, actRef);
       }
-      applyBoxBorder(ws, r, startCol, r, startCol + 10);
+      styleDetailDataRow(ws, r, startCol, {
+        leftOffsets: [1, 9],
+        boldOffsets: idx === 0 ? [8, 10] : [],
+      });
       r += 1;
     });
+    safeMerge(ws, monthStartRow, startCol, monthEndRow, startCol);
+    safeMerge(ws, monthStartRow, startCol + 3, monthEndRow, startCol + 3);
+    safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
+    safeMerge(ws, monthStartRow, startCol + 10, monthEndRow, startCol + 10);
   }
 
   return {
@@ -1951,12 +2153,25 @@ export async function buildSectionHeadIPPWorkbook(
   ws.getColumn(42).width = 3;
   setDetailBandWidths(H2_START_COL);
 
-  // Header Identity (Rows 1..7)
+  // Header Identity (Rows 1..7) — cleanly merged & aligned
+  safeMerge(ws, 1, 2, 1, 6);
   ws.getCell('B1').value = 'PT. EKA BOGAINTI';
-  ws.getCell('B1').font = { name: FONT_NAME, size: 9, bold: true };
+  ws.getCell('B1').font = { name: FONT_NAME, size: 9.5, bold: true };
+  ws.getCell('B1').alignment = { horizontal: 'left', vertical: 'middle' };
+  ws.getRow(1).height = 18;
 
+  safeMerge(ws, 3, 2, 3, 26);
   ws.getCell('B3').value = 'ACHIEVEMENT PERFORMANCE';
-  ws.getCell('B3').font = { name: FONT_NAME, size: 12, bold: true };
+  ws.getCell('B3').font = { name: FONT_NAME, size: 13, bold: true, color: { argb: 'FF0F172A' } };
+  ws.getCell('B3').alignment = { horizontal: 'center', vertical: 'middle' };
+  ws.getRow(3).height = 24;
+
+  safeMerge(ws, 5, 2, 5, 5);
+  safeMerge(ws, 5, 6, 5, 12);
+  safeMerge(ws, 6, 2, 6, 5);
+  safeMerge(ws, 6, 6, 6, 12);
+  safeMerge(ws, 7, 2, 7, 5);
+  safeMerge(ws, 7, 6, 7, 12);
 
   ws.getCell('B5').value = 'NAME';
   ws.getCell('F5').value = `: ${shUser.fullName}`;
@@ -1965,7 +2180,12 @@ export async function buildSectionHeadIPPWorkbook(
   ws.getCell('B7').value = 'NIK';
   ws.getCell('F7').value = `: ${shUser.nik || '-'}`;
   ['B5', 'B6', 'B7', 'F5', 'F6', 'F7'].forEach((ref) => {
-    ws.getCell(ref).font = { name: FONT_NAME, size: 9.5, bold: ref.startsWith('F') };
+    const cell = ws.getCell(ref);
+    cell.font = { name: FONT_NAME, size: 9.5, bold: ref.startsWith('F') };
+    cell.alignment = { horizontal: 'left', vertical: 'middle' };
+  });
+  [5, 6, 7].forEach((rNum) => {
+    ws.getRow(rNum).height = Math.max(ws.getRow(rNum).height || 0, 19);
   });
 
   // Step 1: Write Right Side-by-Side Detail Bands FIRST so exact dynamic cell coordinates
@@ -2025,7 +2245,14 @@ export async function buildSectionHeadIPPWorkbook(
     h2Refs
   );
 
-  // Pengesahan Block (Rows 62..67)
+  // Pengesahan Block (Rows 62..67) — cleanly merged & centered
+  safeMerge(ws, 62, 3, 62, 6);
+  safeMerge(ws, 63, 3, 63, 6);
+  safeMerge(ws, 67, 3, 67, 6);
+  safeMerge(ws, 62, 9, 62, 14);
+  safeMerge(ws, 63, 9, 63, 14);
+  safeMerge(ws, 67, 9, 67, 14);
+
   ws.getCell('C62').value = 'Disusun oleh,';
   ws.getCell('C63').value = 'Section Head Product Research';
   ws.getCell('C67').value = shUser.fullName;
@@ -2033,11 +2260,22 @@ export async function buildSectionHeadIPPWorkbook(
   ws.getCell('I63').value = 'Manager Product Research';
   ws.getCell('I67').value = managerName;
   ['C62', 'C63', 'C67', 'I62', 'I63', 'I67'].forEach((ref) => {
-    ws.getCell(ref).font = {
+    const cell = ws.getCell(ref);
+    cell.font = {
       name: FONT_NAME,
       size: 9,
       bold: ref.endsWith('67'),
     };
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+  });
+  for (let c = 3; c <= 6; c++) {
+    ws.getCell(67, c).border = { bottom: { style: 'thin', color: { argb: 'FF334155' } } };
+  }
+  for (let c = 9; c <= 14; c++) {
+    ws.getCell(67, c).border = { bottom: { style: 'thin', color: { argb: 'FF334155' } } };
+  }
+  [62, 63, 67].forEach((rNum) => {
+    ws.getRow(rNum).height = Math.max(ws.getRow(rNum).height || 0, 18);
   });
 
   const cleanName = shUser.fullName

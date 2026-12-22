@@ -366,3 +366,162 @@ test('Modul B, D, E UAT: 18 H1 + 23 H2 Project Cost rows export dynamically with
   assert.equal(parsed.months['Oct'].sectionHead?.docScoreOverride, 95, 'Q4 Oct must inherit Q3 95% via fallback');
 });
 
+test('Melia SH Excel formatting: header/Pengesahan merges, centered Scorecard values, merged detail titles & vertical group cells', async () => {
+  const melia = USER_ACCOUNTS.find((u) => u.picKey === 'MELIA')!;
+
+  const projects: Project[] = [
+    makeTestProj('p-jan-a', 'MTPP-101', 'PAN HARD ANODIZED MAXIM', 'YUDI', '2026-01-12'),
+    makeTestProj('p-jan-b', 'MTPP-102', 'ALTERNATIF SENDOK MAKAN', 'NAUFAL', '2026-01-20'),
+    makeTestProj('p-jul-a', 'MTPP-103', 'PROJECT JULI MELIA', 'MELIA', '2026-07-18'),
+  ];
+
+  const manualKPIs: Record<string, EmployeeSupportData> = {
+    YUDI: {
+      '2026-Jan': makeEmptyMonth({
+        kaizenEntries: [
+          { id: 'kz1', desc: 'Kaizen Efisiensi Mesin Packing', impact: 'Hemat waktu' },
+          { id: 'kz2', desc: 'Kaizen Standar QC Kemasan', impact: 'Turun defect' },
+        ],
+        slaEntries: [
+          { id: 'sl1', desc: 'SLA Permintaan Operasional 1' },
+          { id: 'sl2', desc: 'SLA Permintaan Operasional 2' },
+        ],
+        docScore: 100,
+      }),
+    },
+    MELIA: {
+      '2026-Jan': makeEmptyMonth({
+        sectionHead: {
+          projectCostItems: [
+            { id: 'pc-a', pic: 'YUDI', projectName: 'Trial Bahan A', budget: 1000000, actualCost: 900000 },
+            { id: 'pc-b', pic: 'NAUFAL', projectName: 'Trial Bahan B', budget: 2000000, actualCost: 1850000 },
+          ],
+          disciplinaryEntries: [
+            { picKey: 'YUDI', lateCount: 0, absentCount: 0 },
+            { picKey: 'NAUFAL', lateCount: 0, absentCount: 0 },
+            { picKey: 'MELIA', lateCount: 0, absentCount: 0 },
+          ],
+          reportingSkillEntries: [
+            { id: 'rs-a', title: 'Executive Summary H1', pic: 'MELIA', periodLabel: 'Jan', revisions: 0, sistematikaOk: true },
+          ],
+          alignmentEntries: [
+            { id: 'al-a', label: 'IPP Sr.Staff', pic: 'MELIA', periodLabel: 'Jan', targetDay: '5', actualDay: '5' },
+            { id: 'al-b', label: 'IPP SH', pic: 'MELIA', periodLabel: 'Jan', targetDay: '5', actualDay: '5' },
+          ],
+        },
+      }),
+    },
+  };
+
+  const { workbook } = await buildSectionHeadIPPWorkbook({
+    projects,
+    manualKPIs,
+    shUser: melia,
+    year: '2026',
+    upToMonth: 10,
+    teamUsers: USER_ACCOUNTS,
+    managerName: 'Dyah Ayu Paramitha',
+  });
+
+  const ws = workbook.getWorksheet('SH')!;
+  const merges = new Set<string>((ws.model.merges || []) as string[]);
+
+  // 1. Header & Pengesahan merges and center alignment
+  assert.ok(merges.has('B1:F1'), 'Company header B1:F1 must be merged');
+  assert.ok(merges.has('B3:Z3'), 'Main title B3:Z3 must be merged');
+  assert.equal(ws.getCell('B3').alignment?.horizontal, 'center');
+  assert.equal(ws.getCell('B3').alignment?.vertical, 'middle');
+  assert.ok((ws.getRow(3).height || 0) >= 24, 'Title row 3 must preserve height >= 24');
+  assert.ok(merges.has('B5:E5') && merges.has('F5:L5'), 'Identity row 5 must be merged cleanly');
+  assert.ok(merges.has('C62:F62') && merges.has('C67:F67'), 'Pengesahan left signature block must be merged');
+  assert.ok(merges.has('I62:N62') && merges.has('I67:N67'), 'Pengesahan right signature block must be merged');
+  assert.equal(ws.getCell('C67').alignment?.horizontal, 'center');
+  assert.equal(ws.getCell('I67').alignment?.horizontal, 'center');
+
+  // 2. Left Scorecard alignment & TOTAL row merges
+  assert.ok(merges.has('E33:H33'), 'H1 TOTAL label E33:H33 must be merged');
+  assert.ok(merges.has('E59:H59'), 'H2 TOTAL label E59:H59 must be merged');
+  assert.equal(ws.getCell('I13').alignment?.horizontal, 'center', 'Scorecard Actual cell must be centered');
+  assert.equal(ws.getCell('J13').alignment?.horizontal, 'center', 'Scorecard % Ach cell must be centered');
+  assert.equal(ws.getCell('K13').alignment?.horizontal, 'center', 'Scorecard Value cell must be centered');
+  assert.equal(ws.getCell('K33').alignment?.horizontal, 'center', 'Scorecard TOTAL Value cell must be centered');
+  assert.equal(ws.getCell('F13').alignment?.wrapText, true, 'Scorecard Performance Parameter must wrap text');
+
+  // 3. Right detail band section title merge across 11 columns (AD..AN = 30..40)
+  assert.ok(merges.has('AD3:AN3'), 'H1 DEFINISI PARAMETER title must merge across AD3:AN3');
+  assert.ok(merges.has('AQ3:BA3'), 'H2 DEFINISI PARAMETER title must merge across AQ3:BA3');
+
+  // 4. Locate H1 1A Timeline Jan rows (2 projects) & verify vertical merges on Ach/bln (AL) & Act Perf (AM) + center align
+  let timelineHeaderRow = 0;
+  for (let r = 1; r <= 30; r++) {
+    if (String(ws.getCell(r, 30).value || '').toUpperCase() === 'NO' && String(ws.getCell(r, 31).value || '').toUpperCase() === 'INDIKATOR') {
+      timelineHeaderRow = r;
+      break;
+    }
+  }
+  assert.ok(timelineHeaderRow > 0, 'H1 1A Timeline header must exist');
+  const janRow1 = timelineHeaderRow + 1;
+  const janRow2 = timelineHeaderRow + 2;
+  assert.ok(merges.has(`AL${janRow1}:AL${janRow2}`), `1A Jan Achievement per bulan AL${janRow1}:AL${janRow2} must be vertically merged`);
+  assert.ok(merges.has(`AM${janRow1}:AM${janRow2}`), `1A Jan Act Performance AM${janRow1}:AM${janRow2} must be vertically merged`);
+  assert.equal(ws.getCell(janRow1, 30).alignment?.horizontal, 'center', '1A No must be centered');
+  assert.equal(ws.getCell(janRow1, 31).alignment?.horizontal, 'left', '1A Indikator must be left-aligned');
+  assert.equal(ws.getCell(janRow1, 32).alignment?.horizontal, 'center', '1A PIC must be centered');
+  assert.equal(ws.getCell(janRow1, 38).alignment?.horizontal, 'center', '1A Ach/bln must be centered');
+
+  // 5. Verify 1B Project Cost currency right alignment & vertical merge
+  let costHeaderRow = 0;
+  for (let r = 1; r <= ws.rowCount; r++) {
+    if (String(ws.getCell(r, 30).value || '').toUpperCase() === 'NO' && String(ws.getCell(r, 33).value || '').toLowerCase().includes('besaran biaya')) {
+      costHeaderRow = r;
+      break;
+    }
+  }
+  assert.ok(costHeaderRow > 0, 'H1 1B Project Cost header must exist');
+  assert.equal(ws.getCell(costHeaderRow + 1, 33).alignment?.horizontal, 'right', '1B Budget Rp must be right-aligned');
+  assert.equal(ws.getCell(costHeaderRow + 1, 35).alignment?.horizontal, 'right', '1B Actual Rp must be right-aligned');
+  assert.ok(merges.has(`AL${costHeaderRow + 1}:AL${costHeaderRow + 2}`), '1B Jan Ach/bln must be vertically merged');
+  assert.ok(merges.has(`AN${costHeaderRow + 1}:AN${costHeaderRow + 2}`), '1B Jan Act Perf must be vertically merged');
+
+  // 6. Verify BP-2 Reporting Skill 2-row merge & Sistematika 7 poin wrapText + tall row height
+  let sistematikaRow = 0;
+  for (let r = 1; r <= ws.rowCount; r++) {
+    if (String(ws.getCell(r, 34).value || '').includes('1. Background')) {
+      sistematikaRow = r;
+      break;
+    }
+  }
+  assert.ok(sistematikaRow > 0, 'BP-2 Sistematika 7 poin row must exist');
+  assert.equal(ws.getCell(sistematikaRow, 34).alignment?.wrapText, true, 'Sistematika cell must enable wrapText');
+  assert.ok((ws.getRow(sistematikaRow).height || 0) >= 112, 'Sistematika row must have height >= 112');
+  assert.ok(merges.has(`AD${sistematikaRow - 1}:AD${sistematikaRow}`), 'BP-2 No must merge vertically across its 2 rows');
+  assert.ok(merges.has(`AE${sistematikaRow - 1}:AE${sistematikaRow}`), 'BP-2 Indikator must merge vertically across its 2 rows');
+  assert.ok(merges.has(`AL${sistematikaRow - 1}:AL${sistematikaRow}`), 'BP-2 Ach/bln must merge vertically across its 2 rows');
+
+  // 7. Verify 2A Disciplinary & Absenteeism vertical merge on INDIKATOR & Act Performance
+  let discRow = 0;
+  for (let r = 1; r <= ws.rowCount; r++) {
+    if (String(ws.getCell(r, 31).value || '') === 'DISCIPLINARY') {
+      discRow = r;
+      break;
+    }
+  }
+  assert.ok(discRow > 0, '2A DISCIPLINARY block must exist');
+  assert.ok(merges.has(`AE${discRow}:AE${discRow + 2}`), '2A DISCIPLINARY label must merge vertically across 3 staff');
+  assert.ok(merges.has(`AM${discRow}:AM${discRow + 5}`), '2A Act Performance must merge across DISCIPLINARY + ABSENTEEISM (6 rows)');
+
+  // 8. Verify BP-3 Penyelarasan vertical merge across 2 Jan entries
+  let alignRow = 0;
+  for (let r = 1; r <= ws.rowCount; r++) {
+    if (String(ws.getCell(r, 31).value || '') === 'IPP Sr.Staff') {
+      alignRow = r;
+      break;
+    }
+  }
+  assert.ok(alignRow > 0, 'BP-3 Penyelarasan Jan row must exist');
+  assert.ok(merges.has(`AD${alignRow}:AD${alignRow + 1}`), 'BP-3 No must merge vertically across Jan rows');
+  assert.ok(merges.has(`AL${alignRow}:AL${alignRow + 1}`), 'BP-3 Ach/bln must merge vertically across Jan rows');
+  assert.ok(merges.has(`AN${alignRow}:AN${alignRow + 1}`), 'BP-3 Act Performance must merge vertically across Jan rows');
+});
+
+

@@ -10,9 +10,13 @@ import {
 } from '../auth/users';
 import { isSectionHeadUser } from '../sectionHeadKpi';
 import { isImpStaffUser } from '../impStaffKpi';
+import { isRtlStaffUser } from '../rtlStaffKpi';
+import { isRtlSectionHeadUser } from '../rtlSectionHeadKpi';
 import { resolveEffectiveKPIProjects } from '../ippReconcile';
 import { SectionHeadPerformanceView } from './SectionHeadPerformanceView';
 import { ImpStaffPerformanceView } from './ImpStaffPerformanceView';
+import { RtlStaffPerformanceView } from './RtlStaffPerformanceView';
+import { RtlSectionHeadPerformanceView } from './RtlSectionHeadPerformanceView';
 import { ExportDropdown, ExportDropdownItem } from './ExportDropdown';
 import {
   KPIPeriodRange,
@@ -256,15 +260,17 @@ export function PerformanceKPI({
     [activeEmployee, teamUsers]
   );
 
-  const isActiveSectionHead = isSectionHeadUser(activeUserAccount);
+  const isActiveRtlSectionHead = isRtlSectionHeadUser(activeUserAccount);
+  const isActiveRtlStaff = isRtlStaffUser(activeUserAccount);
+  const isActiveSectionHead = !isActiveRtlSectionHead && isSectionHeadUser(activeUserAccount);
   const isActiveImpStaff = isImpStaffUser(activeUserAccount);
 
   const { projects: effectiveProjects, snapshotInfo } = useMemo(
     () =>
       resolveEffectiveKPIProjects(projects, activeEmployee, manualKPIs, selectedYear, {
-        isSectionHead: isActiveSectionHead,
+        isSectionHead: isActiveSectionHead || isActiveRtlSectionHead,
       }),
-    [projects, activeEmployee, manualKPIs, selectedYear, isActiveSectionHead]
+    [projects, activeEmployee, manualKPIs, selectedYear, isActiveSectionHead, isActiveRtlSectionHead]
   );
 
   const dataByMonth = useMemo(() => {
@@ -363,12 +369,16 @@ export function PerformanceKPI({
             <span
               className="text-xs text-slate-500 hidden 2xl:inline tabular-nums shrink-0"
               title={
-                isActiveSectionHead
+                isActiveRtlSectionHead
+                  ? 'Skor Section Head RTL dihitung kumulatif penuh Jan–Des tanpa reset Juli'
+                  : isActiveSectionHead
                   ? 'Skor Section Head dihitung kumulatif per semester (Jan–Jun & Jul–Des, reset Juli)'
                   : 'Setiap kolom bulan menunjukkan skor rata-rata kumulatif sejak Januari hingga bulan tersebut (YTD)'
               }
             >
-              {isActiveSectionHead
+              {isActiveRtlSectionHead
+                ? 'Kumulatif Jan–Des (Tanpa Reset Juli)'
+                : isActiveSectionHead
                 ? 'Kumulatif Semester (Reset Juli)'
                 : 'Kumulatif YTD s.d. bulan terkait'}{' '}
               · {selectedYear === 'All' ? 'Semua Tahun' : `Tahun ${selectedYear}`}
@@ -563,7 +573,29 @@ export function PerformanceKPI({
         </div>
       )}
 
-      {isActiveSectionHead && activeUserAccount ? (
+      {isActiveRtlSectionHead && activeUserAccount ? (
+        <div className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4">
+          <RtlSectionHeadPerformanceView
+            projects={effectiveProjects}
+            manualKPIs={manualKPIs}
+            sectionHeadUser={activeUserAccount}
+            teamUsers={teamUsers || []}
+            selectedYear={selectedYear}
+            periodRange={periodRange}
+          />
+        </div>
+      ) : isActiveRtlStaff ? (
+        <div className="flex-1 overflow-y-auto min-h-0 px-3.5 sm:px-6 py-4">
+          <RtlStaffPerformanceView
+            projects={effectiveProjects}
+            manualKPIs={manualKPIs}
+            employeePicKey={activeEmployee}
+            employeeUser={activeUserAccount}
+            selectedYear={selectedYear}
+            periodRange={periodRange}
+          />
+        </div>
+      ) : isActiveSectionHead && activeUserAccount ? (
         <SectionHeadPerformanceView
           projects={effectiveProjects}
           manualKPIs={manualKPIs}

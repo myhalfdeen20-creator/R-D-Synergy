@@ -43,9 +43,12 @@ import {
 } from '../auth/users';
 import { isSectionHeadUser } from '../sectionHeadKpi';
 import { isImpStaffUser } from '../impStaffKpi';
+import { isRtlStaffUser, selectRtlStaffClosedProjects } from '../rtlStaffKpi';
+import { isRtlSectionHeadUser, selectRtlSectionHeadProjects } from '../rtlSectionHeadKpi';
 import { ExportDropdown } from './ExportDropdown';
 import { SectionHeadSupportPanel } from './SectionHeadSupportPanel';
 import { ImpStaffSupportPanel } from './ImpStaffSupportPanel';
+import { RtlSupportDataPanel } from './RtlSupportDataPanel';
 import { useBeforeUnloadWarning } from '../hooks/useBeforeUnloadWarning';
 
 interface SupportDataFormProps {
@@ -78,6 +81,8 @@ const BEHAVIOR_FIELDS: { key: keyof BehaviorScores; label: string }[] = [
 function buildEmptyMonthData(existing?: MonthData): MonthData {
   const existingSH = existing?.sectionHead;
   const existingImp = existing?.impStaff;
+  const existingRtlStaff = existing?.rtlStaff;
+  const existingRtlSH = existing?.rtlSectionHead;
   return {
     kaizenEntries: existing?.kaizenEntries ? existing.kaizenEntries.map((k) => ({ ...k })) : [],
     slaEntries: existing?.slaEntries ? existing.slaEntries.map((s) => ({ ...s })) : [],
@@ -128,6 +133,35 @@ function buildEmptyMonthData(existing?: MonthData): MonthData {
           },
         }
       : {}),
+    ...(existingRtlStaff
+      ? {
+          rtlStaff: {
+            ...existingRtlStaff,
+            slaActivities: (existingRtlStaff.slaActivities || []).map((s) => ({ ...s })),
+            auditEntry: existingRtlStaff.auditEntry ? { ...existingRtlStaff.auditEntry } : existingRtlStaff.auditEntry,
+            projectOverrides: existingRtlStaff.projectOverrides
+              ? { ...existingRtlStaff.projectOverrides }
+              : {},
+          },
+        }
+      : {}),
+    ...(existingRtlSH
+      ? {
+          rtlSectionHead: {
+            ...existingRtlSH,
+            disciplinaryEntries: (existingRtlSH.disciplinaryEntries || []).map((d) => ({ ...d })),
+            slaActivities: (existingRtlSH.slaActivities || []).map((s) => ({ ...s })),
+            alignmentSubRows: (existingRtlSH.alignmentSubRows || []).map((a) => ({ ...a })),
+            auditEntry: existingRtlSH.auditEntry ? { ...existingRtlSH.auditEntry } : existingRtlSH.auditEntry,
+            culinaryEntry: existingRtlSH.culinaryEntry
+              ? { ...existingRtlSH.culinaryEntry }
+              : existingRtlSH.culinaryEntry,
+            projectOverrides: existingRtlSH.projectOverrides
+              ? { ...existingRtlSH.projectOverrides }
+              : {},
+          },
+        }
+      : {}),
     ...(Array.isArray(existing?.kpiSnapshotProjects)
       ? { kpiSnapshotProjects: existing.kpiSnapshotProjects.map((p) => ({ ...p })) }
       : {}),
@@ -166,12 +200,35 @@ function monthHasSavedData(data?: MonthData): boolean {
         (imp.reportAccuracyEntries && imp.reportAccuracyEntries.length > 0) ||
         (typeof imp.docAuditScore === 'number' && Number.isFinite(imp.docAuditScore)))
   );
+  const rtlS = data.rtlStaff;
+  const hasRtlStaffData = Boolean(
+    rtlS &&
+      ((rtlS.slaActivities && rtlS.slaActivities.length > 0) ||
+        rtlS.zeroClosedProjectMonth ||
+        rtlS.slaNoRequestCarryForward ||
+        (rtlS.kaizenActualOverride !== undefined && rtlS.kaizenActualOverride !== null) ||
+        (rtlS.auditEntry && rtlS.auditEntry.actual !== null) ||
+        (rtlS.projectOverrides && Object.keys(rtlS.projectOverrides).length > 0))
+  );
+  const rtlSh = data.rtlSectionHead;
+  const hasRtlSHData = Boolean(
+    rtlSh &&
+      ((rtlSh.disciplinaryEntries && rtlSh.disciplinaryEntries.length > 0) ||
+        (rtlSh.slaActivities && rtlSh.slaActivities.length > 0) ||
+        (rtlSh.alignmentSubRows && rtlSh.alignmentSubRows.length > 0) ||
+        (rtlSh.culinaryEntry && rtlSh.culinaryEntry.actual !== null) ||
+        (rtlSh.auditEntry && rtlSh.auditEntry.actual !== null) ||
+        (rtlSh.improvementActualOverride !== undefined && rtlSh.improvementActualOverride !== null) ||
+        (rtlSh.projectOverrides && Object.keys(rtlSh.projectOverrides).length > 0))
+  );
   return (
     validKaizen > 0 ||
     validSla > 0 ||
     validCostTrials > 0 ||
     hasSHData ||
     hasImpData ||
+    hasRtlStaffData ||
+    hasRtlSHData ||
     (data.docScore || 0) > 0 ||
     Object.values(data.behavior || {}).some((v) => v > 0)
   );
@@ -321,10 +378,13 @@ export function SupportDataForm({
     () => getUserByPicKey(activeEmployee, teamUsers),
     [activeEmployee, teamUsers]
   );
-  const isActiveSectionHead = isSectionHeadUser(activeUserAccount);
+  const isActiveRtlSectionHead = isRtlSectionHeadUser(activeUserAccount);
+  const isActiveRtlStaff = isRtlStaffUser(activeUserAccount);
+  const isActiveSectionHead = !isActiveRtlSectionHead && isSectionHeadUser(activeUserAccount);
   const isActiveImpStaff = isImpStaffUser(activeUserAccount);
   const effectiveCanEditBehavior =
-    canEditBehavior && !(currentUserRole === 'Section Head' && isActiveSectionHead);
+    canEditBehavior &&
+    !(currentUserRole === 'Section Head' && (isActiveSectionHead || isActiveRtlSectionHead));
 
   const savedData = useMemo(
     () =>
@@ -393,8 +453,27 @@ export function SupportDataForm({
   // Single Source of Truth: completed KPI projects for this employee & month (excludes Hold/Cancel)
   const completedProjectsInMonth = useMemo(() => {
     if (!activeEmployee || !selectedMonth) return [];
+    const mIdx = MONTHS.indexOf(selectedMonth);
+    if (isActiveRtlSectionHead && mIdx >= 0) {
+      const { closedRows } = selectRtlSectionHeadProjects(projects, selectedYear, 12, {
+        includeOnGoingSlots: false,
+        manualKPIs,
+        shPicKey: activeEmployee,
+      });
+      return closedRows.filter((r) => r.monthIndex === mIdx).map((r) => r.project);
+    }
+    if (isActiveRtlStaff && mIdx >= 0) {
+      const rows = selectRtlStaffClosedProjects(
+        projects,
+        activeEmployee,
+        selectedYear,
+        12,
+        manualKPIs
+      );
+      return rows.filter((r) => r.monthIndex === mIdx).map((r) => r.project);
+    }
     return getCompletedKpiProjectsForMonth(projects, activeEmployee, selectedYear, selectedMonth);
-  }, [projects, activeEmployee, selectedMonth, selectedYear]);
+  }, [projects, activeEmployee, selectedMonth, selectedYear, isActiveRtlSectionHead, isActiveRtlStaff, manualKPIs]);
 
   const completedProjectsCount = completedProjectsInMonth.length;
 
@@ -1049,7 +1128,29 @@ export function SupportDataForm({
             </div>
           )}
 
-          {isActiveSectionHead && activeUserAccount && activeUserAccount.section !== 'All' ? (
+          {isActiveRtlSectionHead && activeUserAccount ? (
+            <RtlSupportDataPanel
+              mode="section-head"
+              selectedYear={selectedYear}
+              selectedMonth={selectedMonth}
+              completedProjectsThisMonth={completedProjectsInMonth}
+              draftData={draftData}
+              canEditBehavior={effectiveCanEditBehavior}
+              onChangeDraft={handleDraftChange}
+              onBehaviorChange={handleBehaviorChange}
+            />
+          ) : isActiveRtlStaff ? (
+            <RtlSupportDataPanel
+              mode="staff"
+              selectedYear={selectedYear}
+              selectedMonth={selectedMonth}
+              completedProjectsThisMonth={completedProjectsInMonth}
+              draftData={draftData}
+              canEditBehavior={effectiveCanEditBehavior}
+              onChangeDraft={handleDraftChange}
+              onBehaviorChange={handleBehaviorChange}
+            />
+          ) : isActiveSectionHead && activeUserAccount && activeUserAccount.section !== 'All' ? (
             <SectionHeadSupportPanel
               activeUser={activeUserAccount}
               section={activeUserAccount.section as WorkSection}

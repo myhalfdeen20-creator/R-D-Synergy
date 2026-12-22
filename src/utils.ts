@@ -1725,6 +1725,7 @@ function mergePreservedKpiFields(incoming: Project, existing: Project): Project 
       incoming.reportDocuments && incoming.reportDocuments.length > 0
         ? incoming.reportDocuments
         : existing.reportDocuments,
+    actualCloseDate: incoming.actualCloseDate || existing.actualCloseDate,
     ippMonth: incoming.ippMonth || existing.ippMonth,
     ippAliasName: incoming.ippAliasName || existing.ippAliasName,
     ippSpeedStdDays:

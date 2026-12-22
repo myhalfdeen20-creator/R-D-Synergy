@@ -233,12 +233,84 @@ export interface ImpResolvedStageCheck {
 }
 
 /**
+ * Returns true if a project is explicitly marked as DUPLICATE (excluded from IMP IPP).
+ */
+export function isImpDuplicateProject(project: Project): boolean {
+  const notes = String(project.notes || '').trim();
+  const targetNote = String(project.targetNote || '').trim();
+  return (
+    /\bduplicate\b|\bduplikat\b/i.test(targetNote) ||
+    /^(?:status\s*:\s*)?(?:duplicate|duplikat)\b/i.test(notes)
+  );
+}
+
+/**
+ * Resolves the genuine actual completion/close date for an IMP project (Excel col AG):
+ * 1. Explicit `project.actualCloseDate` (col AG)
+ * 2. Highest non-skipped completed stage date in `project.actualDates`
+ * NEVER falls back to `targetPenyelesaian` so target dates are never fabricated as actuals.
+ */
+export function resolveImpActualCloseDate(project: Project): string {
+  if (project.actualCloseDate && isValidISODate(project.actualCloseDate)) {
+    return project.actualCloseDate.slice(0, 10);
+  }
+  const actuals = normalizeActualDates(project.actualDates);
+  const skipped = project.skippedSteps || {};
+  for (let i = 13; i >= 0; i--) {
+    if (!skipped[i] && actuals[i] && isValidISODate(actuals[i])) {
+      return actuals[i].slice(0, 10);
+    }
+  }
+  return '';
+}
+
+/**
+ * Resolves the effective IMP Extended Process target date:
+ * Prioritizes Target Perubahan (col Z: latest extend revisedTarget or `targetPenyelesaian`),
+ * falling back to Target Awal (col Y: `initialTargetDate`).
+ */
+export function resolveImpTargetEndDate(project: Project): string {
+  if (Array.isArray(project.extendHistory) && project.extendHistory.length > 0) {
+    for (let i = project.extendHistory.length - 1; i >= 0; i--) {
+      const ext = project.extendHistory[i];
+      if (ext.revisedTarget && isValidISODate(ext.revisedTarget)) {
+        return ext.revisedTarget.slice(0, 10);
+      }
+      if (ext.targetDate && isValidISODate(ext.targetDate)) {
+        return ext.targetDate.slice(0, 10);
+      }
+    }
+  }
+  if (project.targetPenyelesaian && isValidISODate(project.targetPenyelesaian)) {
+    return project.targetPenyelesaian.slice(0, 10);
+  }
+  if (project.initialTargetDate && isValidISODate(project.initialTargetDate)) {
+    return project.initialTargetDate.slice(0, 10);
+  }
+  return '';
+}
+
+/**
  * Extracts active SOP compliance stage checks (both target & actual ISO date present)
  * for a project using the 12 IMP PPRI stages.
+ * For multi-extend projects, merges stage target dates from the latest approved extend revision
+ * before comparing against each stage's actual date.
  */
 export function resolveImpProjectComplianceStages(project: Project): ImpResolvedStageCheck[] {
   const actualMap = normalizeActualDates(project.actualDates);
-  const targetMap = project.targetDates || {};
+  const targetMap: Record<number, string> = { ...(project.targetDates || {}) };
+  if (Array.isArray(project.extendHistory)) {
+    for (const ext of project.extendHistory) {
+      if (ext.targetDates) {
+        for (const [k, v] of Object.entries(ext.targetDates)) {
+          const idxNum = Number(k);
+          if (Number.isFinite(idxNum) && v && isValidISODate(v)) {
+            targetMap[idxNum] = v.slice(0, 10);
+          }
+        }
+      }
+    }
+  }
   const skipped = project.skippedSteps || {};
   const results: ImpResolvedStageCheck[] = [];
 
@@ -302,25 +374,43 @@ export function selectImpStaffClosedProjects(
   const items: ImpResolvedProject[] = [];
 
   for (const p of projects) {
+    if (isImpDuplicateProject(p)) continue;
+
     const effectiveStatus = getEffectiveProjectStatus(p);
+    // Hold/Cancel remains counted as Closed in IMP IPP per user rule; On-Going / Overdue are strictly excluded
     if (effectiveStatus !== 'Completed' && effectiveStatus !== 'Hold/Cancel') continue;
     if (!isProjectIncludedInPicKPI(p, normPic)) continue;
 
-    const kpiDate = resolveProjectKpiDate(p);
-    if (!kpiDate) continue;
-    const pYear = extractYearFromDate(kpiDate) || p.year || '';
+    const actualCloseDate = resolveImpActualCloseDate(p);
+    const hasExplicitIppMonth = Boolean(p.ippMonth && /^\d{4}-\d{2}$/.test(p.ippMonth.trim()));
+
+    // Completed projects require 100% progress AND a valid actual close date (or explicit IPP month from IPP import)
+    if (effectiveStatus === 'Completed') {
+      if ((Number(p.progress) || 0) < 100) continue;
+      if (!actualCloseDate && !hasExplicitIppMonth) continue;
+    }
+
+    // monthKey MUST come from actualCloseDate (col AG) first, NOT targetPenyelesaian (col H/Z)
+    let groupingDate = '';
+    if (actualCloseDate) {
+      groupingDate = actualCloseDate;
+    } else if (hasExplicitIppMonth) {
+      groupingDate = `${p.ippMonth!.trim()}-01`;
+    } else if (effectiveStatus === 'Hold/Cancel') {
+      groupingDate = resolveProjectKpiDate(p);
+    }
+    if (!groupingDate) continue;
+
+    const pYear = extractYearFromDate(groupingDate) || p.year || '';
     if (year && year !== 'All' && pYear !== year) continue;
 
-    const monthNum = Number(kpiDate.slice(5, 7));
+    const monthNum = Number(groupingDate.slice(5, 7));
     if (!Number.isFinite(monthNum) || monthNum < 1 || monthNum > clampedMonth) continue;
 
-    const actualEndDate = resolveProjectCompletionDate(p) || kpiDate;
-    const targetEndDate =
-      p.initialTargetDate && isValidISODate(p.initialTargetDate)
-        ? p.initialTargetDate.slice(0, 10)
-        : p.targetPenyelesaian && isValidISODate(p.targetPenyelesaian)
-          ? p.targetPenyelesaian.slice(0, 10)
-          : actualEndDate;
+    // Extended Process rule: Target Perubahan (col Z) takes priority, fallback to Target Awal (col Y)
+    const targetEndDate = resolveImpTargetEndDate(p);
+    // Never copy Target into Actual!
+    const actualEndDate = actualCloseDate;
 
     const briefingDate = resolveProjectBriefingDate(p);
     const hasExplicitSpeed =
@@ -334,16 +424,22 @@ export function selectImpStaffClosedProjects(
       : diffCalendarDays(briefingDate, targetEndDate);
     const actualDays = hasExplicitSpeed
       ? p.ippSpeedActualDays!
-      : diffCalendarDays(briefingDate, actualEndDate);
+      : actualEndDate
+        ? diffCalendarDays(briefingDate, actualEndDate)
+        : null;
 
-    const timelineDiff = diffCalendarDays(targetEndDate, actualEndDate);
+    const timelineDiff =
+      targetEndDate && actualEndDate ? diffCalendarDays(targetEndDate, actualEndDate) : null;
     const timelineIndex: 0 | 1 = timelineDiff !== null && timelineDiff > 0 ? 0 : 1;
 
+    // Handle 0/0 days (e.g. hand-over PPR-36) cleanly as 100% / Indeks = 1
     const speedIndex: 0 | 1 =
       stdDays !== null && actualDays !== null
-        ? actualDays <= stdDays
+        ? actualDays === 0 && stdDays === 0
           ? 1
-          : 0
+          : actualDays <= stdDays
+            ? 1
+            : 0
         : timelineIndex;
 
     items.push({

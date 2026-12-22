@@ -308,15 +308,56 @@ function findVisibleSectionHeadSheet(wb: ExcelJS.Workbook): {
  */
 export async function detectIPPWorkbookFormat(
   buffer: ArrayBuffer | Uint8Array
-): Promise<'section-head' | 'imp-staff' | 'staff'> {
+): Promise<'section-head' | 'imp-staff' | 'rtl-staff' | 'rtl-section-head' | 'staff'> {
   const wb = new ExcelJS.Workbook();
   const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   await wb.xlsx.load(data as unknown as ArrayBuffer);
+
+  const visibleSheets = wb.worksheets.filter(
+    (ws) => ws.state !== 'hidden' && ws.state !== 'veryHidden'
+  );
+
+  // 1. Check 4-sheet RTL Sr. Staff signature first
+  for (const ws of visibleSheets) {
+    const nameLower = ws.name.trim().toLowerCase();
+    if (
+      nameLower.includes('rtl-sr') ||
+      nameLower.includes('rtl sr') ||
+      nameLower.includes('1_formulation_sensory') ||
+      nameLower.includes('2_prod_improv_sla') ||
+      nameLower.includes('3_maintaining_rtl_std')
+    ) {
+      return 'rtl-staff';
+    }
+  }
+
+  // 2. Check 1-sheet Section Head RTL signature BEFORE generic Section Head (Melia/MTPP)
+  for (const ws of visibleSheets) {
+    const nameLower = ws.name.trim().toLowerCase();
+    if (nameLower.includes('section head rtl') || nameLower.includes('rtl sh')) {
+      return 'rtl-section-head';
+    }
+    const maxR = Math.min(ws.rowCount || 40, 40);
+    let hasCulinary = false;
+    let hasRtlProjectCost = false;
+    for (let r = 1; r <= maxR; r++) {
+      const txt = `${cellText(ws, r, 4)} ${cellText(ws, r, 5)} ${cellText(ws, r, 6)}`.toLowerCase();
+      if (txt.includes('culinary innovation')) hasCulinary = true;
+      if (txt.includes('rtl dev project cost') || txt.includes('rtl section head')) {
+        hasRtlProjectCost = true;
+      }
+    }
+    if (hasCulinary || hasRtlProjectCost) {
+      return 'rtl-section-head';
+    }
+  }
+
+  // 3. Generic Section Head (MTPP Melia)
   const { sheet } = findVisibleSectionHeadSheet(wb);
   if (sheet) return 'section-head';
 
-  for (const ws of wb.worksheets) {
-    if (ws.state === 'hidden' || ws.state === 'veryHidden') continue;
+  // 4. 6-sheet IMP PPRI Sr. Staff (Rubiyatun)
+  for (const ws of visibleSheets) {
     const nameLower = ws.name.trim().toLowerCase();
     if (nameLower.includes('quality of ppri') || nameLower.includes('maintaining ppri')) {
       return 'imp-staff';

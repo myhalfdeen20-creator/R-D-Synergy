@@ -865,6 +865,7 @@ export async function parseImpStaffIPPWorkbook(
       picKeys: [detectedPicKey],
       targetPenyelesaian: targetEnd,
       initialTargetDate: targetEnd,
+      ...(draft.actualEndDate ? { actualCloseDate: draft.actualEndDate } : {}),
       year: detectedYear,
       progress: 100,
       status: 'Completed',

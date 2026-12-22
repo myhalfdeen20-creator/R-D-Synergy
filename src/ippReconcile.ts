@@ -284,7 +284,7 @@ export function reconcileIPPProjectsWithHub(
 ): ReconciliationReport {
   const normPic = options.picKey.trim().toUpperCase();
   const targetYear = options.year.trim();
-  const solePicOnly = options.importScope === 'section-head';
+  const solePicOnly = options.importScope === 'section-head' || options.importScope === 'rtl-section-head';
 
   const normalizedExisting = existingProjects.map((p) => normalizeProject(p));
   const relevantHub = normalizedExisting.filter((p) => {
@@ -771,7 +771,7 @@ export function buildProjectedProjectsForSyncMode(
 
   const normPic = options.picKey.trim().toUpperCase();
   const targetYear = options.year.trim();
-  const solePicOnly = options.importScope === 'section-head';
+  const solePicOnly = options.importScope === 'section-head' || options.importScope === 'rtl-section-head';
 
   if (mode === 'kpi-snapshot') {
     const preserved = existingProjects.filter((p) => {

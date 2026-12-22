@@ -1273,13 +1273,18 @@ export function createLocalDataStore(
     async importIPPData(payload: IPPImportPayload): Promise<IPPImportResultSummary> {
       const cleanPic = payload.picKey.trim().toUpperCase();
       const cleanYear = payload.year.trim();
-      const importScope =
+      const importScope: IPPImportScope =
         payload.importScope === 'section-head'
           ? 'section-head'
           : payload.importScope === 'imp-staff'
             ? 'imp-staff'
-            : 'staff';
-      const isSectionHeadScope = importScope === 'section-head';
+            : payload.importScope === 'rtl-staff'
+              ? 'rtl-staff'
+              : payload.importScope === 'rtl-section-head'
+                ? 'rtl-section-head'
+                : 'staff';
+      const isSectionHeadScope =
+        importScope === 'section-head' || importScope === 'rtl-section-head';
       const isImpStaffScope = importScope === 'imp-staff';
       const projectSyncMode: IPPProjectSyncMode =
         payload.projectSyncMode === 'kpi-snapshot'

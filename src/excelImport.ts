@@ -111,6 +111,7 @@ interface DetectedColumnMap {
   totalProsesCol: number;
   actualProsesCol: number;
   progressPctCol: number;
+  actualCloseCol: number;
   notesCol: number;
   stageCols: StageColRef[];
   columnLabels: string[];
@@ -937,6 +938,7 @@ function detectSheetColumns(sheet: ExcelJS.Worksheet): DetectedColumnMap | null 
   let totalProsesCol = -1;
   let actualProsesCol = -1;
   let progressPctCol = -1;
+  let actualCloseCol = -1;
   let notesCol = -1;
   const stageCols: StageColRef[] = [];
 
@@ -1050,6 +1052,23 @@ function detectSheetColumns(sheet: ExcelJS.Worksheet): DetectedColumnMap | null 
       continue;
     }
     if (
+      actualCloseCol < 0 &&
+      !combined.includes('TARGET') &&
+      (combined.includes('TANGGAL SELESAI') ||
+        combined.includes('TGL SELESAI') ||
+        combined.includes('TANGGAL CLOSED') ||
+        combined.includes('TGL CLOSED') ||
+        combined.includes('ACTUAL CLOSE') ||
+        combined.includes('AKTUAL SELESAI') ||
+        combined.includes('CLOSED DATE') ||
+        combined.includes('CLOSE DATE') ||
+        combined.includes('COMPLETION DATE') ||
+        combined === 'SELESAI')
+    ) {
+      actualCloseCol = c;
+      continue;
+    }
+    if (
       progressPctCol < 0 &&
       (combined.includes('PROGRESS (%)') ||
         combined.includes('PROGRESS %') ||
@@ -1127,6 +1146,7 @@ function detectSheetColumns(sheet: ExcelJS.Worksheet): DetectedColumnMap | null 
   if (statusCol > 0) columnLabels.push('Status');
   if (delayCol > 0) columnLabels.push('Delay');
   if (totalProsesCol > 0 || actualProsesCol > 0 || progressPctCol > 0) columnLabels.push('Progress');
+  if (actualCloseCol > 0) columnLabels.push('Tanggal Selesai');
   if (notesCol > 0) columnLabels.push('Catatan');
 
   return {
@@ -1147,6 +1167,7 @@ function detectSheetColumns(sheet: ExcelJS.Worksheet): DetectedColumnMap | null 
     totalProsesCol,
     actualProsesCol,
     progressPctCol,
+    actualCloseCol,
     notesCol,
     stageCols,
     columnLabels,
@@ -1181,9 +1202,12 @@ function parseMappedSheet(
   skippedRows: SkippedImportRow[]
 ): { projects: Project[]; extendRowCount: number; commentCount: number } {
   const sheetNameUpper = sheet.name.toUpperCase();
-  const sheetType: 'MAIN' | 'ADDITIONAL' = sheetNameUpper.includes('ADDITIONAL')
-    ? 'ADDITIONAL'
-    : 'MAIN';
+  const isImpSection = options.targetSection === 'IMP';
+  const sheetType: 'MAIN' | 'ADDITIONAL' =
+    sheetNameUpper.includes('ADDITIONAL') ||
+    (isImpSection && /\bADD\b/.test(sheetNameUpper))
+      ? 'ADDITIONAL'
+      : 'MAIN';
   const hasStages = colMap.stageCols.length > 0;
   const yy = options.defaultYear.slice(-2);
 
@@ -1214,8 +1238,19 @@ function parseMappedSheet(
       continue;
     }
 
-    // Empty row check (check core columns + first few stages)
-    if (!katText && !noText && !rawKode && !rawNama) {
+    const hasImpContinuationSignal =
+      isImpSection &&
+      !rawKode &&
+      !rawNama &&
+      Boolean(lastProject) &&
+      (colMap.stageCols.some((sc) => Boolean(parseFlexibleDate(cellRawValue(row.getCell(sc.col)), options.defaultYear))) ||
+        (colMap.targetRevisedCol > 0 &&
+          Boolean(parseFlexibleDate(cellRawValue(row.getCell(colMap.targetRevisedCol)), options.defaultYear))) ||
+        (colMap.actualCloseCol > 0 &&
+          Boolean(parseFlexibleDate(cellRawValue(row.getCell(colMap.actualCloseCol)), options.defaultYear))));
+
+    // Empty row check (check core columns + IMP continuation signal)
+    if (!katText && !noText && !rawKode && !rawNama && !hasImpContinuationSignal) {
       continue;
     }
 
@@ -1233,15 +1268,17 @@ function parseMappedSheet(
       }
     }
 
-    // Extend row check: directly beneath parent project, Nama mentions "extend" AND Kode is empty or matches parent
+    // Extend row check: directly beneath parent project, Nama mentions "extend" (or for IMP, blank Kode+Nama continuation row with stage/target revision)
     const normalizedCandidateCode = rawKode
       ? normalizeCodePrefix(rawKode, options.targetSection, options.defaultYear, options.normalizeCodePrefix)
       : '';
+
     const isExtendRow =
       hasStages &&
       Boolean(lastProject) &&
-      rawNama.toLowerCase().includes('extend') &&
-      (!rawKode || normalizedCandidateCode === lastProject!.kodeProject);
+      ((rawNama.toLowerCase().includes('extend') &&
+        (!rawKode || normalizedCandidateCode === lastProject!.kodeProject)) ||
+        hasImpContinuationSignal);
 
     if (isExtendRow && lastProject) {
       extendRowCount++;
@@ -1271,13 +1308,16 @@ function parseMappedSheet(
         colMap.targetRevisedCol > 0
           ? parseFlexibleDate(cellRawValue(row.getCell(colMap.targetRevisedCol)), options.defaultYear)
           : '';
+      const extActualCloseDate =
+        colMap.actualCloseCol > 0
+          ? parseFlexibleDate(cellRawValue(row.getCell(colMap.actualCloseCol)), options.defaultYear)
+          : '';
       const extDelay =
         colMap.delayCol > 0 ? parseNonNegativeInt(cellRawValue(row.getCell(colMap.delayCol))) : 0;
 
-      // Spec Modul A.2: If a child extend-process row has empty kodeProject AND empty targetDate
-      // (e.g. MTPP26-NUTFACTS-03 R138), preserve parent actualDates/targetDates/monthKey intact
-      // while still logging the extend history entry for traceability.
-      const isUnkeyedEmptyTargetExtend = !rawKode && !extHDate && !extXDate && !extYDate;
+      // Spec Modul A.2 (MTPP): preserve parent intact on unkeyed empty-target extend row.
+      // For IMP multi-extend (e.g. MP-05 R23:R26), ALWAYS merge latest stage revisions (S, T, V, W).
+      const isUnkeyedEmptyTargetExtend = !isImpSection && !rawKode && !extHDate && !extXDate && !extYDate;
 
       for (const sc of colMap.stageCols) {
         const cell = row.getCell(sc.col);
@@ -1320,7 +1360,12 @@ function parseMappedSheet(
             }
             const existingComment = lastProject.stageComments?.[sc.idx];
             const hasCommentActual = Boolean(existingComment && parseFlexibleDate(existingComment));
-            if (options.fillCompletedActualDates && lastProject.steps[sc.idx] && !hasCommentActual) {
+            if (
+              !isImpSection &&
+              options.fillCompletedActualDates &&
+              lastProject.steps[sc.idx] &&
+              !hasCommentActual
+            ) {
               lastProject.actualDates = {
                 ...(lastProject.actualDates as Record<number, string>),
                 [sc.idx]: finalDt,
@@ -1377,6 +1422,9 @@ function parseMappedSheet(
             lastProject.initialTargetDate = lastProject.targetPenyelesaian;
           }
           lastProject.targetPenyelesaian = newestTarget;
+        }
+        if (isImpSection && extActualCloseDate) {
+          lastProject.actualCloseDate = extActualCloseDate;
         }
         if (extDelay > lastProject.delayDays) {
           lastProject.delayDays = extDelay;
@@ -1543,10 +1591,39 @@ function parseMappedSheet(
         ? ''
         : cellText(cellNotes);
 
-    // Status resolution: 1) explicit Status text column, 2) cell fill color, 3) Hold notes
+    const rawProgressColText =
+      colMap.progressPctCol > 0 ? cellText(row.getCell(colMap.progressPctCol)) : '';
+    const rawActualCloseText =
+      colMap.actualCloseCol > 0 ? cellText(row.getCell(colMap.actualCloseCol)) : '';
+    const rawStatusColText =
+      colMap.statusCol > 0 ? cellText(row.getCell(colMap.statusCol)) : '';
+
+    // IMP P0 Rule: strictly ignore DUPLICATE rows (in Status, Progress/AF, or Tanggal Selesai/AG)
+    if (
+      isImpSection &&
+      (/\bduplicate\b|\bduplikat\b/i.test(rawStatusColText) ||
+        /\bduplicate\b|\bduplikat\b/i.test(rawProgressColText) ||
+        /\bduplicate\b|\bduplikat\b/i.test(rawActualCloseText))
+    ) {
+      skippedRows.push({
+        sheet: sheet.name,
+        row: r,
+        reason: `Baris "${kodeProject || rawNama.slice(0, 40)}" berstatus DUPLICATE dilewati (khusus IMP).`,
+      });
+      continue;
+    }
+
+    const actualCloseDate =
+      colMap.actualCloseCol > 0
+        ? parseFlexibleDate(cellRawValue(row.getCell(colMap.actualCloseCol)), options.defaultYear)
+        : '';
+
+    // Status resolution: 1) explicit Status text column, 2) IMP AF/AG status keyword (e.g. CANCELED/HOLD), 3) cell fill color, 4) Hold notes
     let status: Status = 'On-Going';
     const explicitStatus =
-      colMap.statusCol > 0 ? parseStatusText(cellText(row.getCell(colMap.statusCol))) : null;
+      (rawStatusColText ? parseStatusText(rawStatusColText) : null) ||
+      (isImpSection && rawProgressColText ? parseStatusText(rawProgressColText) : null) ||
+      (isImpSection && rawActualCloseText && !actualCloseDate ? parseStatusText(rawActualCloseText) : null);
     if (explicitStatus) {
       status = explicitStatus;
     } else {
@@ -1587,6 +1664,19 @@ function parseMappedSheet(
       colMap.progressPctCol > 0
         ? parseNumericPercent(cellRawValue(row.getCell(colMap.progressPctCol)))
         : 0;
+    const hasExplicitProgressNum =
+      colMap.progressPctCol > 0 &&
+      rawProgressColText !== '' &&
+      (typeof cellRawValue(row.getCell(colMap.progressPctCol)) === 'number' ||
+        /^\d+(?:[.,]\d+)?\s*%?$/.test(rawProgressColText));
+
+    // For IMP: if Progress (AF) explicitly shows <100% (e.g. 20% On-Going PPR-131..133), prevent fill color from falsely marking Completed
+    if (isImpSection && status !== 'Hold/Cancel' && hasExplicitProgressNum && progressPctFromCol < 100) {
+      status = resolveProjectStatusForActiveDelay('On-Going', delayDays);
+    }
+    if (isImpSection && status !== 'Hold/Cancel' && hasExplicitProgressNum && progressPctFromCol >= 100 && actualCloseDate) {
+      status = 'Completed';
+    }
 
     // Build steps[] and skippedSteps
     const activeIndices = Array.from(activeStageSet).sort((a, b) => a - b);
@@ -1653,13 +1743,14 @@ function parseMappedSheet(
       }
     }
 
-    // Populate actualDates
+    // Populate actualDates (for IMP: NEVER fabricate actualDates by copying targetDates/targetYDate!)
+    const shouldCopyTargetToActual = options.fillCompletedActualDates && !isImpSection;
     const actualDates: Record<number, string> = {};
     for (let i = 0; i < SLA_STEPS.length; i++) {
       if (commentActualDates[i]) {
         actualDates[i] = commentActualDates[i];
         if (!skippedSteps[i]) steps[i] = true;
-      } else if (options.fillCompletedActualDates && steps[i] && !skippedSteps[i]) {
+      } else if (shouldCopyTargetToActual && steps[i] && !skippedSteps[i]) {
         if (targetDates[i]) actualDates[i] = targetDates[i];
         else if (targetYDate && hasStages) actualDates[i] = targetYDate;
       }
@@ -1669,7 +1760,7 @@ function parseMappedSheet(
       status === 'Completed' &&
       targetYDate &&
       activeIndices.length > 0 &&
-      options.fillCompletedActualDates
+      shouldCopyTargetToActual
     ) {
       const lastActive = activeIndices[activeIndices.length - 1];
       if (steps[lastActive] && !commentActualDates[lastActive]) {
@@ -1695,6 +1786,8 @@ function parseMappedSheet(
     const progress =
       status === 'Hold/Cancel'
         ? 100
+        : isImpSection && hasExplicitProgressNum
+        ? progressPctFromCol
         : activeIndices.length > 0
         ? Math.round((doneActiveCount / activeIndices.length) * 100)
         : status === 'Completed'
@@ -1705,9 +1798,14 @@ function parseMappedSheet(
       status = 'Completed';
     }
 
-    const resolvedYear = extractYearFromDate(resolvedTargetY) || options.defaultYear;
+    const resolvedYear =
+      (isImpSection && actualCloseDate ? extractYearFromDate(actualCloseDate) : '') ||
+      extractYearFromDate(resolvedTargetY) ||
+      options.defaultYear;
     const inferredSheetGroup: 'MAIN' | 'ADDITIONAL' =
-      sheetNameUpper.includes('ADDITIONAL') || (!hasStages && kodeProject.toUpperCase().includes('ADD'))
+      sheetNameUpper.includes('ADDITIONAL') ||
+      (isImpSection && /\bADD\b/.test(sheetNameUpper)) ||
+      (!hasStages && kodeProject.toUpperCase().includes('ADD'))
         ? 'ADDITIONAL'
         : sheetType;
 
@@ -1730,6 +1828,7 @@ function parseMappedSheet(
       ...(resolvedTargetX && resolvedTargetX !== resolvedTargetY
         ? { initialTargetDate: resolvedTargetX }
         : {}),
+      ...(actualCloseDate ? { actualCloseDate } : {}),
       ...(targetNote ? { targetNote } : {}),
       year: resolvedYear,
       progress,
@@ -1848,12 +1947,27 @@ export async function parseExcelWorkbook(
       .replace(/[^a-z0-9]+/g, ' ')
       .trim();
 
+  const isImpMainProject = (p: Project): boolean =>
+    p.sheetGroup === 'MAIN' || /\bMP-/i.test(p.kodeProject || '');
+
   const inFileDuplicateCodes: InFileDuplicateCode[] = [];
   const seen = new Map<string, Project>();
   allProjects.forEach((p) => {
     const key = p.kodeProject.toUpperCase();
     const prev = seen.get(key);
     if (prev) {
+      // IMP P0 Rule: prioritize MAIN PROJECT (MP-) over ADD PROJECT on collision
+      if (options.targetSection === 'IMP' && isImpMainProject(prev) && !isImpMainProject(p)) {
+        inFileDuplicateCodes.push({
+          kodeProject: p.kodeProject,
+          droppedName: p.namaProject,
+          keptName: prev.namaProject,
+        });
+        warnings.push(
+          `Kode duplikat IMP (${p.kodeProject}): baris MAIN PROJECT "${prev.namaProject.slice(0, 40)}" diprioritaskan di atas ADD PROJECT.`
+        );
+        return;
+      }
       inFileDuplicateCodes.push({
         kodeProject: p.kodeProject,
         droppedName: prev.namaProject,
@@ -1869,20 +1983,32 @@ export async function parseExcelWorkbook(
   });
 
   const explicitNameMap = new Map<string, Project>();
+  const impMainNameMap = new Map<string, Project>();
   seen.forEach((p) => {
-    if (!p.kodeProject.toUpperCase().includes('-AUTO-')) {
-      const fp = normalizeNameFingerprint(p.namaProject);
-      if (fp.length >= 3) {
-        explicitNameMap.set(`${p.section}|${p.year || ''}|${fp}`, p);
-      }
+    const fp = normalizeNameFingerprint(p.namaProject);
+    if (!p.kodeProject.toUpperCase().includes('-AUTO-') && fp.length >= 3) {
+      explicitNameMap.set(`${p.section}|${p.year || ''}|${fp}`, p);
+    }
+    if (options.targetSection === 'IMP' && isImpMainProject(p) && fp.length >= 3) {
+      impMainNameMap.set(`${p.section}|${p.year || ''}|${fp}`, p);
     }
   });
 
   const seenAutoFingerprints = new Set<string>();
   const deduped: Project[] = [];
   seen.forEach((p) => {
+    const fp = normalizeNameFingerprint(p.namaProject);
+    // IMP P0 Rule: if same project name appears in both MAIN (MP-) and ADD PROJECT, prioritize MAIN (MP-)
+    if (options.targetSection === 'IMP' && !isImpMainProject(p) && fp.length >= 3) {
+      const mainMatch = impMainNameMap.get(`${p.section}|${p.year || ''}|${fp}`);
+      if (mainMatch && mainMatch.kodeProject !== p.kodeProject) {
+        warnings.push(
+          `Duplikat ADD PROJECT ${p.kodeProject} ("${p.namaProject.slice(0, 45)}") dilewati karena sudah ada di MAIN PROJECT (${mainMatch.kodeProject}).`
+        );
+        return;
+      }
+    }
     if (p.kodeProject.toUpperCase().includes('-AUTO-')) {
-      const fp = normalizeNameFingerprint(p.namaProject);
       if (fp.length >= 3) {
         const lookupKey = `${p.section}|${p.year || ''}|${fp}`;
         const existingExplicit = explicitNameMap.get(lookupKey);
