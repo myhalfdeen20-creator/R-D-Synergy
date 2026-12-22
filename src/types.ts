@@ -126,6 +126,8 @@ export interface Project {
   initialTargetDate?: string;
   /** Optional explicit actual close/completion date (Excel col AG) — never copied from Target */
   actualCloseDate?: string;
+  /** Optional compatibility alias for actualCloseDate used in RTL views/importers */
+  completedDate?: string;
   /** Optional text note when target date is empty (e.g. 'Planning 2027', 'Inisiasi Trial in 2026') */
   targetNote?: string;
   /** Optional sheet classification for official 2-sheet Excel export */
@@ -189,6 +191,8 @@ export interface KaizenEntry {
   id: string;
   desc: string;
   impact: string;
+  /** Optional entry date (YYYY-MM-DD) used in RTL/section imports */
+  date?: string;
   /** Optional structured narrative ("Contoh : ...") for IMP Sheet 6 Improvement table */
   contoh?: string;
   /** Optional structured objective ("Tujuan : ...") for IMP Sheet 6 Improvement table */
@@ -198,6 +202,11 @@ export interface KaizenEntry {
 export interface SLAEntry {
   id: string;
   desc: string;
+  /** Optional activity date (YYYY-MM-DD) used in RTL/section imports */
+  date?: string;
+  targetDays?: number;
+  actualDays?: number;
+  status?: string;
 }
 
 export interface CostTrialMaterial {
@@ -339,6 +348,7 @@ export interface RtlProjectEvaluation {
   /** Explicit 3B1 / 1A Timeline index override */
   timelineIndex?: 0 | 1 | null;
   /** 1A / 1C Formulation Quality (Acceptance Level): 'Tersedia Hasil Analisa', numeric string e.g. '0.75', or '-' (N/A) */
+  formQualityParam?: string;
   formQualityStandard?: string;
   formQualityActual?: string;
   formQualityIndex?: 0 | 1 | null;
@@ -397,8 +407,9 @@ export interface RtlAuditQuarterEntry {
 
 export interface RtlDisciplinaryEntry {
   id: string;
-  personLabel: string;
-  picKey: string;
+  personLabel?: string;
+  employeeName?: string;
+  picKey?: string;
   nik?: string;
   /** null = empty Sem 2 input slot; <= 2 => 100% */
   lateCount: number | null;
@@ -406,11 +417,13 @@ export interface RtlDisciplinaryEntry {
   /** null = empty Sem 2 input slot; = 0 => 100% */
   absentCount: number | null;
   absentNote?: string;
+  note?: string;
 }
 
 export interface RtlCulinaryEntry {
-  id: string;
-  specTitle: string;
+  id?: string;
+  specTitle?: string;
+  productSpec?: string;
   standard: number;
   /** null = empty Sem 2 input slot */
   actual: number | null;
@@ -423,7 +436,9 @@ export interface RtlAlignmentSubRow {
   /** '-' or numeric string e.g. '20', '25', '30' */
   standard: string;
   /** '' (blank), '-' (N/A), numeric string, or date string */
-  achievement: string;
+  achievement?: string;
+  /** Optional compatibility alias for achievement used in RTL SH form/import */
+  actual?: string;
   /** null = N/A or blank; 0 or 1 when evaluated */
   index: 0 | 1 | null;
   note?: string;

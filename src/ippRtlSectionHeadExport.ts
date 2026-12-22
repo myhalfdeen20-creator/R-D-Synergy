@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { EmployeeSupportData, Project, UserAccount } from './types';
+import { EmployeeSupportData, Project, RtlDisciplinaryEntry, UserAccount } from './types';
 import { MONTHS, getMonthSupportData } from './utils';
 import {
   RTL_MONTHS_ID,
@@ -33,6 +33,7 @@ export interface RtlSectionHeadExportOptions {
   upToMonth?: number;
   teamUsers?: UserAccount[];
   managerName?: string;
+  includeOnGoingSlots?: boolean;
 }
 
 const FONT_NAME = MTPP_EXCEL_THEME.fontName;
@@ -559,7 +560,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
     const mSup = getMonthSupportData(manualKPIs, shPic, year, MONTHS[mIdx]);
     const saved = mSup?.rtlSectionHead?.disciplinaryEntries || [];
     const startR = cursor;
-    const people =
+    const people: RtlDisciplinaryEntry[] =
       saved.length > 0
         ? saved
         : defaultPersonnel.map((p) => ({
@@ -577,13 +578,13 @@ export async function buildRtlSectionHeadIPPWorkbook(
           ind: 'Disciplinary (Terlambat)',
           std: 2,
           act: person.lateCount,
-          note: person.lateNote || (person.lateCount === null ? 'Slot Input Absensi Sem 2' : 'Kehadiran Tepat Waktu'),
+          note: person.lateNote || person.note || (person.lateCount === null ? 'Slot Input Absensi Sem 2' : 'Kehadiran Tepat Waktu'),
         },
         {
           ind: 'Absenteeism (Mangkir)',
           std: 0,
           act: person.absentCount,
-          note: person.absentNote || (person.absentCount === null ? '' : 'Tidak ada'),
+          note: person.absentNote || person.note || (person.absentCount === null ? '' : 'Tidak ada'),
         },
       ];
       subRows.forEach((sr) => {
@@ -595,7 +596,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
 
         ws.getCell(`AU${r}`).value = mIdx + 1;
         ws.getCell(`AV${r}`).value = sr.ind;
-        ws.getCell(`AW${r}`).value = person.personLabel;
+        ws.getCell(`AW${r}`).value = person.personLabel || person.employeeName || '';
         ws.getCell(`AX${r}`).value = sr.std;
         ws.getCell(`AY${r}`).value = RTL_MONTHS_ID[mIdx];
         ws.getCell(`AZ${r}`).value = filled ? sr.act : '';
@@ -1202,7 +1203,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
 
     ws.getCell(`AU${r}`).value = mIdx + 1;
     ws.getCell(`AV${r}`).value = RTL_MONTHS_ID[mIdx];
-    ws.getCell(`AW${r}`).value = cul?.specTitle || '';
+    ws.getCell(`AW${r}`).value = cul?.specTitle || cul?.productSpec || '';
     ws.getCell(`AX${r}`).value = cul?.standard ?? 1;
     ws.getCell(`AY${r}`).value = hasAct ? cul!.actual : '';
     ws.getCell(`AZ${r}`).value = { formula: `IF(AY${r}="","",MIN(1,AY${r}/AX${r}))` };
@@ -1290,7 +1291,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
       ws.getCell(`AV${r}`).value = sr.indicator;
       ws.getCell(`AW${r}`).value = sr.standard;
       ws.getCell(`AX${r}`).value = RTL_MONTHS_ID[mIdx];
-      ws.getCell(`AY${r}`).value = sr.achievement;
+      ws.getCell(`AY${r}`).value = sr.achievement ?? sr.actual ?? '';
       ws.getCell(`AZ${r}`).value = isScored ? sr.index : '-';
       ws.getCell(`BA${r}`).value = isScored
         ? sr.index

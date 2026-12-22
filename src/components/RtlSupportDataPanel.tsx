@@ -130,8 +130,8 @@ export const RtlSupportDataPanel: React.FC<RtlSupportDataPanelProps> = ({
   const initDisciplinaryDefaults = () => {
     updateShData({
       disciplinaryEntries: [
-        { id: `disc-rifky-${selectedMonth}`, employeeName: 'Rifky Dwi Ananda', lateCount: 0, absentCount: 0 },
-        { id: `disc-gerry-${selectedMonth}`, employeeName: 'Gerry Sandy Yudita', lateCount: 0, absentCount: 0 },
+        { id: `disc-rifky-${selectedMonth}`, personLabel: 'Rifky Dwi Ananda', employeeName: 'Rifky Dwi Ananda', lateCount: 0, absentCount: 0 },
+        { id: `disc-gerry-${selectedMonth}`, personLabel: 'Gerry Sandy Yudita', employeeName: 'Gerry Sandy Yudita', lateCount: 0, absentCount: 0 },
       ],
     });
   };
@@ -143,6 +143,7 @@ export const RtlSupportDataPanel: React.FC<RtlSupportDataPanelProps> = ({
         id: `align-${selectedMonth}-${idx + 1}`,
         indicator,
         standard: 'Sesuai',
+        achievement: 'Sesuai',
         actual: 'Sesuai',
         index: 1,
       })),
@@ -183,7 +184,7 @@ export const RtlSupportDataPanel: React.FC<RtlSupportDataPanelProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
         <div>
           <h3 className="text-[14px] font-bold text-[#1e2433]">
-            Support Data RTL — {mode === 'staff' ? 'RTL Sr. Staff (4 Sheet)' : 'Section Head RTL (1 Sheet)'}
+            Support Data RTL — {mode === 'staff' ? 'RTL Sr. Staff (5 Sheet)' : 'Section Head RTL (1 Sheet)'}
           </h3>
           <p className="text-[12px] text-slate-500">
             Periode {monthLabelId} {selectedYear} ({activeQuarter}) · {completedProjectsThisMonth.length} proyek RTL closed bulan ini
@@ -535,10 +536,10 @@ export const RtlSupportDataPanel: React.FC<RtlSupportDataPanelProps> = ({
                       <div key={entry.id} className="grid grid-cols-12 gap-2 items-center text-[12px]">
                         <input
                           type="text"
-                          value={entry.employeeName}
+                          value={entry.employeeName || entry.personLabel || ''}
                           onChange={(e) => {
                             const next = [...disciplinaryList];
-                            next[idx] = { ...entry, employeeName: e.target.value };
+                            next[idx] = { ...entry, personLabel: e.target.value, employeeName: e.target.value };
                             updateShData({ disciplinaryEntries: next });
                           }}
                           className="col-span-5 px-2.5 py-1.5 border border-slate-200 rounded-lg"
@@ -787,10 +788,11 @@ export const RtlSupportDataPanel: React.FC<RtlSupportDataPanelProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[12px]">
                   <input
                     type="text"
-                    value={shData.culinaryEntry?.productSpec || ''}
+                    value={shData.culinaryEntry?.productSpec || shData.culinaryEntry?.specTitle || ''}
                     onChange={(e) =>
                       updateShData({
                         culinaryEntry: {
+                          specTitle: e.target.value,
                           productSpec: e.target.value,
                           standard: shData.culinaryEntry?.standard ?? 1,
                           actual: shData.culinaryEntry?.actual ?? null,
@@ -807,7 +809,8 @@ export const RtlSupportDataPanel: React.FC<RtlSupportDataPanelProps> = ({
                     onChange={(e) =>
                       updateShData({
                         culinaryEntry: {
-                          productSpec: shData.culinaryEntry?.productSpec || '',
+                          specTitle: shData.culinaryEntry?.specTitle || shData.culinaryEntry?.productSpec || '',
+                          productSpec: shData.culinaryEntry?.productSpec || shData.culinaryEntry?.specTitle || '',
                           standard: 1,
                           actual: e.target.value === '' ? null : Number(e.target.value),
                         },
@@ -856,9 +859,11 @@ export const RtlSupportDataPanel: React.FC<RtlSupportDataPanelProps> = ({
                           onChange={(e) => {
                             const next = [...alignmentRows];
                             const v = e.target.value;
+                            const label = v === '1' ? 'Sesuai' : v === '0' ? 'Belum Sesuai' : '';
                             next[idx] = {
                               ...row,
-                              actual: v === '1' ? 'Sesuai' : v === '0' ? 'Belum Sesuai' : '',
+                              achievement: label,
+                              actual: label,
                               index: v === '1' ? 1 : v === '0' ? 0 : null,
                             };
                             updateShData({ alignmentSubRows: next });

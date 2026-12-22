@@ -242,7 +242,7 @@ export const RtlStaffPerformanceView: React.FC<RtlStaffPerformanceViewProps> = (
               IPP Scorecard RTL Sr. Staff — {employeeUser?.fullName || employeePicKey}
             </h2>
             <p className="text-[12px] text-slate-500 mt-0.5">
-              NIK {employeeUser?.nik || '2230995'} · {employeeUser?.title || 'RTL Sr. Staff'} · Section RTL · Periode {selectedYear} · Kumulatif Jan–Des (4 Sheet)
+              NIK {employeeUser?.nik || '2230995'} · {employeeUser?.title || 'RTL Sr. Staff'} · Section RTL · Periode {selectedYear} · Kumulatif Jan–Des (5 Sheet)
             </p>
           </div>
           <div className="text-right">

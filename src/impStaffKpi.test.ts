@@ -54,9 +54,11 @@ function makeRubiProject(
   };
 }
 
-test('isImpStaffUser automatically matches all Section IMP PIC/Staff and excludes Section Head & other sections', () => {
+test('isImpStaffUser automatically matches all Section IMP PIC/Staff (Rubi, Aida, Yasmin, Tiara) and excludes Section Head & other sections', () => {
   const rubi = USER_ACCOUNTS.find((u) => u.picKey === 'RUBI')!;
   const aida = USER_ACCOUNTS.find((u) => u.picKey === 'AIDA')!;
+  const yasmin = USER_ACCOUNTS.find((u) => u.picKey === 'YASMIN')!;
+  const tiara = USER_ACCOUNTS.find((u) => u.picKey === 'TIARA')!;
   const sekar = USER_ACCOUNTS.find((u) => u.picKey === 'SEKAR')!;
   const yudi = USER_ACCOUNTS.find((u) => u.picKey === 'YUDI')!;
 
@@ -66,6 +68,8 @@ test('isImpStaffUser automatically matches all Section IMP PIC/Staff and exclude
 
   assert.equal(isImpStaffUser(rubi), true);
   assert.equal(isImpStaffUser(aida), true);
+  assert.equal(isImpStaffUser(yasmin), true);
+  assert.equal(isImpStaffUser(tiara), true);
   assert.equal(isImpStaffUser(sekar), false); // Section Head IMP
   assert.equal(isImpStaffUser(yudi), false); // MTPP Staff
 });
@@ -508,17 +512,23 @@ test('IMP Excel import + KPI engine enforces MAIN+ADD merge, DUPLICATE skip, Hol
     }
   });
   assert.equal(foundZeroZeroFormula, true, 'Speed 0/0 days must use zero-safe formula yielding result=1');
-  assert.equal(decEmptySlotCount, 3, 'Empty December must render 3 empty formula slots');
+  assert.equal(decEmptySlotCount, 0, 'Empty December must render 0 empty placeholder slots (filled projects only)');
 
-  // Verify MTPP Clean Blue styling on IMP Staff export (light blue #8EB4E3 headers, white title, centered Scorecard values)
+  // Verify IMP Staff Scorecard styling and Rubiyatun 2026 labels
   const scoreWs = outWb.getWorksheet('IPP Sr Staff 2026')!;
   const headerFill = scoreWs.getCell('B10').fill as { fgColor?: { argb?: string } } | undefined;
-  assert.equal(headerFill?.fgColor?.argb, 'FF8EB4E3', 'IMP Scorecard header must use MTPP light blue #8EB4E3');
+  assert.equal(headerFill?.fgColor?.argb, 'FF8EB4E3', 'IMP Scorecard header must use light blue #8EB4E3');
   const titleFill = scoreWs.getCell('B3').fill as { fgColor?: { argb?: string } } | undefined;
   assert.equal(titleFill?.fgColor?.argb, 'FFFFFFFF', 'IMP Scorecard title must sit on clean white background');
   assert.equal(scoreWs.getCell('B3').alignment?.horizontal, 'center', 'IMP Scorecard title must be centered');
   assert.equal(scoreWs.getCell('I14').alignment?.horizontal, 'center', 'IMP Scorecard Actual cells must be centered');
   assert.equal(scoreWs.getCell('K14').alignment?.horizontal, 'center', 'IMP Scorecard Value cells must be centered');
+  assert.equal(scoreWs.getCell('B28').value, 'SUBTOTAL GOALS (Max 80,00)');
+  assert.equal(scoreWs.getCell('B35').value, 'SUBTOTAL BEHAVIOR REVIEW (Max 20,00)');
+  assert.equal(scoreWs.getCell('E36').value, 'TOTAL SKOR IPP (GOALS + BEHAVIOR)');
+  assert.equal(scoreWs.getCell('G69').value, 'DISUSUN OLEH');
+  assert.equal(scoreWs.getCell('L69').value, 'DIPERIKSA OLEH');
+  assert.equal(scoreWs.getCell('Q69').value, 'DISETUJUI OLEH');
   const totalFill = scoreWs.getCell('B36').fill as { fgColor?: { argb?: string } } | undefined;
   assert.equal(totalFill?.fgColor?.argb, 'FFD9E1F2', 'IMP Scorecard TOTAL row must use soft accent blue, not dark navy');
 });

@@ -46,10 +46,13 @@ function makeRtlClosedProject(
   const defaultClosed = `${ym}-18`;
   return normalizeProject({
     id,
+    kodeProject: `RTL26-${seqNo}`,
     namaProject: `RTL Project #${seqNo} (${ym})`,
     pic: 'GERRY',
     section: 'RTL',
-    kategori: 'RTL Development',
+    kategori: 'Medium',
+    requestBy: 'RTL',
+    progress: 100,
     status: 'Completed',
     year: '2026',
     ippMonth: ym,
@@ -57,6 +60,8 @@ function makeRtlClosedProject(
     targetPenyelesaian: defaultTarget,
     completedDate: defaultClosed,
     delayDays: 0,
+    notes: '',
+    steps: [],
     rtlMeta: {
       ippSeqNo: seqNo,
       rtlStatus: 'CLOSED',
@@ -247,12 +252,15 @@ test('RTL Sr. Staff KPI engine enforces July 0-closed rule, [EKSTERNAL] exemptio
 
   // Jun (6/6 months closed) -> 100% productivity
   assert.equal(kpi.Jun.productivity.actualPct, 100);
-  // Jul (0 closed projects) -> explicitly 0% monthly -> cumulative 6/7 = 85.7143%
+  // Jul (0 closed projects) -> ONLY 2A Productivity pushes 0% (6/7 = 85.7143%);
+  // Project-based metrics (1a..1d, 3a, 3b1, 3b2) push null & carry forward YTD (100% for 1a & 3a)!
   assert.equal(kpi.Jul.isZeroClosedMonth, true);
   assert.equal(kpi.Jul.productivity.monthlyPct, 0);
   assert.ok(Math.abs((kpi.Jul.productivity.actualPct ?? 0) - (600 / 7)) < 0.01);
-  assert.ok(Math.abs((kpi.Jul.formQuality.actualPct ?? 0) - (600 / 7)) < 0.01);
-  assert.ok(Math.abs((kpi.Jul.sistemCompliance.actualPct ?? 0) - (600 / 7)) < 0.01);
+  assert.equal(kpi.Jul.formQuality.monthlyPct, null);
+  assert.equal(kpi.Jul.formQuality.actualPct, 100);
+  assert.equal(kpi.Jul.sistemCompliance.monthlyPct, null);
+  assert.equal(kpi.Jul.sistemCompliance.actualPct, 100);
 
   // Dec (11/12 months closed, Jul was 0%) -> cumulative 11/12 = 91.6667%
   assert.ok(Math.abs((kpi.Dec.productivity.actualPct ?? 0) - (1100 / 12)) < 0.01);
@@ -319,28 +327,40 @@ test('Section Head RTL KPI engine handles continuous Jan-Des cumulative, On-Goin
   projects.push(
     normalizeProject({
       id: 'sh-og-1',
+      kodeProject: 'RTL-OG-1',
       namaProject: 'Pengembangan Saus Baru On-Going 1',
       pic: 'GERRY',
       section: 'RTL',
-      kategori: 'RTL Development',
+      kategori: 'Medium',
+      requestBy: 'RTL',
+      progress: 50,
       status: 'On-Going',
       year: '2026',
       initialTargetDate: '2026-12-20',
       targetPenyelesaian: '2026-12-20',
       completedDate: '',
+      delayDays: 0,
+      notes: '',
+      steps: [],
       rtlMeta: { ippSeqNo: 13, rtlStatus: 'ON GOING' },
     }),
     normalizeProject({
       id: 'sh-og-2',
+      kodeProject: 'RTL-OG-2',
       namaProject: 'Pengembangan Saus Baru On-Going 2',
       pic: 'RIFKY',
       section: 'RTL',
-      kategori: 'RTL Development',
+      kategori: 'Medium',
+      requestBy: 'RTL',
+      progress: 50,
       status: 'On-Going',
       year: '2026',
       initialTargetDate: '2026-12-28',
       targetPenyelesaian: '2026-12-28',
       completedDate: '',
+      delayDays: 0,
+      notes: '',
+      steps: [],
       rtlMeta: { ippSeqNo: 14, rtlStatus: 'ON GOING' },
     })
   );
@@ -436,7 +456,7 @@ test('Section Head RTL KPI engine handles continuous Jan-Des cumulative, On-Goin
   assert.equal(kpi.Oct.sla.actualPct, null);
 });
 
-test('RTL Sr. Staff 4-sheet Excel export generates live formulas and round-trips cleanly through detect + import', async () => {
+test('RTL Sr. Staff 5-sheet Lampiran B Excel export (#1D41D5 & #7DF62A, TNR 11, Improvement tab, zero empty Dec slots) generates live formulas and round-trips cleanly', async () => {
   const gerry = getUserByPicKey('GERRY', USER_ACCOUNTS)!;
   const projects: Project[] = [
     makeRtlClosedProject('g-1', 1, 1, {
@@ -531,7 +551,16 @@ test('RTL Sr. Staff 4-sheet Excel export generates live formulas and round-trips
         idx === 0 ? { quarter: 'Q1', auditedProject: 'Audit Q1 Gerry', actual: 1 } : null,
     };
     if (idx === 0) {
-      md.kaizenEntries = [{ id: 'k1', desc: 'Optimasi urutan trial lab', date: '2026-01-15' }];
+      md.kaizenEntries = [
+        {
+          id: 'k1',
+          desc: 'Optimasi urutan trial lab',
+          impact: '',
+          date: '2026-01-15',
+          contoh: 'Pengelompokan bahan sebelum penimbangan',
+          tujuan: 'Mempercepat durasi trial sebesar 20%',
+        },
+      ];
     }
     manualKPIs.GERRY[getSupportMonthKey('2026', m)] = md;
   });
@@ -547,13 +576,19 @@ test('RTL Sr. Staff 4-sheet Excel export generates live formulas and round-trips
   });
 
   assert.match(filename, /IPP_PR_RTL_Sr_Staff_2026_Gerry/i);
-  assert.deepEqual(
-    workbook.worksheets.map((ws) => ws.name),
-    ['RTL-Sr Staff', '1_Formulation_Sensory', '2_Prod_Improv_SLA', '3_Maintaining_RTL_Std']
-  );
+  const visibleNames = workbook.worksheets
+    .filter((ws) => ws.state !== 'hidden' && ws.state !== 'veryHidden')
+    .map((ws) => ws.name);
+  assert.deepEqual(visibleNames, [
+    'RTL-Sr Staff',
+    '1_Formulation_Sensory',
+    '2_Prod_Improv_SLA',
+    '3_Maintaining_RTL_Std',
+    'Improvement',
+  ]);
 
   const formulas = collectAllFormulas(workbook);
-  assert.ok(formulas.length > 50, 'Expected live Excel formulas across 4 RTL Staff sheets');
+  assert.ok(formulas.length > 50, 'Expected live Excel formulas across 5 RTL Staff sheets');
   assert.ok(
     formulas.some((f) => f.includes('3_Maintaining_RTL_Std')),
     'Expected Direct Link formulas referencing 3_Maintaining_RTL_Std'
@@ -567,6 +602,32 @@ test('RTL Sr. Staff 4-sheet Excel export generates live formulas and round-trips
     'Formulas must contain zero Excel error tokens'
   );
 
+  // Verify Lampiran B visual styling: #1D41D5 Scorecard headers, #7DF62A detail headers, Times New Roman 11, col widths A=3..N=46
+  const wsStaffScore = workbook.getWorksheet('RTL-Sr Staff')!;
+  const staffJanFill = wsStaffScore.getCell('I9').fill as { fgColor?: { argb?: string } } | undefined;
+  const staffJulFill = wsStaffScore.getCell('AA9').fill as { fgColor?: { argb?: string } } | undefined;
+  assert.equal(staffJanFill?.fgColor?.argb, 'FF1D41D5', 'RTL Staff Jan header must use Lampiran B blue #1D41D5');
+  assert.equal(staffJulFill?.fgColor?.argb, 'FF1D41D5', 'RTL Staff Jul header must use Lampiran B blue #1D41D5');
+  assert.equal(wsStaffScore.getCell('I9').font?.name, 'Times New Roman');
+  assert.equal(wsStaffScore.getCell('I9').font?.color?.argb, 'FFFFFFFF');
+
+  const wsForm = workbook.getWorksheet('1_Formulation_Sensory')!;
+  const expectedWidths = [3, 10, 6, 34, 48, 34, 22, 13, 22, 12, 10, 18, 18, 46];
+  expectedWidths.forEach((w, idx) => {
+    assert.equal(wsForm.getColumn(idx + 1).width, w, `Detail col ${idx + 1} width must be ${w}`);
+  });
+  let foundGreenDetailHeader = false;
+  let foundOnGoingPlaceholder = false;
+  wsForm.eachRow((row) => {
+    const fill = row.getCell(3).fill as { fgColor?: { argb?: string } } | undefined;
+    if (fill?.fgColor?.argb === 'FF7DF62A') foundGreenDetailHeader = true;
+    const text = `${String(row.getCell(4).value || '')} ${String(row.getCell(5).value || '')}`.toUpperCase();
+    if (text.includes('ON GOING') || text.includes('ON-GOING')) foundOnGoingPlaceholder = true;
+  });
+  assert.equal(foundGreenDetailHeader, true, 'RTL Staff detail table headers must use Lampiran B lime green #7DF62A');
+  assert.equal(foundOnGoingPlaceholder, false, 'RTL Staff export must contain filled projects only without On-Going/empty Dec slots');
+
+  // Round-trip: Detect -> Re-import
   const buffer = await workbook.xlsx.writeBuffer();
   const detected = await detectIPPWorkbookFormat(buffer as ArrayBuffer);
   assert.equal(detected, 'rtl-staff');
@@ -584,25 +645,10 @@ test('RTL Sr. Staff 4-sheet Excel export generates live formulas and round-trips
   assert.equal(parsed.populatedAuditQuarters, 1);
   assert.equal(parsed.projects[1].rtlMeta?.timelineIndex, 1);
   assert.equal(parsed.months.Feb.rtlStaff?.slaNoRequestCarryForward, true);
-
-  // Verify MTPP Clean Blue styling & merges on 4-sheet RTL Staff export (12-month horizontal layout preserved)
-  const wsStaffScore = workbook.getWorksheet('RTL-Sr Staff')!;
-  const staffMerges = new Set<string>((wsStaffScore.model.merges || []) as string[]);
-  assert.ok(staffMerges.has('B3:AR3'), 'RTL Staff title must merge across B3:AR3');
-  assert.ok(staffMerges.has('B5:C5') && staffMerges.has('D5:J5'), 'RTL Staff identity row 5 must merge cleanly');
-  assert.ok(
-    staffMerges.has('C41:E41') && staffMerges.has('G41:J41') && staffMerges.has('M41:P41'),
-    'RTL Staff 3-party Pengesahan must be merged cleanly'
-  );
-  assert.equal(wsStaffScore.getCell('C41').alignment?.horizontal, 'center');
-  const staffJanFill = wsStaffScore.getCell('I9').fill as { fgColor?: { argb?: string } } | undefined;
-  const staffJulFill = wsStaffScore.getCell('AA9').fill as { fgColor?: { argb?: string } } | undefined;
-  assert.equal(staffJanFill?.fgColor?.argb, 'FF8EB4E3', 'RTL Staff Jan header must use MTPP light blue #8EB4E3');
-  assert.equal(staffJulFill?.fgColor?.argb, 'FF8EB4E3', 'RTL Staff Jul header must use unified MTPP light blue #8EB4E3');
-  const wsForm = workbook.getWorksheet('1_Formulation_Sensory')!;
-  const formMerges = new Set<string>((wsForm.model.merges || []) as string[]);
-  assert.ok(formMerges.has('B2:L2'), 'RTL Staff Sheet 1 banner title must merge across B2:L2');
-  assert.ok(formMerges.has('B4:K4'), 'RTL Staff Sheet 1 1A title must merge across B4:K4');
+  const wsImpSheet = workbook.getWorksheet('Improvement')!;
+  assert.equal(wsImpSheet.getCell('B5').value, 'Januari');
+  assert.equal(wsImpSheet.getCell('C5').value, 'Optimasi urutan trial lab');
+  assert.equal(parsed.months.Jan.kaizenEntries[0]?.desc, 'Optimasi urutan trial lab');
 });
 
 test('Section Head RTL 1-sheet Excel export generates live formulas + dynamic On-Going slots and round-trips cleanly', async () => {
@@ -635,15 +681,21 @@ test('Section Head RTL 1-sheet Excel export generates live formulas + dynamic On
     }),
     normalizeProject({
       id: 'sh-og-1',
+      kodeProject: 'RTL-OG-1',
       namaProject: 'New Crispy Coating Dec On-Going',
       pic: 'GERRY',
       section: 'RTL',
-      kategori: 'RTL Development',
+      kategori: 'Medium',
+      requestBy: 'RTL',
+      progress: 50,
       status: 'On-Going',
       year: '2026',
       initialTargetDate: '2026-12-22',
       targetPenyelesaian: '2026-12-22',
       completedDate: '',
+      delayDays: 0,
+      notes: '',
+      steps: [],
       rtlMeta: {
         ippSeqNo: 2,
         rtlStatus: 'ON GOING',

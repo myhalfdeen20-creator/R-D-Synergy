@@ -305,7 +305,7 @@ export async function buildImpStaffIPPWorkbook(
     projectsByMonth[item.monthIndex].push(item);
   });
 
-  // Build master list of rows for Sheet 1 Tabel A (1 row per closed project; empty months get 1 blank cream slot; Dec gets 3 blank cream slots if empty)
+  // Build master list of rows for Sheet 1 Tabel A (1 row per filled closed project — no empty placeholder/December slots)
   interface ProjectSlot {
     monthIdx: number;
     monthNameId: string;
@@ -317,31 +317,18 @@ export async function buildImpStaffIPPWorkbook(
   let seqCounter = 1;
   for (let m = 0; m < 12; m++) {
     const mProjs = projectsByMonth[m];
-    if (mProjs.length > 0) {
-      mProjs.forEach((resolved) => {
-        projectSlots.push({
-          monthIdx: m,
-          monthNameId: IPP_MONTHS_ID[m],
-          resolved,
-          sheet1Row: 0,
-          seqNo: seqCounter++,
-        });
+    mProjs.forEach((resolved) => {
+      projectSlots.push({
+        monthIdx: m,
+        monthNameId: IPP_MONTHS_ID[m],
+        resolved,
+        sheet1Row: 0,
+        seqNo: seqCounter++,
       });
-    } else {
-      const emptyCount = m === 11 ? 3 : 1;
-      for (let k = 0; k < emptyCount; k++) {
-        projectSlots.push({
-          monthIdx: m,
-          monthNameId: IPP_MONTHS_ID[m],
-          resolved: null,
-          sheet1Row: 0,
-          seqNo: seqCounter++,
-        });
-      }
-    }
+    });
   }
 
-  // Sensory slots (Sheet 1 Tabel B)
+  // Sensory slots (Sheet 1 Tabel B) — filled entries only
   interface SensorySlot {
     monthIdx: number;
     monthNameId: string;
@@ -355,39 +342,17 @@ export async function buildImpStaffIPPWorkbook(
     const mData = m < clampedCutoff ? getMonthSupportData(manualKPIs, normPic, year, MONTHS[m]) : undefined;
     const entries = m < clampedCutoff ? resolveImpSensoryEntriesForMonth(mData, projectsByMonth[m]) : [];
     totalSensoryCount += entries.length;
-    if (entries.length > 0) {
-      entries.forEach((entry) => {
-        sensorySlots.push({
-          monthIdx: m,
-          monthNameId: IPP_MONTHS_ID[m],
-          entry,
-          seqNo: sensSeq++,
-        });
+    entries.forEach((entry) => {
+      sensorySlots.push({
+        monthIdx: m,
+        monthNameId: IPP_MONTHS_ID[m],
+        entry,
+        seqNo: sensSeq++,
       });
-      if (m === 11 && entries.length < 3) {
-        for (let k = entries.length; k < 3; k++) {
-          sensorySlots.push({
-            monthIdx: m,
-            monthNameId: IPP_MONTHS_ID[m],
-            entry: null,
-            seqNo: sensSeq++,
-          });
-        }
-      }
-    } else {
-      const emptyCount = m === 11 ? 3 : 1;
-      for (let k = 0; k < emptyCount; k++) {
-        sensorySlots.push({
-          monthIdx: m,
-          monthNameId: IPP_MONTHS_ID[m],
-          entry: null,
-          seqNo: sensSeq++,
-        });
-      }
-    }
+    });
   }
 
-  // SLA slots (Sheet 2 Tabel C)
+  // SLA slots (Sheet 2 Tabel C) — filled entries only
   interface SlaSlot {
     monthIdx: number;
     monthNameId: string;
@@ -399,24 +364,12 @@ export async function buildImpStaffIPPWorkbook(
   for (let m = 0; m < 12; m++) {
     const mData = m < clampedCutoff ? getMonthSupportData(manualKPIs, normPic, year, MONTHS[m]) : undefined;
     const entries = (mData?.slaEntries || []).filter((s) => s.desc.trim().length > 0);
-    if (entries.length > 0) {
-      entries.forEach((entry) => {
-        slaSlots.push({ monthIdx: m, monthNameId: IPP_MONTHS_ID[m], entry, seqNo: slaSeq++ });
-      });
-      if (m === 11 && entries.length < 3) {
-        for (let k = entries.length; k < 3; k++) {
-          slaSlots.push({ monthIdx: m, monthNameId: IPP_MONTHS_ID[m], entry: null, seqNo: slaSeq++ });
-        }
-      }
-    } else {
-      const emptyCount = m === 11 ? 3 : 1;
-      for (let k = 0; k < emptyCount; k++) {
-        slaSlots.push({ monthIdx: m, monthNameId: IPP_MONTHS_ID[m], entry: null, seqNo: slaSeq++ });
-      }
-    }
+    entries.forEach((entry) => {
+      slaSlots.push({ monthIdx: m, monthNameId: IPP_MONTHS_ID[m], entry, seqNo: slaSeq++ });
+    });
   }
 
-  // Report Accuracy slots (Sheet 3 Tabel B2)
+  // Report Accuracy slots (Sheet 3 Tabel B2) — filled entries only
   interface ReportSlot {
     monthIdx: number;
     monthNameId: string;
@@ -431,16 +384,9 @@ export async function buildImpStaffIPPWorkbook(
     const entries =
       m < clampedCutoff ? resolveImpReportAccuracyEntriesForMonth(mData, projectsByMonth[m]) : [];
     totalReportDocCount += entries.length;
-    if (entries.length > 0) {
-      entries.forEach((entry) => {
-        reportSlots.push({ monthIdx: m, monthNameId: IPP_MONTHS_ID[m], entry, seqNo: repSeq++ });
-      });
-    } else {
-      const emptyCount = m === 11 ? 3 : 1;
-      for (let k = 0; k < emptyCount; k++) {
-        reportSlots.push({ monthIdx: m, monthNameId: IPP_MONTHS_ID[m], entry: null, seqNo: repSeq++ });
-      }
-    }
+    entries.forEach((entry) => {
+      reportSlots.push({ monthIdx: m, monthNameId: IPP_MONTHS_ID[m], entry, seqNo: repSeq++ });
+    });
   }
 
   const wb = new ExcelJS.Workbook();
@@ -519,7 +465,7 @@ export async function buildImpStaffIPPWorkbook(
     wsS1,
     5,
     'A. BENEFIT OF PRODUCT & PROCESS RESEARCH IMPROVEMENT (ACCEPTANCE LEVEL) — [MASTER INPUT DAFTAR PROJECT]',
-    'Definisi: Manfaat atau keuntungan yang didapatkan dari implementasi product & process research improvement. Standar: minimal 1 closed project/bulan. Baris krem = slot kosong siap isi.',
+    'Definisi: Manfaat atau keuntungan yang didapatkan dari implementasi product & process research improvement. Standar: minimal 1 closed project/bulan.',
     [
       'No',
       'Bulan',
@@ -591,7 +537,7 @@ export async function buildImpStaffIPPWorkbook(
     };
     curRow++;
   });
-  const benEndRow = curRow - 1;
+  const benEndRow = Math.max(benStartRow, curRow - 1);
 
   for (let m = 0; m < 12; m++) {
     const { start, end } = benMonthBounds[m];
@@ -945,10 +891,13 @@ export async function buildImpStaffIPPWorkbook(
     wsS2.getCell(r, 4).value = 'Jumlah Project Closed per Bulan (Main & Additional Project)';
     wsS2.getCell(r, 5).value = shortPicLabel;
     wsS2.getCell(r, 6).value = 1;
-    wsS2.getCell(r, 7).value = {
-      formula: `IF(COUNTIFS('${s1Name}'!$C$${benStartRow}:$C$${benEndRow},C${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>")=0,"",COUNTIFS('${s1Name}'!$C$${benStartRow}:$C$${benEndRow},C${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>"))`,
-      result: count > 0 ? count : '',
-    };
+    wsS2.getCell(r, 7).value =
+      projectSlots.length > 0
+        ? {
+            formula: `IF(COUNTIFS('${s1Name}'!$C$${benStartRow}:$C$${benEndRow},C${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>")=0,"",COUNTIFS('${s1Name}'!$C$${benStartRow}:$C$${benEndRow},C${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>"))`,
+            result: count > 0 ? count : '',
+          }
+        : '';
     wsS2.getCell(r, 8).value = { formula: `IF(G${r}="","",G${r}/F${r})`, result: count > 0 ? count : '' };
     wsS2.getCell(r, 9).value = {
       formula: `IF(G${r}="","",IF(G${r}>=F${r},1,0))`,
@@ -1794,7 +1743,7 @@ export async function buildImpStaffIPPWorkbook(
       border: THIN_BORDER,
     });
     wsCost.getRow(cRow).height = 22;
-    cRow += 2;
+    cRow += mSlots.length > 0 ? 2 : 1;
 
     const projTotalRows: number[] = [];
     let monthSum = 0;
@@ -1945,10 +1894,13 @@ export async function buildImpStaffIPPWorkbook(
     const count = projectsByMonth[m].length;
     totalCostYear += costMonthTotals[m];
     wsCost.getCell(r, 9).value = IPP_MONTHS_ID[m];
-    wsCost.getCell(r, 10).value = {
-      formula: `COUNTIFS('${s1Name}'!$C$${benStartRow}:$C$${benEndRow},I${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>")`,
-      result: count,
-    };
+    wsCost.getCell(r, 10).value =
+      projectSlots.length > 0
+        ? {
+            formula: `COUNTIFS('${s1Name}'!$C$${benStartRow}:$C$${benEndRow},I${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>")`,
+            result: count,
+          }
+        : 0;
     wsCost.getCell(r, 11).value = {
       formula: `F${costMonthSubtotalRows[m]}`,
       result: costMonthTotals[m],
@@ -2278,7 +2230,7 @@ export async function buildImpStaffIPPWorkbook(
 
     // Subtotal Goals row (28 / 58)
     wsScore.mergeCells(goalsSubRow, 2, goalsSubRow, 6);
-    wsScore.getCell(goalsSubRow, 2).value = 'SUBTOTAL GOALS (Bobot 80% — Skor Maksimal 80,00)';
+    wsScore.getCell(goalsSubRow, 2).value = 'SUBTOTAL GOALS (Max 80,00)';
     wsScore.getCell(goalsSubRow, 7).value = 1;
     wsScore.getCell(goalsSubRow, 7).numFmt = '0%';
     styleRange(wsScore, goalsSubRow, 2, goalsSubRow, 26, {
@@ -2388,7 +2340,7 @@ export async function buildImpStaffIPPWorkbook(
 
     // Subtotal Behavior row (35 / 65)
     wsScore.mergeCells(behSubRow, 2, behSubRow, 6);
-    wsScore.getCell(behSubRow, 2).value = 'SUBTOTAL BEHAVIOR REVIEW (Bobot 20% — Skor Maksimal 20,00)';
+    wsScore.getCell(behSubRow, 2).value = 'SUBTOTAL BEHAVIOR REVIEW (Max 20,00)';
     wsScore.getCell(behSubRow, 7).value = 1;
     wsScore.getCell(behSubRow, 7).numFmt = '0%';
     styleRange(wsScore, behSubRow, 2, behSubRow, 26, {
@@ -2421,7 +2373,7 @@ export async function buildImpStaffIPPWorkbook(
     };
     wsScore.getCell(totalRow, 4).numFmt = '0%';
     wsScore.mergeCells(totalRow, 5, totalRow, 8);
-    wsScore.getCell(totalRow, 5).value = 'SKOR TOTAL (GOALS + BEHAVIOR)';
+    wsScore.getCell(totalRow, 5).value = 'TOTAL SKOR IPP (GOALS + BEHAVIOR)';
     styleRange(wsScore, totalRow, 2, totalRow, 26, {
       fill: ROW_SUBTOTAL,
       font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
@@ -2467,7 +2419,7 @@ export async function buildImpStaffIPPWorkbook(
     [17, 21],
   ];
   const sigRowsData: [number, string[], boolean][] = [
-    [69, ['PENGESAHAN', 'Disusun oleh,', 'Diperiksa oleh,', 'Disetujui oleh,'], true],
+    [69, ['PENGESAHAN', 'DISUSUN OLEH', 'DIPERIKSA OLEH', 'DISETUJUI OLEH'], true],
     [70, ['NAMA', displayName, approvers.sectionHeadName, approvers.managerName], false],
     [74, ['JABATAN', displayTitle, approvers.sectionHeadTitle, approvers.managerTitle], false],
   ];

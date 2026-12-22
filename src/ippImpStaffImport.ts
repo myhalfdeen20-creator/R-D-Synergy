@@ -416,7 +416,12 @@ export async function parseImpStaffIPPWorkbook(
       for (let r = Math.max(1, totalRowHint - 5); r <= Math.min(wsScore.rowCount, totalRowHint + 5); r++) {
         const bTxt = cellText(wsScore, r, 2).toUpperCase();
         const eTxt = cellText(wsScore, r, 5).toUpperCase();
-        if (bTxt.includes('TOTAL IPP') || eTxt.includes('SKOR TOTAL')) {
+        if (
+          bTxt.includes('TOTAL IPP') ||
+          bTxt.includes('TOTAL SKOR IPP') ||
+          eTxt.includes('SKOR TOTAL') ||
+          eTxt.includes('TOTAL SKOR IPP')
+        ) {
           totalRow = r;
           break;
         }
@@ -670,9 +675,16 @@ export async function parseImpStaffIPPWorkbook(
         months[mKey].impStaff!.reportAccuracyEntries!.push(entry);
         reportDocTotal += 1;
       } else if (s3Section === 'doc') {
-        const qMatch = cTxt.toUpperCase().match(/Q([1-4])/);
-        if (!qMatch) continue;
-        const qNum = Number(qMatch[1]);
+        const cUp = cTxt.toUpperCase();
+        const qMatch = cUp.match(/Q([1-4])/);
+        let qNum: number | null = qMatch ? Number(qMatch[1]) : null;
+        if (qNum === null) {
+          if (cUp.includes('JAN') && cUp.includes('MAR')) qNum = 1;
+          else if (cUp.includes('APR') && cUp.includes('JUN')) qNum = 2;
+          else if (cUp.includes('JUL') && cUp.includes('SEP')) qNum = 3;
+          else if ((cUp.includes('OKT') || cUp.includes('OCT')) && (cUp.includes('DES') || cUp.includes('DEC'))) qNum = 4;
+        }
+        if (qNum === null) continue;
         const qMonthIndices = [(qNum - 1) * 3, (qNum - 1) * 3 + 1, (qNum - 1) * 3 + 2];
         const actualAudit = cellNumber(wsS3, r, 7);
         const subject = dTxt;

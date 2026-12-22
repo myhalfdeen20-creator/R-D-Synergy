@@ -217,7 +217,7 @@ function unwrapCellValue(
   if (raw === null || raw === undefined) return '';
   if (raw instanceof Date) return raw;
   if (typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>;
+    const obj = raw as unknown as Record<string, unknown>;
     if ('result' in obj && obj.result !== undefined && obj.result !== null) {
       if (typeof obj.result === 'object' && 'error' in (obj.result as Record<string, unknown>)) {
         return '';
@@ -608,12 +608,21 @@ function isSectionBannerText(text: string): boolean {
   return /^(1[A-D]|2[A-D]|3[A-C]|3B[12]|4|5)\.\s+/i.test(text.trim());
 }
 
+function getSectionBannerText(wb: ExcelJS.Workbook, ws: ExcelJS.Worksheet, r: number): string {
+  for (const col of [3, 2, 1]) {
+    const t = cellText(wb, ws, r, col);
+    if (isSectionBannerText(t)) return t;
+  }
+  return cellText(wb, ws, r, 3) || cellText(wb, ws, r, 2) || cellText(wb, ws, r, 1);
+}
+
 /**
- * Parses a 4-sheet RTL Sr. Staff IPP workbook (Gerry Sandy Yudita specification):
+ * Parses a 5-sheet (or legacy 4-sheet) RTL Sr. Staff IPP workbook (Gerry Sandy Yudita specification):
  * - Sheet 1: `RTL-Sr Staff` (Scorecard)
  * - Sheet 2: `1_Formulation_Sensory` (1A, 1B, 1C, 1D)
  * - Sheet 3: `2_Prod_Improv_SLA` (2A, 2B, 2C)
  * - Sheet 4: `3_Maintaining_RTL_Std` (3A, 3B1 Master, 3B2, 3C)
+ * - Sheet 5: `Improvement` (optional 12-month Kaizen narrative table)
  */
 export async function parseRtlStaffIPPWorkbook(
   buffer: ArrayBuffer | Uint8Array,
@@ -635,6 +644,7 @@ export async function parseRtlStaffIPPWorkbook(
   const wsForm = findWs((n) => n.includes('formulation') || n.includes('1_'));
   const wsProd = findWs((n) => n.includes('prod_improv') || n.includes('2_'));
   const wsStd = findWs((n) => n.includes('maintaining_rtl') || n.includes('maintaining rtl') || n.includes('3_'));
+  const wsImp = findWs((n) => n === 'improvement' || (n.includes('improvement') && !n.includes('prod_improv')));
 
   if (!wsScore) {
     throw new Error('Sheet Scorecard RTL-Sr Staff tidak ditemukan pada file Excel.');
@@ -672,7 +682,7 @@ export async function parseRtlStaffIPPWorkbook(
 
     // First pass on wsStd: locate and parse 3B1 Master Table!
     for (let r = 1; r <= wsStd.rowCount; r++) {
-      const bText = cellText(wb, wsStd, r, 2) || cellText(wb, wsStd, r, 1);
+      const bText = getSectionBannerText(wb, wsStd, r);
       if (/^3B1\./i.test(bText)) {
         section = '3B1';
         hdrMap = findHeaderColMap(wb, wsStd, r + 1, 1, 16);
@@ -685,31 +695,33 @@ export async function parseRtlStaffIPPWorkbook(
       }
       if (section !== '3B1') continue;
 
-      const cNo = pickCol(hdrMap, [/^no$/], 2);
-      const cNama = pickCol(hdrMap, [/nama\s*pro/], 3);
+      const cNo = pickCol(hdrMap, [/^no$/], 3);
+      const cNama = pickCol(hdrMap, [/nama\s*pro/, /^indikator$/], 5);
       const cCat = pickCol(hdrMap, [/kategori/], 4);
-      const cTargetAwal = pickCol(hdrMap, [/target\s*awal/], 5);
-      const cTargetRev = pickCol(hdrMap, [/target\s*perubahan|revisi/], 6);
-      const cTargetAcuan = pickCol(hdrMap, [/target\s*acuan/], 7);
-      const cClosed = pickCol(hdrMap, [/closed|aktual|actual/], 8);
-      const cStatus = pickCol(hdrMap, [/status/], 9);
-      const cBulan = pickCol(hdrMap, [/bulan/], 10);
-      const cIdx = pickCol(hdrMap, [/indeks/], 12);
-      const cNote = pickCol(hdrMap, [/catatan|justifikasi|keterangan/], 15);
+      const cTargetAwal = pickCol(hdrMap, [/target\s*awal/], 6);
+      const cTargetRev = pickCol(hdrMap, [/target\s*perubahan|revisi/], -1);
+      const cTargetAcuan = pickCol(hdrMap, [/target\s*acuan/, /standard\s*\/?\s*target/], 7);
+      const cClosed = pickCol(hdrMap, [/closed|aktual|actual|achievement/], 9);
+      const cStatus = pickCol(hdrMap, [/status/], -1);
+      const cBulan = pickCol(hdrMap, [/bulan/], 8);
+      const cIdx = pickCol(hdrMap, [/^indeks$/, /indeks/], 11);
+      const cNote = pickCol(hdrMap, [/catatan|justifikasi|keterangan/], 14);
 
       const noText = cellText(wb, wsStd, r, cNo);
       const nama = cellText(wb, wsStd, r, cNama);
       const bulanText = cellText(wb, wsStd, r, cBulan);
       const noteText = cellText(wb, wsStd, r, cNote);
+      const statusText = cStatus > 0 ? cellText(wb, wsStd, r, cStatus).toLowerCase() : '';
       const mNum = parseMonthNumber(bulanText);
 
       // Detect zero-closed project row (e.g. July in Gerry's file)
       if (
         mNum &&
         (noText === '-' ||
-          /tidak ada proyek closed/i.test(nama) ||
-          /0 proyek closed/i.test(noteText) ||
-          cellText(wb, wsStd, r, cStatus).toLowerCase() === '0 proyek')
+          /tidak ada pro(yek|ject) closed/i.test(nama) ||
+          /tidak ada pro(yek|ject) closed/i.test(noteText) ||
+          /0\s*(closed|proyek|project)/i.test(noteText) ||
+          /0\s*(closed|proyek|project)/i.test(statusText))
       ) {
         const mKey = MONTHS[mNum - 1];
         months[mKey].rtlStaff = {
@@ -720,13 +732,22 @@ export async function parseRtlStaffIPPWorkbook(
         continue;
       }
 
-      if (!nama || /^total\b|^rata|^average/i.test(nama) || /^nama\s*pro/i.test(nama)) continue;
+      if (!nama || /^total\b|^rata|^average/i.test(nama) || /^nama\s*pro|^indikator$/i.test(nama)) continue;
 
       const seqNo = cellNumber(wb, wsStd, r, cNo) ?? projects.length + 1;
       const targetAwal = parseExcelDateCell(wb, wsStd, r, cTargetAwal);
-      const targetPerubahan = parseExcelDateCell(wb, wsStd, r, cTargetRev);
+      const targetPerubahan = cTargetRev > 0 ? parseExcelDateCell(wb, wsStd, r, cTargetRev) : '';
       const targetAcuan = parseExcelDateCell(wb, wsStd, r, cTargetAcuan) || targetPerubahan || targetAwal;
       const closedDate = parseExcelDateCell(wb, wsStd, r, cClosed);
+
+      // Safely skip On-Going placeholder rows (e.g. P61-P69 in legacy v3 workbooks)
+      if (
+        (!closedDate && (statusText === 'on going' || /slot dinamis on-?going/i.test(noteText))) ||
+        (!closedDate && !mNum)
+      ) {
+        continue;
+      }
+
       const resolvedMonthNum = mNum || (closedDate ? Number(closedDate.slice(5, 7)) : null);
       if (!resolvedMonthNum) continue;
 
@@ -756,10 +777,17 @@ export async function parseRtlStaffIPPWorkbook(
 
       const proj = normalizeProject({
         id: `rtl-staff-${picKey.toLowerCase()}-${year}-${seqNo}`,
+        kodeProject: `RTL-${year}-${String(seqNo).padStart(3, '0')}`,
         namaProject: nama,
         pic: picKey,
         section: 'RTL',
-        kategori: cellText(wb, wsStd, r, cCat) || 'RTL Development',
+        kategori: (/heavy/i.test(cellText(wb, wsStd, r, cCat))
+          ? 'Heavy'
+          : /easy/i.test(cellText(wb, wsStd, r, cCat))
+          ? 'Easy'
+          : 'Medium'),
+        requestBy: 'RTL',
+        progress: 100,
         status: 'Completed',
         year,
         ippMonth,
@@ -768,6 +796,7 @@ export async function parseRtlStaffIPPWorkbook(
         completedDate: closedDate || targetAcuan,
         delayDays: isExternal ? 0 : delayDays,
         notes: noteText,
+        steps: [],
         rtlMeta: evalMeta,
       });
 
@@ -777,7 +806,7 @@ export async function parseRtlStaffIPPWorkbook(
     // Second pass on wsStd: parse 3A, 3B2, 3C
     section = 'NONE';
     for (let r = 1; r <= wsStd.rowCount; r++) {
-      const bText = cellText(wb, wsStd, r, 2) || cellText(wb, wsStd, r, 1);
+      const bText = getSectionBannerText(wb, wsStd, r);
       if (/^3A\./i.test(bText)) {
         section = '3A';
         hdrMap = findHeaderColMap(wb, wsStd, r + 1, 1, 16);
@@ -808,20 +837,21 @@ export async function parseRtlStaffIPPWorkbook(
       }
 
       if (section === '3A') {
-        const cNo = pickCol(hdrMap, [/^no$/], 2);
-        const cNama = pickCol(hdrMap, [/nama\s*pro/], 3);
-        const cStage = pickCol(hdrMap, [/tahap/], 4);
-        const cTarget = pickCol(hdrMap, [/target/], 5);
-        const cAktual = pickCol(hdrMap, [/aktual|actual/], 6);
-        const cIdx = pickCol(hdrMap, [/indeks/], 7);
+        const cNo = pickCol(hdrMap, [/^no$/], 3);
+        const cNama = pickCol(hdrMap, [/nama\s*pro/, /^indikator$/], 5);
+        const cStage = pickCol(hdrMap, [/tahap|atribut/], 6);
+        const cTarget = pickCol(hdrMap, [/standard|target/], 7);
+        const cAktual = pickCol(hdrMap, [/aktual|actual|achievement/], 9);
+        const cIdx = pickCol(hdrMap, [/^indeks$/, /indeks/], 11);
         const cBulan = pickCol(hdrMap, [/bulan/], 8);
-        const cNote = pickCol(hdrMap, [/catatan|keterangan/], 11);
+        const cNote = pickCol(hdrMap, [/catatan|keterangan/], 14);
 
         const stageName = cellText(wb, wsStd, r, cStage);
-        if (!stageName || /^tahap/i.test(stageName)) continue;
+        if (!stageName || stageName === '-' || /^tahap|^atribut/i.test(stageName)) continue;
 
         const seqNo = cellNumber(wb, wsStd, r, cNo);
         const nama = cellText(wb, wsStd, r, cNama);
+        if (/tidak ada pro(yek|ject) closed/i.test(nama)) continue;
         const mNum = parseMonthNumber(cellText(wb, wsStd, r, cBulan));
         if (nama || seqNo) {
           const matched = matchProjectFromPool(projects, seqNo, mNum ? mNum - 1 : null, nama);
@@ -854,19 +884,20 @@ export async function parseRtlStaffIPPWorkbook(
         });
         current3aProj.rtlMeta = { ...(current3aProj.rtlMeta || {}), sopStages: stages };
       } else if (section === '3B2') {
-        const cNo = pickCol(hdrMap, [/^no$/], 2);
-        const cNama = pickCol(hdrMap, [/nama\s*pro/], 3);
-        const cDoc = pickCol(hdrMap, [/jenis\s*dok|dokumen/], 4);
-        const cRev = pickCol(hdrMap, [/revisi|aktual|actual/], 6);
-        const cIdx = pickCol(hdrMap, [/indeks/], 7);
+        const cNo = pickCol(hdrMap, [/^no$/], 3);
+        const cNama = pickCol(hdrMap, [/nama\s*pro/, /^indikator$/], 5);
+        const cDoc = pickCol(hdrMap, [/jenis\s*dok|dokumen|atribut|tahap/], 6);
+        const cRev = pickCol(hdrMap, [/revisi|aktual|actual|achievement/], 9);
+        const cIdx = pickCol(hdrMap, [/^indeks$/, /indeks/], 11);
         const cBulan = pickCol(hdrMap, [/bulan/], 8);
-        const cNote = pickCol(hdrMap, [/catatan|keterangan/], 11);
+        const cNote = pickCol(hdrMap, [/catatan|keterangan/], 14);
 
         const docType = cellText(wb, wsStd, r, cDoc);
-        if (!docType || /^jenis\s*dok/i.test(docType)) continue;
+        if (!docType || docType === '-' || /^jenis\s*dok|^atribut/i.test(docType)) continue;
 
         const seqNo = cellNumber(wb, wsStd, r, cNo);
         const nama = cellText(wb, wsStd, r, cNama);
+        if (/tidak ada pro(yek|ject) closed/i.test(nama)) continue;
         const mNum = parseMonthNumber(cellText(wb, wsStd, r, cBulan));
         if (nama || seqNo) {
           const matched = matchProjectFromPool(projects, seqNo, mNum ? mNum - 1 : null, nama);
@@ -892,20 +923,28 @@ export async function parseRtlStaffIPPWorkbook(
         });
         current3b2Proj.rtlMeta = { ...(current3b2Proj.rtlMeta || {}), reportDocs: docs };
       } else if (section === '3C') {
-        const cQ = pickCol(hdrMap, [/kuart|quarter|periode/], 2);
-        const cProj = pickCol(hdrMap, [/proyek|project|audit/], 3);
-        const cAktual = pickCol(hdrMap, [/aktual|actual/], 6);
-        const cNote = pickCol(hdrMap, [/catatan|keterangan/], 10);
+        const cQ = pickCol(hdrMap, [/kuart|quarter|periode|bulan/], 8);
+        const cRange = pickCol(hdrMap, [/rentang|atribut|tahap/], 6);
+        const cProj = pickCol(hdrMap, [/proyek|project|audit|indikator/], 5);
+        const cAktual = pickCol(hdrMap, [/aktual|actual|achievement/], 9);
+        const cNote = pickCol(hdrMap, [/catatan|keterangan/], 14);
 
-        const qText = cellText(wb, wsStd, r, cQ).toUpperCase();
-        const qMatch = qText.match(/Q([1-4])/);
-        if (!qMatch) continue;
-        const qKey = `Q${qMatch[1]}` as 'Q1' | 'Q2' | 'Q3' | 'Q4';
+        const qRaw = `${cellText(wb, wsStd, r, cQ)} ${cellText(wb, wsStd, r, cRange)}`.toUpperCase();
+        let qNum: number | null = null;
+        const qMatch = qRaw.match(/Q([1-4])/);
+        if (qMatch) qNum = Number(qMatch[1]);
+        else if (/JAN.*MAR/.test(qRaw)) qNum = 1;
+        else if (/APR.*JUN/.test(qRaw)) qNum = 2;
+        else if (/JUL.*SEP/.test(qRaw)) qNum = 3;
+        else if (/OKT.*DES|OCT.*DEC/.test(qRaw)) qNum = 4;
+        if (!qNum) continue;
+
+        const qKey = `Q${qNum}` as 'Q1' | 'Q2' | 'Q3' | 'Q4';
         const actNum = cellNumber(wb, wsStd, r, cAktual);
         const auditedProject = cellText(wb, wsStd, r, cProj);
         const note = cellText(wb, wsStd, r, cNote);
 
-        const quarterStartMonthIdx = (Number(qMatch[1]) - 1) * 3;
+        const quarterStartMonthIdx = (qNum - 1) * 3;
         const mKey = MONTHS[quarterStartMonthIdx];
         if (actNum !== null) {
           const normalizedActual = actNum > 1 ? Math.min(1, actNum / 100) : actNum;
@@ -938,29 +977,29 @@ export async function parseRtlStaffIPPWorkbook(
     let current1cProj: Project | null = null;
 
     for (let r = 1; r <= wsForm.rowCount; r++) {
-      const bText = cellText(wb, wsForm, r, 2) || cellText(wb, wsForm, r, 1);
+      const bText = getSectionBannerText(wb, wsForm, r);
       if (/^1A\./i.test(bText)) {
         section = '1A';
-        hdrMap = findHeaderColMap(wb, wsForm, r + 1, 1, 14);
+        hdrMap = findHeaderColMap(wb, wsForm, r + 1, 1, 16);
         r += 1;
         continue;
       }
       if (/^1B\./i.test(bText)) {
         section = '1B';
-        hdrMap = findHeaderColMap(wb, wsForm, r + 1, 1, 14);
+        hdrMap = findHeaderColMap(wb, wsForm, r + 1, 1, 16);
         r += 1;
         continue;
       }
       if (/^1C\./i.test(bText)) {
         section = '1C';
-        hdrMap = findHeaderColMap(wb, wsForm, r + 1, 1, 14);
+        hdrMap = findHeaderColMap(wb, wsForm, r + 1, 1, 16);
         r += 1;
         current1cProj = null;
         continue;
       }
       if (/^1D\./i.test(bText)) {
         section = '1D';
-        hdrMap = findHeaderColMap(wb, wsForm, r + 1, 1, 14);
+        hdrMap = findHeaderColMap(wb, wsForm, r + 1, 1, 16);
         r += 1;
         continue;
       }
@@ -970,14 +1009,14 @@ export async function parseRtlStaffIPPWorkbook(
       }
       if (section === 'NONE') continue;
 
-      const cNo = pickCol(hdrMap, [/^no$/], 2);
-      const cNama = pickCol(hdrMap, [/nama\s*pro/], 3);
-      const cParam = pickCol(hdrMap, [/param|kriteria/], 4);
-      const cStd = pickCol(hdrMap, [/std|standar/], section === '1B' || section === '1D' ? 4 : 5);
-      const cAct = pickCol(hdrMap, [/aktual|actual/], section === '1B' || section === '1D' ? 5 : 6);
-      const cIdx = pickCol(hdrMap, [/indeks/], section === '1B' || section === '1D' ? 6 : 7);
-      const cBulan = pickCol(hdrMap, [/bulan/], section === '1B' || section === '1D' ? 7 : 8);
-      const cNote = pickCol(hdrMap, [/catatan|keterangan/], section === '1B' || section === '1D' ? 10 : 11);
+      const cNo = pickCol(hdrMap, [/^no$/], 3);
+      const cNama = pickCol(hdrMap, [/nama\s*pro/, /^indikator$/], 5);
+      const cParam = pickCol(hdrMap, [/param|kriteria|atribut|tahap/], 6);
+      const cStd = pickCol(hdrMap, [/std|standar|target/], 7);
+      const cAct = pickCol(hdrMap, [/aktual|actual|achievement/], 9);
+      const cIdx = pickCol(hdrMap, [/^indeks$/, /indeks/], 11);
+      const cBulan = pickCol(hdrMap, [/bulan/], 8);
+      const cNote = pickCol(hdrMap, [/catatan|keterangan/], 14);
 
       const seqNo = cellNumber(wb, wsForm, r, cNo);
       const nama = cellText(wb, wsForm, r, cNama);
@@ -985,7 +1024,8 @@ export async function parseRtlStaffIPPWorkbook(
 
       if (section === '1C') {
         const param = cellText(wb, wsForm, r, cParam);
-        if (!param || /^param|^kriteria/i.test(param)) continue;
+        if (!param || param === '-' || /^param|^kriteria|^atribut/i.test(param)) continue;
+        if (/tidak ada pro(yek|ject) closed/i.test(nama)) continue;
         if (nama || seqNo) {
           const matched = matchProjectFromPool(projects, seqNo, mNum ? mNum - 1 : null, nama);
           if (matched) current1cProj = matched;
@@ -1015,7 +1055,7 @@ export async function parseRtlStaffIPPWorkbook(
       }
 
       if (!nama && !seqNo) continue;
-      if (/tidak ada proyek closed/i.test(nama)) continue;
+      if (/tidak ada pro(yek|ject) closed/i.test(nama)) continue;
       const proj = matchProjectFromPool(projects, seqNo, mNum ? mNum - 1 : null, nama);
       if (!proj) continue;
       const meta = proj.rtlMeta || {};
@@ -1056,22 +1096,22 @@ export async function parseRtlStaffIPPWorkbook(
     let current2cMonthNum: number | null = null;
 
     for (let r = 1; r <= wsProd.rowCount; r++) {
-      const bText = cellText(wb, wsProd, r, 2) || cellText(wb, wsProd, r, 1);
+      const bText = getSectionBannerText(wb, wsProd, r);
       if (/^2A\./i.test(bText)) {
         section = '2A';
-        hdrMap = findHeaderColMap(wb, wsProd, r + 1, 1, 14);
+        hdrMap = findHeaderColMap(wb, wsProd, r + 1, 1, 16);
         r += 1;
         continue;
       }
       if (/^2B\./i.test(bText)) {
         section = '2B';
-        hdrMap = findHeaderColMap(wb, wsProd, r + 1, 1, 14);
+        hdrMap = findHeaderColMap(wb, wsProd, r + 1, 1, 16);
         r += 1;
         continue;
       }
       if (/^2C\./i.test(bText)) {
         section = '2C';
-        hdrMap = findHeaderColMap(wb, wsProd, r + 1, 1, 14);
+        hdrMap = findHeaderColMap(wb, wsProd, r + 1, 1, 16);
         r += 1;
         current2cMonthNum = null;
         continue;
@@ -1082,10 +1122,10 @@ export async function parseRtlStaffIPPWorkbook(
       }
 
       if (section === '2B') {
-        const cBulan = pickCol(hdrMap, [/bulan/], 3);
-        const cDesc = pickCol(hdrMap, [/ide|aktivitas|kaizen|program/], 4);
-        const cAct = pickCol(hdrMap, [/aktual|actual/], 6);
-        const cNote = pickCol(hdrMap, [/catatan|keterangan/], 10);
+        const cBulan = pickCol(hdrMap, [/bulan/], 8);
+        const cDesc = pickCol(hdrMap, [/ide|aktivitas|kaizen|program|deskripsi|indikator/], 5);
+        const cAct = pickCol(hdrMap, [/aktual|actual|achievement/], 9);
+        const cNote = pickCol(hdrMap, [/catatan|keterangan/], 13);
 
         const mNum = parseMonthNumber(cellText(wb, wsProd, r, cBulan));
         if (!mNum) continue;
@@ -1104,6 +1144,7 @@ export async function parseRtlStaffIPPWorkbook(
             const entry: KaizenEntry = {
               id: `rtl-kz-${mKey}-${r}`,
               desc,
+              impact: note || '',
               date: `${year}-${String(mNum).padStart(2, '0')}-15`,
             };
             months[mKey].kaizenEntries.push(entry);
@@ -1112,19 +1153,21 @@ export async function parseRtlStaffIPPWorkbook(
             months[mKey].kaizenEntries.push({
               id: `rtl-kz-${mKey}-${r}`,
               desc: note || `Improvement Kaizen ${RTL_MONTHS_ID[mNum - 1]}`,
+              impact: '',
               date: `${year}-${String(mNum).padStart(2, '0')}-15`,
             });
             kaizenTotal++;
           }
         }
       } else if (section === '2C') {
-        const cBulan = pickCol(hdrMap, [/bulan/], 3);
-        const cTgl = pickCol(hdrMap, [/tanggal|tgl|date/], 4);
-        const cPic = pickCol(hdrMap, [/pic/], 5);
-        const cActName = pickCol(hdrMap, [/aktivitas|kegiatan|tugas|support/], 6);
-        const cStd = pickCol(hdrMap, [/std|standar/], 7);
-        const cAct = pickCol(hdrMap, [/aktual|actual/], 8);
-        const cNote = pickCol(hdrMap, [/catatan|keterangan/], 12);
+        const cBulan = pickCol(hdrMap, [/bulan/], 8);
+        const cTgl = pickCol(hdrMap, [/tanggal|tgl|date/], -1);
+        const cPic = pickCol(hdrMap, [/pic/], -1);
+        const cAttr = pickCol(hdrMap, [/atribut|tahap/], 6);
+        const cActName = pickCol(hdrMap, [/aktivitas|kegiatan|tugas|support|indikator/], 5);
+        const cStd = pickCol(hdrMap, [/std|standar|target/], 7);
+        const cAct = pickCol(hdrMap, [/aktual|actual|achievement/], 9);
+        const cNote = pickCol(hdrMap, [/catatan|keterangan/], 14);
 
         const mNumRaw = parseMonthNumber(cellText(wb, wsProd, r, cBulan));
         if (mNumRaw) current2cMonthNum = mNumRaw;
@@ -1145,12 +1188,27 @@ export async function parseRtlStaffIPPWorkbook(
           };
           continue;
         }
-        if (!actName || actName === '-' || /^aktivitas/i.test(actName)) continue;
+        if (!actName || actName === '-' || /^aktivitas|^indikator$/i.test(actName)) continue;
+
+        let parsedDate = cTgl > 0 ? parseExcelDateCell(wb, wsProd, r, cTgl) : '';
+        let parsedPic = cPic > 0 ? cellText(wb, wsProd, r, cPic) : '';
+        if (!parsedDate && !parsedPic && cAttr > 0) {
+          const attrTxt = cellText(wb, wsProd, r, cAttr);
+          if (attrTxt.includes('|')) {
+            const parts = attrTxt.split('|').map((s) => s.trim());
+            parsedDate = parseDateLike(parts[0]) || '';
+            parsedPic = parts[1] || '';
+          } else {
+            const maybeDate = parseDateLike(attrTxt);
+            if (maybeDate) parsedDate = maybeDate;
+            else parsedPic = attrTxt;
+          }
+        }
 
         const slaItem: RtlSlaActivityEntry = {
           id: `rtl-sla-${mKey}-${r}`,
-          date: parseExcelDateCell(wb, wsProd, r, cTgl) || undefined,
-          pic: cellText(wb, wsProd, r, cPic) || undefined,
+          date: parsedDate || undefined,
+          pic: parsedPic || undefined,
           activity: actName,
           standard: stdNum,
           actual: actNum,
@@ -1170,6 +1228,41 @@ export async function parseRtlStaffIPPWorkbook(
         };
         months[mKey].slaEntries.push(legacy);
         slaTotal++;
+      }
+    }
+  }
+
+  // 4. Parse Sheet 5 (`Improvement`) if present to enrich or populate monthly Kaizen narratives
+  if (wsImp) {
+    let cBulan = 2;
+    let cText = 3;
+    for (let r = 1; r <= Math.min(wsImp.rowCount, 10); r++) {
+      const hMap = findHeaderColMap(wb, wsImp, r, 1, 6);
+      if (Object.keys(hMap).some((k) => /bulan/.test(k))) {
+        cBulan = pickCol(hMap, [/bulan/], 2);
+        cText = pickCol(hMap, [/improvement|kaizen|ide/], cBulan + 1);
+        break;
+      }
+    }
+    for (let r = 1; r <= wsImp.rowCount; r++) {
+      const mNum = parseMonthNumber(cellText(wb, wsImp, r, cBulan));
+      if (!mNum) continue;
+      const text = cellText(wb, wsImp, r, cText);
+      if (!text || text === '-') continue;
+      const mKey = MONTHS[mNum - 1];
+      if (months[mKey].kaizenEntries.length === 0) {
+        months[mKey].kaizenEntries.push({
+          id: `rtl-imp-${mKey}-${r}`,
+          desc: text,
+          impact: '',
+          date: `${year}-${String(mNum).padStart(2, '0')}-15`,
+        });
+        kaizenTotal++;
+      } else if (
+        months[mKey].kaizenEntries.length === 1 &&
+        /^Improvement Kaizen /i.test(months[mKey].kaizenEntries[0].desc)
+      ) {
+        months[mKey].kaizenEntries[0].desc = text;
       }
     }
   }
@@ -1303,10 +1396,13 @@ export async function parseRtlSectionHeadIPPWorkbook(
     if (isOnGoing) {
       const ogProj = normalizeProject({
         id: `rtl-sh-og-${year}-${seqNo}`,
+        kodeProject: `RTL-OG-${year}-${String(seqNo).padStart(3, '0')}`,
         namaProject: nama,
         pic: picRaw.toUpperCase(),
         section: 'RTL',
-        kategori: 'RTL Development',
+        kategori: 'Medium',
+        requestBy: 'RTL',
+        progress: 50,
         status: 'On-Going',
         year,
         initialTargetDate: targetAwal || targetAcuan,
@@ -1314,6 +1410,7 @@ export async function parseRtlSectionHeadIPPWorkbook(
         completedDate: '',
         delayDays: 0,
         notes: noteText,
+        steps: [],
         rtlMeta: {
           ippSeqNo: seqNo,
           rtlStatus: 'ON GOING',
@@ -1344,10 +1441,13 @@ export async function parseRtlSectionHeadIPPWorkbook(
 
     const closedProj = normalizeProject({
       id: `rtl-sh-${year}-${seqNo}`,
+      kodeProject: `RTL-${year}-${String(seqNo).padStart(3, '0')}`,
       namaProject: nama,
       pic: picRaw.toUpperCase(),
       section: 'RTL',
-      kategori: 'RTL Development',
+      kategori: 'Medium',
+      requestBy: 'RTL',
+      progress: 100,
       status: 'Completed',
       year,
       ippMonth,
@@ -1356,6 +1456,7 @@ export async function parseRtlSectionHeadIPPWorkbook(
       completedDate: closedDate,
       delayDays: isExternal ? 0 : delayDays,
       notes: noteText,
+      steps: [],
       rtlMeta: {
         ippSeqNo: seqNo,
         rtlStatus: 'CLOSED',
@@ -1480,10 +1581,13 @@ export async function parseRtlSectionHeadIPPWorkbook(
       const list: RtlDisciplinaryEntry[] = [
         ...(months[mKey].rtlSectionHead?.disciplinaryEntries || []),
       ];
-      let existing = list.find((e) => e.employeeName.toLowerCase() === empName.toLowerCase());
+      let existing = list.find(
+        (e) => (e.employeeName || e.personLabel || '').toLowerCase() === empName.toLowerCase()
+      );
       if (!existing) {
         existing = {
           id: `rtl-disc-${mKey}-${empName.toLowerCase().replace(/\s+/g, '-')}`,
+          personLabel: empName,
           employeeName: empName,
           lateCount: null,
           absentCount: null,
@@ -1536,6 +1640,7 @@ export async function parseRtlSectionHeadIPPWorkbook(
           months[mKey].kaizenEntries.push({
             id: `rtl-sh-kz-${mKey}-${r}`,
             desc,
+            impact: note || '',
             date: `${year}-${String(mNum).padStart(2, '0')}-15`,
           });
         }
@@ -1693,8 +1798,10 @@ export async function parseRtlSectionHeadIPPWorkbook(
       if (actNum === null) continue;
       const stdNum = cellNumber(wb, ws, r, cStd) ?? 1;
       const mKey = MONTHS[mNum - 1];
+      const specText = cellText(wb, ws, r, cSpec);
       const entry: RtlCulinaryEntry = {
-        productSpec: cellText(wb, ws, r, cSpec),
+        specTitle: specText,
+        productSpec: specText,
         standard: stdNum,
         actual: actNum,
         note: cellText(wb, ws, r, cNote) || undefined,
@@ -1738,6 +1845,7 @@ export async function parseRtlSectionHeadIPPWorkbook(
           RTL_SH_ALIGNMENT_DEFAULT_INDICATORS.find((d) => d.toLowerCase() === indName.toLowerCase()) ||
           indName,
         standard: stdTxt || 'Sesuai',
+        achievement: actTxt,
         actual: actTxt,
         index: idxVal,
         note: note || undefined,

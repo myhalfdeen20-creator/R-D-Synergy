@@ -725,6 +725,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
         section: 'RTL',
         picKey: cleanPic,
         title: 'Section Head RTL',
+        initials: 'RD',
         nik: rtlShParsed.metadata.detectedNik || '2221091',
       };
       const projectedRtlSh = buildRtlSectionHeadMonthlyKPI(
@@ -1514,7 +1515,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                   <div className="p-3">
                     <div className="text-[11px] font-medium text-slate-500">Format Workbook</div>
                     <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
-                      4 Sheet RTL
+                      5 Sheet RTL
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">
                       Kumulatif Jan–Des

@@ -45,10 +45,16 @@ import { isSectionHeadUser } from '../sectionHeadKpi';
 import { isImpStaffUser } from '../impStaffKpi';
 import { isRtlStaffUser, selectRtlStaffClosedProjects } from '../rtlStaffKpi';
 import { isRtlSectionHeadUser, selectRtlSectionHeadProjects } from '../rtlSectionHeadKpi';
+import {
+  computeCostTrialFormTotal,
+  isNplStaffUser,
+  selectNplStaffClosedProjects,
+} from '../nplStaffKpi';
 import { ExportDropdown } from './ExportDropdown';
 import { SectionHeadSupportPanel } from './SectionHeadSupportPanel';
 import { ImpStaffSupportPanel } from './ImpStaffSupportPanel';
 import { RtlSupportDataPanel } from './RtlSupportDataPanel';
+import { NplSupportDataPanel } from './NplSupportDataPanel';
 import { useBeforeUnloadWarning } from '../hooks/useBeforeUnloadWarning';
 
 interface SupportDataFormProps {
@@ -83,6 +89,7 @@ function buildEmptyMonthData(existing?: MonthData): MonthData {
   const existingImp = existing?.impStaff;
   const existingRtlStaff = existing?.rtlStaff;
   const existingRtlSH = existing?.rtlSectionHead;
+  const existingNpl = existing?.nplStaff;
   return {
     kaizenEntries: existing?.kaizenEntries ? existing.kaizenEntries.map((k) => ({ ...k })) : [],
     slaEntries: existing?.slaEntries ? existing.slaEntries.map((s) => ({ ...s })) : [],
@@ -162,6 +169,22 @@ function buildEmptyMonthData(existing?: MonthData): MonthData {
           },
         }
       : {}),
+    ...(existingNpl
+      ? {
+          nplStaff: {
+            ...existingNpl,
+            recommendations: (existingNpl.recommendations || []).map((r) => ({ ...r })),
+            sensoryTests: (existingNpl.sensoryTests || []).map((s) => ({ ...s })),
+            reportDocs: (existingNpl.reportDocs || []).map((r) => ({ ...r })),
+            docAudits: (existingNpl.docAudits || []).map((a) => ({ ...a })),
+            launchEntries: (existingNpl.launchEntries || []).map((l) => ({ ...l })),
+            costTrialForms: (existingNpl.costTrialForms || []).map((f) => ({
+              ...f,
+              rows: (f.rows || []).map((r) => ({ ...r })),
+            })),
+          },
+        }
+      : {}),
     ...(Array.isArray(existing?.kpiSnapshotProjects)
       ? { kpiSnapshotProjects: existing.kpiSnapshotProjects.map((p) => ({ ...p })) }
       : {}),
@@ -221,6 +244,21 @@ function monthHasSavedData(data?: MonthData): boolean {
         (rtlSh.improvementActualOverride !== undefined && rtlSh.improvementActualOverride !== null) ||
         (rtlSh.projectOverrides && Object.keys(rtlSh.projectOverrides).length > 0))
   );
+  const npl = data.nplStaff;
+  const hasNplData = Boolean(
+    npl &&
+      ((npl.recommendations && npl.recommendations.length > 0) ||
+        (npl.sensoryTests && npl.sensoryTests.length > 0) ||
+        (npl.reportDocs && npl.reportDocs.length > 0) ||
+        (npl.docAudits && npl.docAudits.length > 0) ||
+        (npl.launchEntries && npl.launchEntries.length > 0) ||
+        (npl.costTrialForms && npl.costTrialForms.length > 0) ||
+        npl.workingDays !== undefined ||
+        npl.complainCount !== undefined ||
+        npl.kaizenBlankSlot ||
+        npl.slaBlankSlot ||
+        npl.sensoryBlankSlot)
+  );
   return (
     validKaizen > 0 ||
     validSla > 0 ||
@@ -229,6 +267,7 @@ function monthHasSavedData(data?: MonthData): boolean {
     hasImpData ||
     hasRtlStaffData ||
     hasRtlSHData ||
+    hasNplData ||
     (data.docScore || 0) > 0 ||
     Object.values(data.behavior || {}).some((v) => v > 0)
   );
@@ -382,6 +421,7 @@ export function SupportDataForm({
   const isActiveRtlStaff = isRtlStaffUser(activeUserAccount);
   const isActiveSectionHead = !isActiveRtlSectionHead && isSectionHeadUser(activeUserAccount);
   const isActiveImpStaff = isImpStaffUser(activeUserAccount);
+  const isActiveNplStaff = isNplStaffUser(activeUserAccount);
   const effectiveCanEditBehavior =
     canEditBehavior &&
     !(currentUserRole === 'Section Head' && (isActiveSectionHead || isActiveRtlSectionHead));
@@ -472,26 +512,43 @@ export function SupportDataForm({
       );
       return rows.filter((r) => r.monthIndex === mIdx).map((r) => r.project);
     }
+    if (isActiveNplStaff && mIdx >= 0) {
+      const rows = selectNplStaffClosedProjects(projects, activeEmployee, selectedYear, 12);
+      return rows.filter((r) => r.monthIndex === mIdx).map((r) => r.project);
+    }
     return getCompletedKpiProjectsForMonth(projects, activeEmployee, selectedYear, selectedMonth);
-  }, [projects, activeEmployee, selectedMonth, selectedYear, isActiveRtlSectionHead, isActiveRtlStaff, manualKPIs]);
+  }, [
+    projects,
+    activeEmployee,
+    selectedMonth,
+    selectedYear,
+    isActiveRtlSectionHead,
+    isActiveRtlStaff,
+    isActiveNplStaff,
+    manualKPIs,
+  ]);
 
   const completedProjectsCount = completedProjectsInMonth.length;
 
   const costTrials = draftData.costTrials || [];
-  const totalCostTrialMonth = useMemo(
-    () =>
-      costTrials.reduce(
-        (sum, ct) =>
-          sum +
-          (ct.materials || []).reduce(
-            (mSum, m) =>
-              mSum + (Number.isFinite(Number(m.totalPrice)) ? Number(m.totalPrice) : 0),
-            0
-          ),
+  const totalCostTrialMonth = useMemo(() => {
+    if (isActiveNplStaff) {
+      return (draftData.nplStaff?.costTrialForms || []).reduce(
+        (sum, form) => sum + computeCostTrialFormTotal(form),
         0
-      ),
-    [costTrials]
-  );
+      );
+    }
+    return costTrials.reduce(
+      (sum, ct) =>
+        sum +
+        (ct.materials || []).reduce(
+          (mSum, m) =>
+            mSum + (Number.isFinite(Number(m.totalPrice)) ? Number(m.totalPrice) : 0),
+          0
+        ),
+      0
+    );
+  }, [costTrials, isActiveNplStaff, draftData.nplStaff?.costTrialForms]);
 
   const handleDraftChange = <K extends keyof MonthData>(field: K, value: MonthData[K]) => {
     setIsDirty(true);
@@ -1169,6 +1226,14 @@ export function SupportDataForm({
             />
           ) : (
             <>
+          {isActiveNplStaff && (
+            <NplSupportDataPanel
+              selectedMonth={selectedMonth}
+              selectedYear={selectedYear}
+              draftData={draftData}
+              onChangeNplData={(nextNpl) => handleDraftChange('nplStaff', nextNpl)}
+            />
+          )}
           {isActiveImpStaff ? (
             <ImpStaffSupportPanel
               selectedYear={selectedYear}
@@ -1488,6 +1553,7 @@ export function SupportDataForm({
           )}
 
           {/* FULL-WIDTH COST TRIAL SECTION — Clean Flat Expandable Table (Zero Nested Card Clutter) */}
+          {!isActiveNplStaff && (
           <section
             data-testid="cost-trial-section"
             className="bg-white border border-slate-200/80 rounded-xl overflow-hidden"
@@ -1846,6 +1912,7 @@ export function SupportDataForm({
               </div>
             )}
           </section>
+          )}
             </>
           )}
         </div>

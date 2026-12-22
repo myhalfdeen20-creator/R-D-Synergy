@@ -274,7 +274,7 @@ export interface RtlStaffMonthlyKPI {
 }
 
 /**
- * Automatically routes ALL PIC / Staff users in Section RTL to the 4-sheet RTL Sr. Staff IPP format.
+ * Automatically routes ALL PIC / Staff users in Section RTL to the 5-sheet RTL Sr. Staff IPP format.
  */
 export function isRtlStaffUser(user?: UserAccount | null): boolean {
   if (!user) return false;
@@ -397,11 +397,9 @@ export function evaluateRtlFormQualityIndex(
     if (std !== '' && act !== '' && Number.isFinite(stdNum) && Number.isFinite(actNum)) {
       return { index: actNum >= stdNum ? 1 : 0, isDefault100 };
     }
-    if (/tersedia\s+hasil\s+analisa/i.test(act) || /sesuai|ok|pass|lulus/i.test(act)) {
-      return { index: 1, isDefault100 };
-    }
     if (act === '') return { index: null, isDefault100 };
-    return { index: 0, isDefault100 };
+    // Per Lampiran A (3a): non-numeric non-empty text actual scores 1 (IF(F<>"",1,0))
+    return { index: 1, isDefault100 };
   }
   // Fallback for Hub projects without explicit rtlMeta
   if (isLikelyNonFormulationRtlProject(project.namaProject)) {
@@ -460,10 +458,9 @@ export function evaluateRtlSensoryQualityIndices(
     const act = String(actRaw ?? '').trim();
     if (std === '-' || act === '-') return null;
     if (!std && !act) return null;
+    // Per Lampiran A (3c): index 1 if actual is filled and standard is not '-'
     if (std && act) {
-      if (act.toLowerCase() === std.toLowerCase()) return 1;
-      if (/hedonik|parameter|sesuai|ok|tersedia/i.test(act)) return 1;
-      return 0;
+      return 1;
     }
     return null;
   };
@@ -545,7 +542,7 @@ export function getNormalizedRtlSopStages(
     : project.actualDates || {};
   const targetMap = project.targetDates || {};
 
-  const mapped = RTL_SOP_STAGES.map((stageName, idx) => {
+  const mapped: RtlSopStageRecord[] = RTL_SOP_STAGES.map((stageName, idx) => {
     const slaIdx = RTL_SOP_TO_SLA_INDEX[idx];
     const isSkipped = Boolean(project.skippedSteps?.[slaIdx]);
     if (isSkipped) {
@@ -934,14 +931,14 @@ export function buildRtlStaffMonthlyKPI(
     mZeroClosed[mIdx] = isZeroClosed;
 
     if (mRows.length > 0) {
-      // 1A Formulation Quality
+      // 1A Formulation Quality (null when all projects in month are N/A '-')
       const fqIndices: number[] = [];
       mRows.forEach((r) => {
         const res = evaluateRtlFormQualityIndex(r.project, r.evalMeta);
         if (res.isDefault100) mHasDefault.formQuality[mIdx] = true;
         if (res.index !== null) fqIndices.push(res.index);
       });
-      m1a.push(fqIndices.length > 0 ? (fqIndices.reduce((a, b) => a + b, 0) / fqIndices.length) * 100 : 100);
+      m1a.push(fqIndices.length > 0 ? (fqIndices.reduce((a, b) => a + b, 0) / fqIndices.length) * 100 : null);
 
       // 1B Repetition of Formulation
       const frIndices: number[] = [];
@@ -950,7 +947,7 @@ export function buildRtlStaffMonthlyKPI(
         if (res.isDefault100) mHasDefault.formRep[mIdx] = true;
         if (res.index !== null) frIndices.push(res.index);
       });
-      m1b.push(frIndices.length > 0 ? (frIndices.reduce((a, b) => a + b, 0) / frIndices.length) * 100 : 100);
+      m1b.push(frIndices.length > 0 ? (frIndices.reduce((a, b) => a + b, 0) / frIndices.length) * 100 : null);
 
       // 1C Sensory Analysis Quality (2 rows/project)
       const sqIndices: number[] = [];
@@ -959,7 +956,7 @@ export function buildRtlStaffMonthlyKPI(
         if (res.isDefault100) mHasDefault.sensoryQuality[mIdx] = true;
         sqIndices.push(...res.indices);
       });
-      m1c.push(sqIndices.length > 0 ? (sqIndices.reduce((a, b) => a + b, 0) / sqIndices.length) * 100 : 100);
+      m1c.push(sqIndices.length > 0 ? (sqIndices.reduce((a, b) => a + b, 0) / sqIndices.length) * 100 : null);
 
       // 1D Repetition of Sensory Analysis
       const srIndices: number[] = [];
@@ -968,7 +965,7 @@ export function buildRtlStaffMonthlyKPI(
         if (res.isDefault100) mHasDefault.sensoryRep[mIdx] = true;
         if (res.index !== null) srIndices.push(res.index);
       });
-      m1d.push(srIndices.length > 0 ? (srIndices.reduce((a, b) => a + b, 0) / srIndices.length) * 100 : 100);
+      m1d.push(srIndices.length > 0 ? (srIndices.reduce((a, b) => a + b, 0) / srIndices.length) * 100 : null);
 
       // 2A Productivity (target 1 closed/month)
       m2a.push(mRows.length >= 1 ? 100 : 0);
@@ -981,7 +978,7 @@ export function buildRtlStaffMonthlyKPI(
         sopIndices.push(...res.indices);
       });
       m3a.push(
-        sopIndices.length > 0 ? (sopIndices.reduce((a, b) => a + b, 0) / sopIndices.length) * 100 : 100
+        sopIndices.length > 0 ? (sopIndices.reduce((a, b) => a + b, 0) / sopIndices.length) * 100 : null
       );
 
       // 3B1 Timeline Accuracy
@@ -996,17 +993,18 @@ export function buildRtlStaffMonthlyKPI(
         repIndices.push(...res.indices);
       });
       m3b2.push(
-        repIndices.length > 0 ? (repIndices.reduce((a, b) => a + b, 0) / repIndices.length) * 100 : 100
+        repIndices.length > 0 ? (repIndices.reduce((a, b) => a + b, 0) / repIndices.length) * 100 : null
       );
     } else if (isZeroClosed) {
-      m1a.push(0);
-      m1b.push(0);
-      m1c.push(0);
-      m1d.push(0);
+      // Zero-closed month (e.g. July): ONLY 2A Productivity scores 0%; other project metrics carry forward YTD
+      m1a.push(null);
+      m1b.push(null);
+      m1c.push(null);
+      m1d.push(null);
       m2a.push(0);
-      m3a.push(0);
-      m3b1.push(0);
-      m3b2.push(0);
+      m3a.push(null);
+      m3b1.push(null);
+      m3b2.push(null);
     } else {
       m1a.push(null);
       m1b.push(null);
@@ -1084,27 +1082,32 @@ export function buildRtlStaffMonthlyKPI(
     const qKey: 'Q1' | 'Q2' | 'Q3' | 'Q4' =
       mIdx < 3 ? 'Q1' : mIdx < 6 ? 'Q2' : mIdx < 9 ? 'Q3' : 'Q4';
 
+    const hasProjectActivity = byMonth[mIdx].length > 0 || mZeroClosed[mIdx];
+
     const cumIfPresent = (arr: (number | null)[]) =>
       arr[mIdx] === null ? null : averageNullable(arr.slice(0, mIdx + 1));
+
+    const cumProject = (arr: (number | null)[]) =>
+      hasProjectActivity ? averageNullable(arr.slice(0, mIdx + 1)) : null;
 
     const cum2c =
       m2c[mIdx] !== null || mSlaCarryForward[mIdx]
         ? averageNullable(m2c.slice(0, mIdx + 1))
         : null;
 
-    const formQuality = makeMetricCell(m1a[mIdx], cumIfPresent(m1a), 10, 0.8, 100, {
+    const formQuality = makeMetricCell(m1a[mIdx], cumProject(m1a), 10, 0.8, 100, {
       isZeroClosedMonth: mZeroClosed[mIdx],
       hasDefault100: mHasDefault.formQuality[mIdx],
     });
-    const formRep = makeMetricCell(m1b[mIdx], cumIfPresent(m1b), 10, 0.8, 100, {
+    const formRep = makeMetricCell(m1b[mIdx], cumProject(m1b), 10, 0.8, 100, {
       isZeroClosedMonth: mZeroClosed[mIdx],
       hasDefault100: mHasDefault.formRep[mIdx],
     });
-    const sensoryQuality = makeMetricCell(m1c[mIdx], cumIfPresent(m1c), 5, 0.8, 100, {
+    const sensoryQuality = makeMetricCell(m1c[mIdx], cumProject(m1c), 5, 0.8, 100, {
       isZeroClosedMonth: mZeroClosed[mIdx],
       hasDefault100: mHasDefault.sensoryQuality[mIdx],
     });
-    const sensoryRep = makeMetricCell(m1d[mIdx], cumIfPresent(m1d), 5, 0.8, 100, {
+    const sensoryRep = makeMetricCell(m1d[mIdx], cumProject(m1d), 5, 0.8, 100, {
       isZeroClosedMonth: mZeroClosed[mIdx],
       hasDefault100: mHasDefault.sensoryRep[mIdx],
     });
@@ -1113,14 +1116,14 @@ export function buildRtlStaffMonthlyKPI(
     });
     const improvement = makeMetricCell(m2b[mIdx], cumIfPresent(m2b), 7.5, 0.8, 100);
     const sla = makeMetricCell(m2c[mIdx], cum2c, 5, 0.8, 100);
-    const sistemCompliance = makeMetricCell(m3a[mIdx], cumIfPresent(m3a), 17.5, 0.8, 100, {
+    const sistemCompliance = makeMetricCell(m3a[mIdx], cumProject(m3a), 17.5, 0.8, 100, {
       isZeroClosedMonth: mZeroClosed[mIdx],
       hasDefault100: mHasDefault.sistemCompliance[mIdx],
     });
-    const timelineAccuracy = makeMetricCell(m3b1[mIdx], cumIfPresent(m3b1), 8.75, 0.8, 100, {
+    const timelineAccuracy = makeMetricCell(m3b1[mIdx], cumProject(m3b1), 8.75, 0.8, 100, {
       isZeroClosedMonth: mZeroClosed[mIdx],
     });
-    const reportAccuracy = makeMetricCell(m3b2[mIdx], cumIfPresent(m3b2), 8.75, 0.8, 100, {
+    const reportAccuracy = makeMetricCell(m3b2[mIdx], cumProject(m3b2), 8.75, 0.8, 100, {
       isZeroClosedMonth: mZeroClosed[mIdx],
       hasDefault100: mHasDefault.reportAccuracy[mIdx],
     });

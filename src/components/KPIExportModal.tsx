@@ -518,6 +518,7 @@ export function KPIExportModal({
         '1_Formulation_Sensory',
         '2_Prod_Improv_SLA',
         '3_Maintaining_RTL_Std',
+        'Improvement',
       ]
     : isSectionHead
     ? ['SH (Scorecard H1 & H2 + Rincian Tim H1 AD:AN & H2 AQ:BA)']
@@ -574,7 +575,7 @@ export function KPIExportModal({
                 {isRtlSectionHead
                   ? 'Format resmi 1 sheet Section Head RTL (12 indikator, kumulatif Jan–Des, slot dinamis On-Going 1A) dengan rumus Excel aktif'
                   : isRtlStaff
-                  ? 'Format resmi 4 sheet RTL Sr. Staff (Auto Direct Link 3B1, 11 SOP 3A, 6 dokumen 3B2) dengan rumus Excel aktif'
+                  ? 'Format resmi 5 sheet RTL Sr. Staff (Lampiran B: Scorecard #1D41D5, Detail #7DF62A, Direct Link 3B1 & Improvement) dengan rumus Excel aktif'
                   : isSectionHead
                   ? 'Format resmi 1 sheet SH berdampingan (Scorecard H1 & H2 + Rincian Tim) dengan rumus Excel aktif'
                   : isImpStaff
@@ -753,12 +754,12 @@ export function KPIExportModal({
               </div>
               <div className="text-sm font-bold text-emerald-700 mt-1 truncate">
                 {isRtlStaff
-                  ? '4 Sheet RTL'
+                  ? '5 Sheet RTL'
                   : `Rp ${previewStats.costTrialTotal.toLocaleString('id-ID')}`}
               </div>
               <div className="text-[10px] text-slate-400">
                 {isRtlStaff
-                  ? '11 indikator · Direct Link 3B1'
+                  ? '11 indikator · Lampiran B + Improvement'
                   : isNplStaff
                   ? `${previewStats.projectCostCount} form Cost Trial (SUM dinamis)`
                   : isSectionHead || isRtlSectionHead
@@ -782,7 +783,7 @@ export function KPIExportModal({
                 {isRtlSectionHead
                   ? '1 Worksheet Section Head RTL dalam Workbook (.xlsx):'
                   : isRtlStaff
-                  ? '4 Worksheet RTL Sr. Staff dalam Workbook (.xlsx):'
+                  ? '5 Worksheet RTL Sr. Staff dalam Workbook (.xlsx):'
                   : isSectionHead
                   ? '1 Worksheet Section Head dalam Workbook (.xlsx):'
                   : isImpStaff
