@@ -12,6 +12,7 @@ import {
   KeyRound,
   LogOut,
   X,
+  CircleHelp,
 } from 'lucide-react';
 import { HokBenEmblem } from './HokBenEmblem';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -33,6 +34,7 @@ interface HeaderProps {
   onNavigateToDelays: () => void;
   onOpenYearManager: () => void;
   onSearchSubmit?: () => void;
+  onOpenGuide?: () => void;
 }
 
 const VIEW_LABELS: Record<AppView, string> = {
@@ -70,6 +72,7 @@ export function Header({
   onNavigateToDelays,
   onOpenYearManager,
   onSearchSubmit,
+  onOpenGuide,
 }: HeaderProps) {
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [isMobileAccountOpen, setIsMobileAccountOpen] = useState(false);
@@ -193,7 +196,10 @@ export function Header({
         <div className="h-4 w-px bg-slate-200 hidden sm:block mx-0.5 shrink-0" />
 
         {/* Year Scope Selector (compact 4-digit on < sm to preserve full mobile page title) */}
-        <div className="flex items-center gap-1 sm:gap-1.5 bg-slate-50/80 border border-slate-200/80 hover:border-slate-300 rounded-lg px-1.5 sm:px-2.5 py-1.5 shrink-0 transition-colors">
+        <div
+          data-tour="year-selector"
+          className="flex items-center gap-1 sm:gap-1.5 bg-slate-50/80 border border-slate-200/80 hover:border-slate-300 rounded-lg px-1.5 sm:px-2.5 py-1.5 shrink-0 transition-colors"
+        >
           <Calendar className="w-3.5 h-3.5 text-[#D9232E] shrink-0" />
           <label htmlFor="global-year-filter" className="sr-only">
             Filter Tahun
@@ -376,6 +382,7 @@ export function Header({
         <div className="relative sm:hidden" ref={accountMenuRef}>
           <button
             type="button"
+            data-tour="mobile-account-btn"
             onClick={() => setIsMobileAccountOpen((prev) => !prev)}
             aria-label={
               currentUser.mustChangePassword
@@ -425,6 +432,20 @@ export function Header({
                   )}
                 </button>
               )}
+              {onOpenGuide && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileAccountOpen(false);
+                    onOpenGuide();
+                  }}
+                  data-testid="mobile-guide-btn"
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 min-h-[42px] text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors text-left cursor-pointer"
+                >
+                  <CircleHelp className="w-4 h-4 shrink-0 text-[#D9232E]" />
+                  <span>Panduan &amp; Tur Aplikasi</span>
+                </button>
+              )}
               <div className="px-1 empty:hidden">
                 <PWAInstallButton
                   variant="menu-item"
@@ -459,6 +480,21 @@ export function Header({
               <span className="text-[11px] text-slate-500 whitespace-nowrap">{roleSubtitle}</span>
             </div>
           </div>
+
+          {onOpenGuide && (
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              data-tour="header-help-btn"
+              data-testid="desktop-guide-btn"
+              aria-label="Buka panduan dan tur aplikasi"
+              title="Panduan & Tur Aplikasi"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 bg-white hover:bg-[#FEF2F2] hover:text-[#B91C26] hover:border-[#FECACA] text-slate-600 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <CircleHelp className="w-3.5 h-3.5 shrink-0 text-[#D9232E]" />
+              <span className="hidden xl:inline">Panduan</span>
+            </button>
+          )}
 
           {onOpenChangePassword && (
             <button

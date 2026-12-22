@@ -118,6 +118,7 @@ export function Sidebar({
 
       {/* Primary Workspace Navigation Links (Zero duplicated Section filters) */}
       <nav
+        data-tour="sidebar-nav"
         className={cn(
           'flex-1 py-4 space-y-5 overflow-y-auto',
           isCollapsed ? 'px-2' : 'px-2.5'

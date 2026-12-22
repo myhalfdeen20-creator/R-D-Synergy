@@ -524,4 +524,167 @@ test('Melia SH Excel formatting: header/Pengesahan merges, centered Scorecard va
   assert.ok(merges.has(`AN${alignRow}:AN${alignRow + 1}`), 'BP-3 Act Performance must merge vertically across Jan rows');
 });
 
+test('SH side-by-side H1 & H2 detail tables align top rows across all 12 tables with clean white gaps and preserved yellow headers', async () => {
+  const melia = USER_ACCOUNTS.find((u) => u.picKey === 'MELIA')!;
+
+  // Heavy asymmetry in BOTH directions:
+  // - 1A / 1C / BP-1A / BP-1B: H1 has 4 projects vs H2 has 1 project (H1 longer)
+  // - 1B Project Cost: H1 has 1 item vs H2 has 6 items (H2 longer)
+  // - 2C Kaizen: H1 has 3 items vs H2 has 1 item (H1 longer)
+  // - 3. SLA: H1 has 7 items vs H2 has 2 items (matches user screenshot scenario: H1 pushes BUSINESS PROCESS down)
+  // - BP-2 Reporting Skill: H1 has 1 entry vs H2 has 2 entries (H2 longer)
+  // - BP-3 Penyelarasan: H1 has 1 entry vs H2 has 4 entries (H2 longer)
+  const projects: Project[] = [
+    makeTestProj('sym-h1-1', 'MTPP-S1', 'PROJECT H1 ONE', 'YUDI', '2026-01-10'),
+    makeTestProj('sym-h1-2', 'MTPP-S2', 'PROJECT H1 TWO', 'NAUFAL', '2026-02-12'),
+    makeTestProj('sym-h1-3', 'MTPP-S3', 'PROJECT H1 THREE', 'YUDI', '2026-03-14'),
+    makeTestProj('sym-h1-4', 'MTPP-S4', 'PROJECT H1 FOUR', 'MELIA', '2026-05-18'),
+    makeTestProj('sym-h2-1', 'MTPP-S5', 'PROJECT H2 ONE', 'YUDI', '2026-08-20'),
+  ];
+
+  const manualKPIs: Record<string, EmployeeSupportData> = {
+    YUDI: {
+      '2026-Jan': makeEmptyMonth({
+        kaizenEntries: [
+          { id: 'kz-h1-1', desc: 'Kaizen H1 #1', impact: 'A' },
+          { id: 'kz-h1-2', desc: 'Kaizen H1 #2', impact: 'B' },
+          { id: 'kz-h1-3', desc: 'Kaizen H1 #3', impact: 'C' },
+        ],
+        slaEntries: Array.from({ length: 7 }, (_, i) => ({
+          id: `sla-h1-${i + 1}`,
+          desc: `SLA H1 Request #${i + 1}`,
+        })),
+        docScore: 100,
+      }),
+      '2026-Aug': makeEmptyMonth({
+        kaizenEntries: [{ id: 'kz-h2-1', desc: 'Kaizen H2 #1', impact: 'D' }],
+        slaEntries: [
+          { id: 'sla-h2-1', desc: 'SLA H2 Request #1' },
+          { id: 'sla-h2-2', desc: 'SLA H2 Request #2' },
+        ],
+        docScore: 100,
+      }),
+    },
+    MELIA: {
+      '2026-Jan': makeEmptyMonth({
+        sectionHead: {
+          projectCostItems: [
+            { id: 'c-h1-1', pic: 'YUDI', projectName: 'Cost H1 Only 1', budget: 1000000, actualCost: 900000 },
+          ],
+          reportingSkillEntries: [
+            { id: 'rs-h1-1', title: 'Report H1 #1', pic: 'MELIA', periodLabel: 'Jan-Jun', revisions: 0, sistematikaOk: true },
+          ],
+          alignmentEntries: [
+            { id: 'al-h1-1', label: 'IPP Sr.Staff H1', pic: 'MELIA', periodLabel: 'Jan', targetDay: '5', actualDay: '5' },
+          ],
+        },
+      }),
+      '2026-Aug': makeEmptyMonth({
+        sectionHead: {
+          projectCostItems: Array.from({ length: 6 }, (_, i) => ({
+            id: `c-h2-${i + 1}`,
+            pic: 'NAUFAL',
+            projectName: `Cost H2 Item #${i + 1}`,
+            budget: 500000,
+            actualCost: 450000,
+          })),
+          reportingSkillEntries: [
+            { id: 'rs-h2-1', title: 'Report H2 #1', pic: 'MELIA', periodLabel: 'Jul-Sep', revisions: 0, sistematikaOk: true },
+            { id: 'rs-h2-2', title: 'Report H2 #2', pic: 'MELIA', periodLabel: 'Okt-Des', revisions: 1, sistematikaOk: true },
+          ],
+          alignmentEntries: Array.from({ length: 4 }, (_, i) => ({
+            id: `al-h2-${i + 1}`,
+            label: `IPP Alignment H2 #${i + 1}`,
+            pic: 'MELIA',
+            periodLabel: 'Ags',
+            targetDay: '5',
+            actualDay: '5',
+          })),
+        },
+      }),
+    },
+  };
+
+  const { workbook, filename } = await buildSectionHeadIPPWorkbook({
+    projects,
+    manualKPIs,
+    shUser: melia,
+    year: '2026',
+    upToMonth: 10,
+    teamUsers: USER_ACCOUNTS,
+    managerName: 'Dyah Ayu Paramitha',
+  });
+
+  const ws = workbook.getWorksheet('SH')!;
+  const H1_COL = 30; // AD
+  const H2_COL = 43; // AQ
+
+  const findHeaderRows = (baseCol: number): number[] => {
+    const rows: number[] = [];
+    for (let r = 1; r <= ws.rowCount; r++) {
+      const c0 = String(ws.getCell(r, baseCol).value || '').trim().toUpperCase();
+      const c1 = String(ws.getCell(r, baseCol + 1).value || '').trim().toUpperCase();
+      const c2 = String(ws.getCell(r, baseCol + 2).value || '').trim().toUpperCase();
+      if (c0 === 'NO' && c1 === 'INDIKATOR' && c2 === 'PIC') {
+        rows.push(r);
+      }
+    }
+    return rows;
+  };
+
+  const h1Headers = findHeaderRows(H1_COL);
+  const h2Headers = findHeaderRows(H2_COL);
+
+  assert.equal(h1Headers.length, 12, `H1 must have all 12 detail tables, got ${h1Headers.length}`);
+  assert.equal(h2Headers.length, 12, `H2 must have all 12 detail tables, got ${h2Headers.length}`);
+  assert.deepEqual(
+    h1Headers,
+    h2Headers,
+    `All 12 H1 and H2 table header rows must match identically: H1=${JSON.stringify(h1Headers)} vs H2=${JSON.stringify(h2Headers)}`
+  );
+
+  // Verify every section title row (row right above header + BUSINESS PROCESS/INITIATIVES above BP-1A) matches across H1 and H2,
+  // and yellow header fill (#FFFF00) is preserved on all 12 headers on both sides!
+  for (let i = 0; i < 12; i++) {
+    const hr = h1Headers[i];
+    const h1Title = String(ws.getCell(hr - 1, H1_COL).value || '').trim();
+    const h2Title = String(ws.getCell(hr - 1, H2_COL).value || '').trim();
+    assert.ok(h1Title.length > 0 && h1Title === h2Title, `Table #${i + 1} title row ${hr - 1} must match ("${h1Title}" vs "${h2Title}")`);
+
+    const h1Fill = ws.getCell(hr, H1_COL).fill as ExcelJS.FillPattern | undefined;
+    const h2Fill = ws.getCell(hr, H2_COL).fill as ExcelJS.FillPattern | undefined;
+    assert.equal(h1Fill?.fgColor?.argb, 'FFFFFF00', `H1 table #${i + 1} yellow header must be preserved`);
+    assert.equal(h2Fill?.fgColor?.argb, 'FFFFFF00', `H2 table #${i + 1} yellow header must be preserved`);
+  }
+
+  // Verify BUSINESS PROCESS/INITIATIVES banner sits on the exact same row (hr - 2 of BP-1A, index 7)
+  const bp1aHeaderRow = h1Headers[7];
+  assert.equal(String(ws.getCell(bp1aHeaderRow - 2, H1_COL).value || '').trim(), 'BUSINESS PROCESS/INITIATIVES');
+  assert.equal(String(ws.getCell(bp1aHeaderRow - 2, H2_COL).value || '').trim(), 'BUSINESS PROCESS/INITIATIVES');
+
+  // Verify the shorter side (H2 3. SLA has 2 rows vs H1 7 rows) leaves clean white borderless gap rows below H2's row 2
+  const slaHeaderRow = h1Headers[6];
+  const h2SlaGapRow = slaHeaderRow + 3; // H2 has data on +1 and +2; +3..+7 is the clean gap while H1 still has SLA rows
+  for (let offset = 0; offset <= 10; offset++) {
+    const gapCell = ws.getCell(h2SlaGapRow, H2_COL + offset);
+    assert.equal(gapCell.value ?? null, null, `H2 gap row ${h2SlaGapRow} col+${offset} must remain empty`);
+    assert.equal(gapCell.border, undefined, `H2 gap row ${h2SlaGapRow} col+${offset} must have no border`);
+  }
+
+  // Verify Import round-trip still parses exact counts with zero phantom rows
+  const buffer = await workbook.xlsx.writeBuffer();
+  const parsed = await parseSectionHeadIPPWorkbook(buffer as ArrayBuffer, {
+    fileName: filename,
+    fallbackPicKey: 'MELIA',
+    fallbackSection: 'MTPP',
+    fallbackYear: '2026',
+    teamUsers: USER_ACCOUNTS,
+  });
+  assert.equal(parsed.projectCostCount, 7, 'All 1 H1 + 6 H2 Project Cost items must round-trip');
+  assert.equal(parsed.reportingSkillCount, 3, 'Exact 1 H1 + 2 H2 Reporting Skill entries must round-trip without phantom headings');
+  assert.equal(parsed.alignmentCount, 5, 'All 1 H1 + 4 H2 Alignment entries must round-trip');
+  assert.equal(parsed.shOwnProjects.length, 1, 'Melia sole-PIC project must round-trip');
+});
+
+
 

@@ -823,7 +823,10 @@ export function SupportDataForm({
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#F8F9FB]">
       {/* Compact Flush Workspace Bar (Matches Projects Hub & Performance KPI) */}
-      <div className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0">
+      <div
+        data-tour="support-controls"
+        className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0"
+      >
         <div className="w-full">
           <div className="py-2 sm:py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2.5">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-start gap-2 sm:gap-2.5 min-w-0">

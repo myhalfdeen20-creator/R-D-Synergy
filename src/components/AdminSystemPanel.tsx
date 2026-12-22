@@ -255,7 +255,10 @@ export function AdminSystemPanel({
       data-testid="admin-system-panel"
     >
       {/* Top Header & Sub-Tabs */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <div
+        data-tour="system-header"
+        className="flex flex-col md:flex-row md:items-center justify-between gap-3"
+      >
         <div>
           <h2 className="text-lg font-bold text-slate-900 tracking-tight">
             Sistem &amp; Monitoring

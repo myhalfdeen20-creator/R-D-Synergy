@@ -2428,6 +2428,10 @@ function sanitizeIncomingMonthData(raw: unknown): MonthData {
     obj.rtlSectionHead && typeof obj.rtlSectionHead === 'object' && !Array.isArray(obj.rtlSectionHead)
       ? (obj.rtlSectionHead as MonthData['rtlSectionHead'])
       : undefined;
+  const nplStaff =
+    obj.nplStaff && typeof obj.nplStaff === 'object' && !Array.isArray(obj.nplStaff)
+      ? (obj.nplStaff as MonthData['nplStaff'])
+      : undefined;
 
   let kpiSnapshotProjects: Project[] | undefined;
   if (Array.isArray(obj.kpiSnapshotProjects)) {
@@ -2452,7 +2456,9 @@ function sanitizeIncomingMonthData(raw: unknown): MonthData {
             ? 'rtl-staff'
             : mRec.importScope === 'rtl-section-head'
               ? 'rtl-section-head'
-              : 'staff';
+              : mRec.importScope === 'npl-staff'
+                ? 'npl-staff'
+                : 'staff';
     kpiSnapshotMeta = {
       ...(sanitizeBoundedText(mRec.sourceFileName, 200)
         ? { sourceFileName: sanitizeBoundedText(mRec.sourceFileName, 200) }
@@ -2475,6 +2481,7 @@ function sanitizeIncomingMonthData(raw: unknown): MonthData {
     ...(impStaff ? { impStaff } : {}),
     ...(rtlStaff ? { rtlStaff } : {}),
     ...(rtlSectionHead ? { rtlSectionHead } : {}),
+    ...(nplStaff ? { nplStaff } : {}),
     ...(kpiSnapshotProjects !== undefined ? { kpiSnapshotProjects } : {}),
     ...(kpiSnapshotMeta ? { kpiSnapshotMeta } : {}),
   };
@@ -2527,7 +2534,9 @@ export async function importWorkspaceIPP(
           ? 'rtl-staff'
           : params.importScope === 'rtl-section-head'
             ? 'rtl-section-head'
-            : 'staff';
+            : params.importScope === 'npl-staff'
+              ? 'npl-staff'
+              : 'staff';
   const isSectionHeadImport =
     importScope === 'section-head' || importScope === 'rtl-section-head';
   const isImpStaffImport = importScope === 'imp-staff';

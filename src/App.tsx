@@ -82,6 +82,12 @@ import {
   mergeYearsMetadataState,
   normalizeYearsMetadata,
 } from './utils/apiResponseGuard';
+import {
+  hasSkipTourQueryParam,
+  readGuideRecord,
+  shouldAutoLaunchTour,
+  writeGuideRecord,
+} from './utils/guideEngine';
 
 const Dashboard = lazy(() =>
   import('./components/Dashboard').then((m) => ({ default: m.Dashboard }))
@@ -112,6 +118,16 @@ const ChangePasswordModal = lazy(() =>
 );
 const AdminSystemPanel = lazy(() =>
   import('./components/AdminSystemPanel').then((m) => ({ default: m.AdminSystemPanel }))
+);
+const SpotlightTourOverlay = lazy(() =>
+  import('./components/SpotlightTourOverlay').then((m) => ({
+    default: m.SpotlightTourOverlay,
+  }))
+);
+const QuickGuideDrawer = lazy(() =>
+  import('./components/QuickGuideDrawer').then((m) => ({
+    default: m.QuickGuideDrawer,
+  }))
 );
 
 interface YearCacheEntry {
@@ -183,6 +199,61 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [isMustChangePasswordDismissed, setIsMustChangePasswordDismissed] = useState(false);
   const [isProdSecretBannerDismissed, setIsProdSecretBannerDismissed] = useState(false);
+  const [isQuickGuideOpen, setIsQuickGuideOpen] = useState(false);
+  const [spotlightTourState, setSpotlightTourState] = useState<{
+    open: boolean;
+    mode: 'welcome' | 'steps';
+  }>({ open: false, mode: 'welcome' });
+  const autoTriggeredTourUserRef = useRef<string | null>(null);
+
+  // Auto-launch Interactive Spotlight Tour once on first login per user (0 server/D1 calls)
+  useEffect(() => {
+    if (!currentUser) {
+      autoTriggeredTourUserRef.current = null;
+      setIsQuickGuideOpen(false);
+      setSpotlightTourState({ open: false, mode: 'welcome' });
+      return;
+    }
+    if (isRestoringSession || isYearSwitching) return;
+    if (autoTriggeredTourUserRef.current === currentUser.id) return;
+
+    const hasBlockingModal =
+      isChangePasswordOpen ||
+      isYearModalOpen ||
+      isKPIExportModalOpen ||
+      isImportIPPModalOpen ||
+      isQuickGuideOpen ||
+      spotlightTourState.open;
+
+    const skipAutostartParam =
+      typeof window !== 'undefined' ? hasSkipTourQueryParam(window.location.search) : false;
+
+    const canAutoStart = shouldAutoLaunchTour({
+      user: currentUser,
+      record: readGuideRecord(currentUser.id),
+      hasBlockingModal,
+      skipAutostartParam,
+    });
+
+    if (!canAutoStart) return;
+
+    const timer = window.setTimeout(() => {
+      autoTriggeredTourUserRef.current = currentUser.id;
+      setSpotlightTourState({ open: true, mode: 'welcome' });
+    }, 650);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    currentUser,
+    isRestoringSession,
+    isYearSwitching,
+    isChangePasswordOpen,
+    isYearModalOpen,
+    isKPIExportModalOpen,
+    isImportIPPModalOpen,
+    isQuickGuideOpen,
+    spotlightTourState.open,
+  ]);
 
   // Auto-collapse sidebar when viewport enters laptop/narrow desktop range (< 1280px, e.g. 1024px)
   useEffect(() => {
@@ -1451,6 +1522,8 @@ export default function App() {
             ? 'rtl-staff'
             : section === 'IMP'
             ? 'imp-staff'
+            : section === 'NPL'
+            ? 'npl-staff'
             : 'staff',
         projectSyncMode: 'kpi-only',
         projects: [],
@@ -1708,6 +1781,7 @@ export default function App() {
             setActiveView('tracker');
           }}
           onOpenYearManager={() => setIsYearModalOpen(true)}
+          onOpenGuide={() => setIsQuickGuideOpen(true)}
         />
         {currentUser.mustChangePassword && !isMustChangePasswordDismissed && (
           <div
@@ -2017,6 +2091,38 @@ export default function App() {
             canEditBehavior={permissions.canEditBehaviorScore}
             teamUsers={teamUsers}
             onConfirmImport={handleImportIPP}
+          />
+        )}
+        {isQuickGuideOpen && (
+          <QuickGuideDrawer
+            isOpen={isQuickGuideOpen}
+            currentUser={currentUser}
+            permissions={permissions}
+            onClose={() => setIsQuickGuideOpen(false)}
+            onStartSpotlightTour={() =>
+              setSpotlightTourState({ open: true, mode: 'steps' })
+            }
+            onNavigateView={handleViewChange}
+            onOpenYearManager={() => setIsYearModalOpen(true)}
+          />
+        )}
+        {spotlightTourState.open && (
+          <SpotlightTourOverlay
+            isOpen={spotlightTourState.open}
+            initialMode={spotlightTourState.mode}
+            currentUser={currentUser}
+            permissions={permissions}
+            activeView={activeView}
+            onNavigateView={handleViewChange}
+            onComplete={() => {
+              writeGuideRecord(currentUser.id, 'completed');
+              setSpotlightTourState((prev) => ({ ...prev, open: false }));
+            }}
+            onSkip={() => {
+              writeGuideRecord(currentUser.id, 'skipped');
+              setSpotlightTourState((prev) => ({ ...prev, open: false }));
+            }}
+            onOpenQuickGuide={() => setIsQuickGuideOpen(true)}
           />
         )}
       </Suspense>

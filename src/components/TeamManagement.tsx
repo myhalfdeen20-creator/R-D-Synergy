@@ -566,7 +566,10 @@ export function TeamManagement({
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#F8F9FB]">
       {/* Compact Flush Workspace Bar (Matches Projects Hub & Performance KPI) */}
-      <div className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0">
+      <div
+        data-tour="team-header"
+        className="bg-white border-b border-slate-200/80 px-4 sm:px-6 shrink-0"
+      >
         <div className="w-full">
           {/* Top Row: Compact Sub-View Toggle + Summary + Search/CTA */}
           <div className="py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">

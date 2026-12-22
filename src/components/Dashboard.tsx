@@ -556,13 +556,15 @@ export function Dashboard({
                   Reset
                 </button>
               )}
-              <ExportDropdown
-                label="Export"
-                mobileLabel="Export"
-                testId="dashboard-export-mobile-btn"
-                isExporting={isExporting}
-                items={dashboardExportItems}
-              />
+              <div data-tour="dashboard-export" className="shrink-0">
+                <ExportDropdown
+                  label="Export"
+                  mobileLabel="Export"
+                  testId="dashboard-export-mobile-btn"
+                  isExporting={isExporting}
+                  items={dashboardExportItems}
+                />
+              </div>
               <button
                 type="button"
                 onClick={() => setIsMobileFilterOpen((prev) => !prev)}
@@ -703,13 +705,14 @@ export function Dashboard({
 
             <div className="hidden xl:block h-4 w-px bg-slate-200 mx-0.5" />
 
-            <ExportDropdown
-              label="Export"
-              testId="dashboard-export-btn"
-              isExporting={isExporting}
-              items={dashboardExportItems}
-              className="hidden lg:block"
-            />
+            <div data-tour="dashboard-export" className="hidden lg:block shrink-0">
+              <ExportDropdown
+                label="Export"
+                testId="dashboard-export-btn"
+                isExporting={isExporting}
+                items={dashboardExportItems}
+              />
+            </div>
           </div>
         </div>
 

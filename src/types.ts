@@ -172,6 +172,8 @@ export interface Project {
   ippAliasName?: string;
   /** Optional Section RTL IPP evaluation details (1A-1D Formulation/Sensory, 1B Cost, 3A 11 SOP, 3B1 [EKSTERNAL], 3B2 6 Docs) */
   rtlMeta?: RtlProjectEvaluation;
+  /** Optional Section NPL IPP evaluation details (2a Timeline, 2c Closed Main/Additional, 5a 11-stage System Compliance) */
+  nplMeta?: NplProjectEvaluation;
   updatedAt?: string;
 }
 
@@ -467,6 +469,116 @@ export interface RtlSectionHeadMonthData {
   projectOverrides?: Record<string, RtlProjectEvaluation>;
 }
 
+export interface NplComplianceStageRecord {
+  stageName: string;
+  targetDate?: string;
+  actualDate?: string;
+  /** Explicit index override (0 | 1 | null) */
+  index?: 0 | 1 | null;
+  note?: string;
+}
+
+export interface NplProjectEvaluation {
+  ippSeqNo?: number;
+  projectType?: 'Main Project' | 'Additional Project';
+  timelineTargetDate?: string;
+  timelineActualDate?: string;
+  timelineIndex?: 0 | 1 | null;
+  timelineNote?: string;
+  complianceCode?: string;
+  complianceNote?: string;
+  complianceStages?: NplComplianceStageRecord[];
+}
+
+export interface NplRecommendationEntry {
+  id: string;
+  indicator: string;
+  note?: string;
+}
+
+export interface NplSensoryTestEntry {
+  id: string;
+  testName: string;
+  methodStandard: string;
+  methodActual: string;
+  methodIndex?: 0 | 1 | null;
+  attributeStandard: string;
+  attributeActual: string;
+  attributeIndex?: 0 | 1 | null;
+  note?: string;
+}
+
+export interface NplReportAccuracyEntry {
+  id: string;
+  documentName: string;
+  maxRevisions: number;
+  revisions: number;
+  note?: string;
+}
+
+export type NplAuditPeriodKey =
+  | 'Jan-Feb'
+  | 'Mar-Apr'
+  | 'Mei-Jun'
+  | 'Jul-Ags'
+  | 'Sep-Okt'
+  | 'Nov-Des';
+
+export interface NplDocAuditEntry {
+  id: string;
+  period: NplAuditPeriodKey;
+  auditName: string;
+  targetPct: number;
+  actualPct: number | null;
+  note?: string;
+}
+
+export interface NplLaunchEntry {
+  id: string;
+  menuName: string;
+  launchDate: string;
+  note?: string;
+}
+
+export interface NplCostTrialActivityRow {
+  id: string;
+  activity: string;
+  date: string;
+  cost: number | null;
+  note?: string;
+  status?: string;
+}
+
+export interface NplCostTrialForm {
+  id: string;
+  formType: 'main' | 'additional';
+  projectName: string;
+  targetFinish?: string;
+  pic?: string;
+  rows: NplCostTrialActivityRow[];
+}
+
+export interface NplStaffMonthData {
+  recommendations?: NplRecommendationEntry[];
+  workingDays?: number | null;
+  workingDaysNote?: string;
+  kaizenActualOverride?: number | null;
+  kaizenBlankSlot?: boolean;
+  kaizenNote?: string;
+  slaBlankSlot?: boolean;
+  slaNote?: string;
+  sensoryTests?: NplSensoryTestEntry[];
+  sensoryBlankSlot?: boolean;
+  sensoryBlankNote?: string;
+  reportDocs?: NplReportAccuracyEntry[];
+  complainCount?: number | null;
+  complainNote?: string;
+  docAudits?: NplDocAuditEntry[];
+  launchEntries?: NplLaunchEntry[];
+  costTrialForms?: NplCostTrialForm[];
+  projectOverrides?: Record<string, NplProjectEvaluation>;
+}
+
 export interface KPISnapshotMeta {
   sourceFileName?: string;
   importedAt: string;
@@ -484,6 +596,7 @@ export interface MonthData {
   impStaff?: ImpStaffMonthData;
   rtlStaff?: RtlStaffMonthData;
   rtlSectionHead?: RtlSectionHeadMonthData;
+  nplStaff?: NplStaffMonthData;
   /** Isolated IPP project snapshot for this month when user chooses "Simpan di KPI Saja (Snapshot KPI)" — leaves Project Hub untouched */
   kpiSnapshotProjects?: Project[];
   /** Metadata attached to the first active snapshot month (or Jan) when Snapshot KPI mode is active */
@@ -574,7 +687,8 @@ export type IPPImportScope =
   | 'imp-staff'
   | 'section-head'
   | 'rtl-staff'
-  | 'rtl-section-head';
+  | 'rtl-section-head'
+  | 'npl-staff';
 
 export type IPPProjectSyncMode = 'kpi-only' | 'kpi-snapshot' | 'sync-selected';
 
@@ -623,6 +737,8 @@ export interface IPPImportResultSummary {
   impReportDocCount?: number;
   rtlOnGoingCount?: number;
   rtlCulinaryCount?: number;
+  nplRecommendationCount?: number;
+  nplLaunchCount?: number;
 }
 
 

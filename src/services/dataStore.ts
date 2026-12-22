@@ -5,6 +5,7 @@ import {
   HandoverResult,
   IPPImportPayload,
   IPPImportResultSummary,
+  IPPImportScope,
   IPPProjectSyncMode,
   MonthData,
   PicProjectCounts,
@@ -1282,10 +1283,13 @@ export function createLocalDataStore(
               ? 'rtl-staff'
               : payload.importScope === 'rtl-section-head'
                 ? 'rtl-section-head'
-                : 'staff';
+                : payload.importScope === 'npl-staff'
+                  ? 'npl-staff'
+                  : 'staff';
       const isSectionHeadScope =
         importScope === 'section-head' || importScope === 'rtl-section-head';
       const isImpStaffScope = importScope === 'imp-staff';
+      const isNplStaffScope = importScope === 'npl-staff';
       const projectSyncMode: IPPProjectSyncMode =
         payload.projectSyncMode === 'kpi-snapshot'
           ? 'kpi-snapshot'
@@ -1335,6 +1339,8 @@ export function createLocalDataStore(
       let shAlignmentCount = 0;
       let impSensoryCount = 0;
       let impReportDocCount = 0;
+      let nplRecommendationCount = 0;
+      let nplLaunchCount = 0;
 
       Object.entries(payload.months || {}).forEach(([monthName, mData]) => {
         const existingMonth = existingDoc?.months?.[monthName];
@@ -1360,6 +1366,17 @@ export function createLocalDataStore(
         if (mData.impStaff) {
           impSensoryCount += (mData.impStaff.sensoryEntries || []).length;
           impReportDocCount += (mData.impStaff.reportAccuracyEntries || []).length;
+        }
+        if (mData.nplStaff) {
+          nplRecommendationCount += (mData.nplStaff.recommendations || []).length;
+          nplLaunchCount += (mData.nplStaff.launchEntries || []).length;
+          (mData.nplStaff.costTrialForms || []).forEach((form) => {
+            (form.rows || []).forEach((r) => {
+              if (Number.isFinite(Number(r.cost))) {
+                costTrialTotal += Number(r.cost || 0);
+              }
+            });
+          });
         }
       });
 
@@ -1405,6 +1422,7 @@ export function createLocalDataStore(
           ? { shProjectCostCount, shReportingSkillCount, shAlignmentCount }
           : {}),
         ...(isImpStaffScope ? { impSensoryCount, impReportDocCount } : {}),
+        ...(isNplStaffScope ? { nplRecommendationCount, nplLaunchCount } : {}),
       };
     },
 

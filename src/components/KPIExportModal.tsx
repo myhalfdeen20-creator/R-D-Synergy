@@ -33,6 +33,12 @@ import {
   isRtlSectionHeadUser,
   selectRtlSectionHeadProjects,
 } from '../rtlSectionHeadKpi';
+import {
+  collectNplCostTrialForms,
+  computeCostTrialFormTotal,
+  isNplStaffUser,
+  selectNplStaffClosedProjects,
+} from '../nplStaffKpi';
 import { resolveEffectiveKPIProjects } from '../ippReconcile';
 import { resolveProjectKpiDate } from '../utils';
 
@@ -95,6 +101,13 @@ function getDefaultCutoffMonth(
       return Math.max(...impClosed.map((item) => item.monthIndex + 1));
     }
   }
+  if (isNplStaffUser(emp)) {
+    const nplClosed = selectNplStaffClosedProjects(effProjects, picKey, year, 12);
+    if (nplClosed.length > 0) {
+      return Math.max(...nplClosed.map((item) => item.monthIndex + 1));
+    }
+    return 12;
+  }
   const allCompleted = selectIppProjects(effProjects, picKey, year, 12);
   if (allCompleted.length > 0) {
     return Math.max(...allCompleted.map((item) => item.completionMonth));
@@ -156,6 +169,7 @@ export function KPIExportModal({
   const isRtlStaff = isRtlStaffUser(activeEmployee);
   const isSectionHead = !isRtlSectionHead && isSectionHeadUser(activeEmployee);
   const isImpStaff = isImpStaffUser(activeEmployee);
+  const isNplStaff = isNplStaffUser(activeEmployee);
 
   const { projects: effectiveProjects, snapshotInfo } = useMemo(
     () =>
@@ -175,8 +189,10 @@ export function KPIExportModal({
         ? 'SH'
         : isImpStaff
         ? `IPP Sr Staff ${resolvedYear}`
+        : isNplStaff
+        ? 'Scorecard'
         : resolveIppSummarySheetName(activeEmployee, selectedPic),
-    [isRtlSectionHead, isRtlStaff, isSectionHead, isImpStaff, resolvedYear, activeEmployee, selectedPic]
+    [isRtlSectionHead, isRtlStaff, isSectionHead, isImpStaff, isNplStaff, resolvedYear, activeEmployee, selectedPic]
   );
 
   const previewStats = useMemo(() => {
@@ -315,6 +331,39 @@ export function KPIExportModal({
       };
     }
 
+    if (isNplStaff) {
+      const nplClosed = selectNplStaffClosedProjects(
+        effectiveProjects,
+        selectedPic,
+        resolvedYear,
+        upToMonth
+      );
+      const monthsWithProjects = new Set(nplClosed.map((r) => r.monthIndex)).size;
+      let kaizenCount = 0;
+      let slaCount = 0;
+      for (let m = 1; m <= upToMonth; m++) {
+        const mData = getMonthSupportData(manualKPIs, selectedPic, resolvedYear, MONTHS[m - 1]);
+        if (mData) {
+          kaizenCount += (mData.kaizenEntries || []).filter((k) => k.desc.trim().length > 0).length;
+          slaCount += (mData.slaEntries || []).filter((s) => s.desc.trim().length > 0).length;
+        }
+      }
+      const nplCostForms = collectNplCostTrialForms(manualKPIs, selectedPic, resolvedYear);
+      const costTrialTotal = nplCostForms.reduce(
+        (sum, form) => sum + computeCostTrialFormTotal(form),
+        0
+      );
+      return {
+        completedCount: nplClosed.length,
+        onGoingCount: 0,
+        kaizenCount,
+        slaCount,
+        costTrialTotal,
+        projectCostCount: nplCostForms.length,
+        monthsWithProjects,
+      };
+    }
+
     const ippProjects = isImpStaff
       ? selectImpStaffClosedProjects(effectiveProjects, selectedPic, resolvedYear, upToMonth).map((x) => ({
           completionMonth: x.monthIndex + 1,
@@ -350,7 +399,7 @@ export function KPIExportModal({
         projectCostCount: 0,
         monthsWithProjects,
       };
-    }, [effectiveProjects, manualKPIs, selectedPic, resolvedYear, upToMonth, isRtlSectionHead, isRtlStaff, isSectionHead, isImpStaff, activeEmployee, teamUsers]);
+    }, [effectiveProjects, manualKPIs, selectedPic, resolvedYear, upToMonth, isRtlSectionHead, isRtlStaff, isSectionHead, isImpStaff, isNplStaff, activeEmployee, teamUsers]);
 
   if (!isOpen) return null;
 
@@ -421,6 +470,23 @@ export function KPIExportModal({
           teamUsers,
         });
         setExportedFile(filename);
+      } else if (isNplStaff) {
+        const { exportNplStaffIPPToExcel } = await import('../ippNplStaffExport');
+        const managerUser = teamUsers.find((u) => u.role === 'Manager R&D' && u.status !== 'inactive');
+        const shNpl = teamUsers.find(
+          (u) => u.section === 'NPL' && u.role === 'Section Head' && u.status !== 'inactive'
+        );
+        const filename = await exportNplStaffIPPToExcel({
+          projects: effectiveProjects,
+          manualKPIs,
+          picKey: selectedPic,
+          year: resolvedYear,
+          upToMonth,
+          employee: activeEmployee,
+          sectionHeadName: shNpl?.fullName || 'Rini Hapsari',
+          managerName: managerUser?.fullName || 'Diyah Tantri Fridahni',
+        });
+        setExportedFile(filename);
       } else {
         const { exportIPPToExcel } = await import('../ippExport');
         const filename = await exportIPPToExcel({
@@ -464,6 +530,16 @@ export function KPIExportModal({
         'Cost Trial',
         'Improvement',
       ]
+    : isNplStaff
+    ? [
+        'Scorecard',
+        '1. NPL Dev Project',
+        '2. NPL Dev Operation',
+        '3. Sensory & Report',
+        '4. Maintaining NPL System Std.',
+        'NPL Launch',
+        'Cost Trial',
+      ]
     : [
         summarySheetName,
         '1. Quality of MTRI',
@@ -503,6 +579,8 @@ export function KPIExportModal({
                   ? 'Format resmi 1 sheet SH berdampingan (Scorecard H1 & H2 + Rincian Tim) dengan rumus Excel aktif'
                   : isImpStaff
                   ? 'Format resmi 6 sheet IMP PPRI (termasuk tabel Improvement & rumus Excel aktif)'
+                  : isNplStaff
+                  ? 'Format resmi 7 sheet NPL Sr. Staff (Lampiran B: Scorecard, Dev Project/Operation, Sensory & Report, Maintaining Std, NPL Launch & Cost Trial dinamis)'
                   : 'Format resmi 5 sheet dengan rumus Excel aktif & grafik Cost Trial'}
               </p>
             </div>
@@ -681,6 +759,8 @@ export function KPIExportModal({
               <div className="text-[10px] text-slate-400">
                 {isRtlStaff
                   ? '11 indikator · Direct Link 3B1'
+                  : isNplStaff
+                  ? `${previewStats.projectCostCount} form Cost Trial (SUM dinamis)`
                   : isSectionHead || isRtlSectionHead
                   ? `${previewStats.projectCostCount} item tercatat`
                   : 'termasuk grafik PNG'}
@@ -707,6 +787,8 @@ export function KPIExportModal({
                   ? '1 Worksheet Section Head dalam Workbook (.xlsx):'
                   : isImpStaff
                   ? '6 Worksheet IMP PPRI dalam Workbook (.xlsx):'
+                  : isNplStaff
+                  ? '7 Worksheet NPL Sr. Staff dalam Workbook (.xlsx):'
                   : '5 Worksheet dalam Workbook (.xlsx):'}
               </span>
             </div>

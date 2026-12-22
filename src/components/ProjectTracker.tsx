@@ -372,7 +372,10 @@ export function ProjectTracker({
     <div className="flex-1 p-3 md:p-4 flex flex-col min-h-0 w-full bg-[#F8F9FB]">
       <div className="bg-white border border-slate-200/80 rounded-xl overflow-hidden flex flex-col flex-1 h-full w-full relative">
         {/* Compact ClickUp View Switcher + Primary Actions Bar */}
-        <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-200/80 bg-white flex flex-wrap gap-2 justify-between items-center shrink-0">
+        <div
+          data-tour="tracker-toolbar"
+          className="px-3.5 sm:px-4 py-2.5 border-b border-slate-200/80 bg-white flex flex-wrap gap-2 justify-between items-center shrink-0"
+        >
           <div className="flex items-center gap-3 min-w-0">
             <div
               role="tablist"

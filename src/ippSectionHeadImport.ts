@@ -308,16 +308,39 @@ function findVisibleSectionHeadSheet(wb: ExcelJS.Workbook): {
  */
 export async function detectIPPWorkbookFormat(
   buffer: ArrayBuffer | Uint8Array
-): Promise<'section-head' | 'imp-staff' | 'rtl-staff' | 'rtl-section-head' | 'staff'> {
+): Promise<'section-head' | 'imp-staff' | 'rtl-staff' | 'rtl-section-head' | 'npl-staff' | 'staff'> {
   const wb = new ExcelJS.Workbook();
   const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   await wb.xlsx.load(data as unknown as ArrayBuffer);
+
+  // 0. Fast check `_SYNERGY_META` if written by R&D Synergy
+  const metaSheet = wb.getWorksheet('_SYNERGY_META');
+  if (metaSheet) {
+    const k1 = cellText(metaSheet, 1, 1).toLowerCase();
+    const v1 = cellText(metaSheet, 1, 2).toLowerCase();
+    if (k1 === 'format' && v1 === 'npl-staff') {
+      return 'npl-staff';
+    }
+  }
 
   const visibleSheets = wb.worksheets.filter(
     (ws) => ws.state !== 'hidden' && ws.state !== 'veryHidden'
   );
 
-  // 1. Check 4-sheet RTL Sr. Staff signature first
+  // 1. Check 7-sheet NPL Sr. Staff signature (Esa, Jafar, Fifi)
+  for (const ws of visibleSheets) {
+    const nameLower = ws.name.trim().toLowerCase();
+    if (
+      nameLower.includes('npl dev project') ||
+      nameLower.includes('npl dev operation') ||
+      nameLower.includes('maintaining npl') ||
+      nameLower === 'npl launch'
+    ) {
+      return 'npl-staff';
+    }
+  }
+
+  // 2. Check 4-sheet RTL Sr. Staff signature
   for (const ws of visibleSheets) {
     const nameLower = ws.name.trim().toLowerCase();
     if (
@@ -331,7 +354,7 @@ export async function detectIPPWorkbookFormat(
     }
   }
 
-  // 2. Check 1-sheet Section Head RTL signature BEFORE generic Section Head (Melia/MTPP)
+  // 3. Check 1-sheet Section Head RTL signature BEFORE generic Section Head (Melia/MTPP)
   for (const ws of visibleSheets) {
     const nameLower = ws.name.trim().toLowerCase();
     if (nameLower.includes('section head rtl') || nameLower.includes('rtl sh')) {
@@ -352,11 +375,11 @@ export async function detectIPPWorkbookFormat(
     }
   }
 
-  // 3. Generic Section Head (MTPP Melia)
+  // 4. Generic Section Head (MTPP Melia / NPL Rini)
   const { sheet } = findVisibleSectionHeadSheet(wb);
   if (sheet) return 'section-head';
 
-  // 4. 6-sheet IMP PPRI Sr. Staff (Rubiyatun)
+  // 5. 6-sheet IMP PPRI Sr. Staff (Rubiyatun)
   for (const ws of visibleSheets) {
     const nameLower = ws.name.trim().toLowerCase();
     if (nameLower.includes('quality of ppri') || nameLower.includes('maintaining ppri')) {
@@ -938,6 +961,7 @@ export async function parseSectionHeadIPPWorkbook(
           const achText = cellText(ws, r, sc + 5);
           const achNum = cellNumber(ws, r, sc + 5);
           if (!title || isPlaceholderSlot(title)) continue;
+          if (!stdText.includes('revisi') && !stdText.includes('sistematika')) continue;
 
           const firstM = parseMonthNumber(period.split(/[-–]/)[0] || period);
           const targetMonthIdx = firstM >= 7 ? 7 : 1;

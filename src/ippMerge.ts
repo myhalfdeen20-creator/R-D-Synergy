@@ -203,6 +203,8 @@ export function mergeIPPProjectsWithExisting(
           incoming.reportDocuments && incoming.reportDocuments.length > 0
             ? incoming.reportDocuments
             : matched.reportDocuments,
+        ...(incoming.nplMeta ? { nplMeta: incoming.nplMeta } : {}),
+        ...(incoming.rtlMeta ? { rtlMeta: incoming.rtlMeta } : {}),
         updatedAt: nowIso,
       });
 
@@ -241,7 +243,8 @@ export function mergeIPPProjectsWithExisting(
     const isStaleSinglePicIppRow =
       (cand.id.startsWith(`ipp-${targetYear}-`) ||
         cand.id.startsWith(`ipp-sh-${targetYear}-`) ||
-        cand.id.startsWith(`ipp-imp-${targetYear}-`)) &&
+        cand.id.startsWith(`ipp-imp-${targetYear}-`) ||
+        cand.id.startsWith(`ipp-npl-${targetYear}-`)) &&
       candPics.length === 1 &&
       candPics[0] === normPic;
 

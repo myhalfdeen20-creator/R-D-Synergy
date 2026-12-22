@@ -12,11 +12,13 @@ import { isSectionHeadUser } from '../sectionHeadKpi';
 import { isImpStaffUser } from '../impStaffKpi';
 import { isRtlStaffUser } from '../rtlStaffKpi';
 import { isRtlSectionHeadUser } from '../rtlSectionHeadKpi';
+import { isNplStaffUser } from '../nplStaffKpi';
 import { resolveEffectiveKPIProjects } from '../ippReconcile';
 import { SectionHeadPerformanceView } from './SectionHeadPerformanceView';
 import { ImpStaffPerformanceView } from './ImpStaffPerformanceView';
 import { RtlStaffPerformanceView } from './RtlStaffPerformanceView';
 import { RtlSectionHeadPerformanceView } from './RtlSectionHeadPerformanceView';
+import { NplStaffPerformanceView } from './NplStaffPerformanceView';
 import { ExportDropdown, ExportDropdownItem } from './ExportDropdown';
 import {
   KPIPeriodRange,
@@ -264,6 +266,7 @@ export function PerformanceKPI({
   const isActiveRtlStaff = isRtlStaffUser(activeUserAccount);
   const isActiveSectionHead = !isActiveRtlSectionHead && isSectionHeadUser(activeUserAccount);
   const isActiveImpStaff = isImpStaffUser(activeUserAccount);
+  const isActiveNplStaff = isNplStaffUser(activeUserAccount);
 
   const { projects: effectiveProjects, snapshotInfo } = useMemo(
     () =>
@@ -328,8 +331,14 @@ export function PerformanceKPI({
   return (
     <div className="flex-1 overflow-hidden flex flex-col min-h-0 w-full bg-[#F8F9FB]">
       {/* Top Toolbar: Desktop Quarter/Period Tabs + Employee Selector + Export IPP */}
-      <div className="bg-white border-b border-slate-200/80 px-3.5 sm:px-6 shrink-0">
-        <div className="min-h-[48px] flex flex-col md:flex-row md:items-center justify-between gap-2">
+      <div
+        data-tour="kpi-actions"
+        className="bg-white border-b border-slate-200/80 px-3.5 sm:px-6 shrink-0"
+      >
+        <div
+          data-tour="kpi-score-summary"
+          className="min-h-[48px] flex flex-col md:flex-row md:items-center justify-between gap-2"
+        >
           {/* Desktop Period Tabs (md+) */}
           <div className="hidden md:flex items-center gap-5 overflow-x-auto -mb-px">
             <div
@@ -373,6 +382,8 @@ export function PerformanceKPI({
                   ? 'Skor Section Head RTL dihitung kumulatif penuh Jan–Des tanpa reset Juli'
                   : isActiveSectionHead
                   ? 'Skor Section Head dihitung kumulatif per semester (Jan–Jun & Jul–Des, reset Juli)'
+                  : isActiveNplStaff
+                  ? 'Skor NPL Sr. Staff dihitung kumulatif YTD Jan–Des (11 indikator Goals 80% + Behavior 20%)'
                   : 'Setiap kolom bulan menunjukkan skor rata-rata kumulatif sejak Januari hingga bulan tersebut (YTD)'
               }
             >
@@ -380,6 +391,8 @@ export function PerformanceKPI({
                 ? 'Kumulatif Jan–Des (Tanpa Reset Juli)'
                 : isActiveSectionHead
                 ? 'Kumulatif Semester (Reset Juli)'
+                : isActiveNplStaff
+                ? 'NPL Sr. Staff · Kumulatif YTD Jan–Des'
                 : 'Kumulatif YTD s.d. bulan terkait'}{' '}
               · {selectedYear === 'All' ? 'Semua Tahun' : `Tahun ${selectedYear}`}
             </span>
@@ -606,6 +619,15 @@ export function PerformanceKPI({
         />
       ) : isActiveImpStaff ? (
         <ImpStaffPerformanceView
+          projects={effectiveProjects}
+          manualKPIs={manualKPIs}
+          employeePicKey={activeEmployee}
+          employeeUser={activeUserAccount}
+          selectedYear={selectedYear}
+          periodRange={periodRange}
+        />
+      ) : isActiveNplStaff ? (
+        <NplStaffPerformanceView
           projects={effectiveProjects}
           manualKPIs={manualKPIs}
           employeePicKey={activeEmployee}

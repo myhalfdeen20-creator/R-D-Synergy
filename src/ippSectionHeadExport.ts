@@ -294,7 +294,7 @@ function writeScorecardBlock(
   });
 
   for (let r = startRow; r <= startRow + 1; r++) {
-    ws.getRow(r).height = 18;
+    ws.getRow(r).height = Math.max(ws.getRow(r).height || 0, 18);
     for (let c = 2; c <= 26; c++) {
       const cell = ws.getCell(r, c);
       cell.fill = HEADER_BLUE_FILL;
@@ -439,10 +439,9 @@ function writeScorecardBlock(
   for (const def of rows) {
     const r = goalsStartRow + def.offset;
     const paramWidth = def.code ? 44 : 48.5;
-    ws.getRow(r).height = estimateWrappedRowHeight(
-      [{ value: def.label, colWidth: paramWidth }],
-      18,
-      13
+    ws.getRow(r).height = Math.max(
+      ws.getRow(r).height || 0,
+      estimateWrappedRowHeight([{ value: def.label, colWidth: paramWidth }], 18, 13)
     );
 
     if (def.code) {
@@ -574,7 +573,7 @@ function writeScorecardBlock(
   }
 
   // TOTAL row (Spec Modul E.1: guarded SUM over active Value cells)
-  ws.getRow(totalRow).height = 20;
+  ws.getRow(totalRow).height = Math.max(ws.getRow(totalRow).height || 0, 20);
   ws.mergeCells(totalRow, 2, totalRow, 3);
   ws.getCell(totalRow, 2).value = 'TOTAL';
   ws.getCell(totalRow, 2).font = { name: FONT_NAME, size: 9, bold: true };
@@ -629,7 +628,7 @@ interface DetailBandContext {
 }
 
 function styleDetailHeaderRow(ws: ExcelJS.Worksheet, rowNum: number, startCol: number, headers: string[]) {
-  ws.getRow(rowNum).height = 24;
+  ws.getRow(rowNum).height = Math.max(ws.getRow(rowNum).height || 0, 24);
   headers.forEach((h, i) => {
     const cell = ws.getCell(rowNum, startCol + i);
     cell.value = h;
@@ -640,7 +639,7 @@ function styleDetailHeaderRow(ws: ExcelJS.Worksheet, rowNum: number, startCol: n
   });
 }
 
-function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
+function createDetailBandWriters(ctx: DetailBandContext) {
   const {
     ws,
     startCol,
@@ -671,30 +670,41 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   const effStdProductivity =
     firstMonthSample?.detail.stdProductivity || baseHeadConfig.stdProductivity;
 
-  // 100% Dynamic row cursor (Spec Modul B.1: ZERO hardcoded row constants across all sections)
-  let r = 3;
+  // Shared cross-section coordinates inside this semester band
+  let tlDataStartRow = 0;
+  let tlDataEndRow = -1;
+  let q1DocRef: string | undefined;
+  let q2DocRef: string | undefined;
+  let q3DocRef: string | undefined;
+  let q4DocRef: string | undefined;
 
-  writeDetailSectionTitle(ws, r, startCol, 'DEFINISI PARAMETER', { size: 10, bold: true }, 20);
-  r += 2;
+  const writeBanner = (): number => {
+    let r = 3;
 
-  writeDetailSectionTitle(ws, r, startCol, 'BUSINESS RESULT', { size: 9.5, bold: true }, 19);
-  r += 1;
+    writeDetailSectionTitle(ws, r, startCol, 'DEFINISI PARAMETER', { size: 10, bold: true }, 20);
+    r += 2;
 
-  writeDetailSectionTitle(
-    ws,
-    r,
-    startCol,
-    `1. Effectiveness of ${sectionLabel} Research Improvement Project-machine & tools, Packaging`,
-    { size: 9, bold: true },
-    19
-  );
-  r += 1;
+    writeDetailSectionTitle(ws, r, startCol, 'BUSINESS RESULT', { size: 9.5, bold: true }, 19);
+    r += 1;
 
-  writeDetailSectionTitle(ws, r, startCol, periodTitle, { size: 8.5, italic: true }, 18);
-  r += 1;
+    writeDetailSectionTitle(
+      ws,
+      r,
+      startCol,
+      `1. Effectiveness of ${sectionLabel} Research Improvement Project-machine & tools, Packaging`,
+      { size: 9, bold: true },
+      19
+    );
+    r += 1;
 
-  writeDetailSectionTitle(ws, r, startCol, 'TOOLS', { size: 8.5, bold: true }, 18);
-  r += 1;
+    writeDetailSectionTitle(ws, r, startCol, periodTitle, { size: 8.5, italic: true }, 18);
+    r += 1;
+
+    writeDetailSectionTitle(ws, r, startCol, 'TOOLS', { size: 8.5, bold: true }, 18);
+    r += 1;
+
+    return r;
+  };
 
   // Single Source of Truth: exact Completed projects per month in this semester
   const semProjectsByMonth = monthIndices.map((mNum) => {
@@ -711,6 +721,8 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   // =========================================================================
   // 1A. TIMELINE ACCURACY
   // =========================================================================
+  const write1ATimeline = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, 'A. TIMELINE ACCURACY', { size: 9, bold: true }, 19);
   r += 1;
 
@@ -729,7 +741,7 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
   ]);
   r += 1;
 
-  const tlDataStartRow = r;
+  tlDataStartRow = r;
   let seq = 1;
   const tlMonRefs: string[] = [];
   for (const grp of semProjectsByMonth) {
@@ -800,12 +812,15 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
     safeMerge(ws, monthStartRow, startCol + 9, monthEndRow, startCol + 9);
   }
-  const tlDataEndRow = r - 1;
-  r += 2; // Dynamic spacing: prevSectionEndRow + 2
+  tlDataEndRow = r - 1;
+  return r;
+  };
 
   // =========================================================================
   // 1B. PROJECT COST (Unlimited dynamic rows — supports 18+ H1 & 23+ H2)
   // =========================================================================
+  const write1BProjectCost = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, `B. ${sectionLabel.toUpperCase()} PROJECT COST`, { size: 9, bold: true }, 19);
   r += 1;
 
@@ -897,11 +912,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
     safeMerge(ws, monthStartRow, startCol + 10, monthEndRow, startCol + 10);
   }
-  r += 2;
+  return r;
+  };
 
   // =========================================================================
   // 1C. IMPROVEMENT BENEFIT LEVEL (Spec Modul C)
   // =========================================================================
+  const write1CBenefit = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, 'C. IMPROVEMENT BENEFIT LEVEL', { size: 9, bold: true }, 19);
   r += 1;
 
@@ -985,11 +1003,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
     safeMerge(ws, monthStartRow, startCol + 9, monthEndRow, startCol + 9);
   }
-  r += 2;
+  return r;
+  };
 
   // =========================================================================
   // 2A. DISCIPLINARY & ABSENTEEISM LEVEL
   // =========================================================================
+  const write2ADisciplinary = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, 'A. DISCIPLINARY & ABSENTEEISM LEVEL*', { size: 9, bold: true }, 19);
   r += 1;
 
@@ -1158,11 +1179,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     // Merge Act Performance across the full month block (Disciplinary + Absenteeism)
     safeMerge(ws, discStartRow, startCol + 9, absEndRow, startCol + 9);
   }
-  r += 2;
+  return r;
+  };
 
   // =========================================================================
   // 2B. PRODUCTIVITY LEVEL (Spec Modul A.3: COUNTIF directly from 1A Timeline!)
   // =========================================================================
+  const write2BProductivity = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, 'B. PRODUCTIVITY LEVEL', { size: 9, bold: true }, 19);
   r += 1;
 
@@ -1252,11 +1276,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     { size: 8, italic: true },
     17
   );
-  r += 2;
+  return r + 1;
+  };
 
   // =========================================================================
   // 2C. IMPROVEMENT LEVEL (KAIZEN)
   // =========================================================================
+  const write2CImprovement = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, 'C. IMPROVEMENT LEVEL', { size: 9, bold: true }, 19);
   r += 1;
 
@@ -1345,11 +1372,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
     safeMerge(ws, monthStartRow, startCol + 10, monthEndRow, startCol + 10);
   }
-  r += 2;
+  return r;
+  };
 
   // =========================================================================
   // 3. SLA
   // =========================================================================
+  const write3Sla = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, '3. SLA', { size: 9, bold: true }, 19);
   r += 1;
 
@@ -1426,11 +1456,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     safeMerge(ws, monthStartRow, startCol + 8, monthEndRow, startCol + 8);
     safeMerge(ws, monthStartRow, startCol + 10, monthEndRow, startCol + 10);
   }
-  r += 2;
+  return r;
+  };
 
   // =========================================================================
   // BUSINESS PROCESS/INITIATIVES — BP-1A. SISTEM COMPLIANCE (Spec Modul D)
   // =========================================================================
+  const writeBp1ACompliance = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, 'BUSINESS PROCESS/INITIATIVES', { size: 9.5, bold: true }, 19);
   r += 1;
   writeDetailSectionTitle(ws, r, startCol, 'A. SISTEM COMPLIANCE', { size: 9, bold: true }, 19);
@@ -1554,11 +1587,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     safeMerge(ws, monthFirstHeaderRow, startCol + 10, monthLastRow, startCol + 10);
     setActRef('sistemCompliance', grp.mNum, actRef);
   }
-  r += 2;
+  return r;
+  };
 
   // =========================================================================
   // BP-1B. BASIC PRINCIPLE OPERATIONAL COMPLIANCE
   // =========================================================================
+  const writeBp1BBasicPrinciple = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, 'B. BASIC PRINCIPLE OPERATIONAL COMPLIANCE', { size: 9, bold: true }, 19);
   r += 1;
 
@@ -1653,11 +1689,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     safeMerge(ws, monthFirstRow, startCol + 10, monthLastRow, startCol + 10);
     setActRef('basicPrinciple', grp.mNum, actRef);
   }
-  r += 2;
+  return r;
+  };
 
   // =========================================================================
   // BP-1C. DOCUMENTATION & FILING (Spec Modul E.3: Q4 -> Q3 fallback ref)
   // =========================================================================
+  const writeBp1CDocumentation = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, 'C. DOCUMENTATION & FILLING', { size: 9, bold: true }, 19);
   r += 1;
 
@@ -1721,10 +1760,6 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
       : baseHeadConfig.allMemberPicKeys;
   const docIdxColL = colLetter(startCol + 7);
   const qMonRefs: string[] = [];
-  let q1DocRef: string | undefined;
-  let q2DocRef: string | undefined;
-  let q3DocRef: string | undefined;
-  let q4DocRef: string | undefined;
 
   for (const q of quarters) {
     const qStartRow = r;
@@ -1850,11 +1885,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
       }
     }
   }
-  r += 2;
+  return r;
+  };
 
   // =========================================================================
   // BP-2. IMPROVEMENT 1 - REPORTING SKILL
   // =========================================================================
+  const writeBp2ReportingSkill = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(ws, r, startCol, '2. IMPROVEMENT 1 - REPORTING SKILL', { size: 9, bold: true }, 19);
   r += 1;
 
@@ -1975,11 +2013,14 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
       }
     }
   }
-  r += 2;
+  return r;
+  };
 
   // =========================================================================
   // BP-3. IMPROVEMENT 2 - PENYELARASAN PERFORMANCE SR.STAFF sd MANAGER
   // =========================================================================
+  const writeBp3Penyelarasan = (startRow: number): number => {
+  let r = startRow;
   writeDetailSectionTitle(
     ws,
     r,
@@ -2083,13 +2124,58 @@ function writeDetailBand(ctx: DetailBandContext): DetailBandRefs {
     safeMerge(ws, monthStartRow, startCol + 10, monthEndRow, startCol + 10);
   }
 
+  return r;
+  };
+
   return {
-    endRow: r,
-    actPerfRefs,
-    q1DocRef,
-    q2DocRef,
-    q3DocRef,
-    q4DocRef,
+    writeBanner,
+    sections: [
+      write1ATimeline,
+      write1BProjectCost,
+      write1CBenefit,
+      write2ADisciplinary,
+      write2BProductivity,
+      write2CImprovement,
+      write3Sla,
+      writeBp1ACompliance,
+      writeBp1BBasicPrinciple,
+      writeBp1CDocumentation,
+      writeBp2ReportingSkill,
+      writeBp3Penyelarasan,
+    ],
+    getRefs: (endRow: number): DetailBandRefs => ({
+      endRow,
+      actPerfRefs,
+      q1DocRef,
+      q2DocRef,
+      q3DocRef,
+      q4DocRef,
+    }),
+  };
+}
+
+function writeSynchronizedDetailBands(
+  h1Ctx: DetailBandContext,
+  h2Ctx: DetailBandContext
+): { h1Refs: DetailBandRefs; h2Refs: DetailBandRefs } {
+  const h1 = createDetailBandWriters(h1Ctx);
+  const h2 = createDetailBandWriters(h2Ctx);
+
+  let currentRow = Math.max(h1.writeBanner(), h2.writeBanner());
+  let h1EndRow = currentRow;
+  let h2EndRow = currentRow;
+
+  for (let i = 0; i < h1.sections.length; i++) {
+    h1EndRow = h1.sections[i](currentRow);
+    h2EndRow = h2.sections[i](currentRow);
+    if (i < h1.sections.length - 1) {
+      currentRow = Math.max(h1EndRow, h2EndRow) + 2;
+    }
+  }
+
+  return {
+    h1Refs: h1.getRefs(h1EndRow),
+    h2Refs: h2.getRefs(h2EndRow),
   };
 }
 
@@ -2188,37 +2274,39 @@ export async function buildSectionHeadIPPWorkbook(
     ws.getRow(rNum).height = Math.max(ws.getRow(rNum).height || 0, 19);
   });
 
-  // Step 1: Write Right Side-by-Side Detail Bands FIRST so exact dynamic cell coordinates
-  // can be wired into Left Scorecard Actual formulas (Spec Modul B & E).
-  const h1Refs = writeDetailBand({
-    ws,
-    startCol: H1_START_COL,
-    semester: 'H1',
-    monthIndices: [1, 2, 3, 4, 5, 6],
-    year,
-    upToMonth: clampedMonth,
-    sectionLabel,
-    shUser,
-    teamUsers,
-    sectionProjects: sectionClosedProjects,
-    manualKPIs,
-    monthlyMap,
-  });
-
-  const h2Refs = writeDetailBand({
-    ws,
-    startCol: H2_START_COL,
-    semester: 'H2',
-    monthIndices: [7, 8, 9, 10, 11, 12],
-    year,
-    upToMonth: clampedMonth,
-    sectionLabel,
-    shUser,
-    teamUsers,
-    sectionProjects: sectionClosedProjects,
-    manualKPIs,
-    monthlyMap,
-  });
+  // Step 1: Write Right Side-by-Side Detail Bands FIRST in lockstep so all 12 table pairs
+  // start on the exact same Excel row across H1 (AD..AN) and H2 (AQ..BA), and exact dynamic
+  // cell coordinates can be wired into Left Scorecard Actual formulas (Spec Modul B & E).
+  const { h1Refs, h2Refs } = writeSynchronizedDetailBands(
+    {
+      ws,
+      startCol: H1_START_COL,
+      semester: 'H1',
+      monthIndices: [1, 2, 3, 4, 5, 6],
+      year,
+      upToMonth: clampedMonth,
+      sectionLabel,
+      shUser,
+      teamUsers,
+      sectionProjects: sectionClosedProjects,
+      manualKPIs,
+      monthlyMap,
+    },
+    {
+      ws,
+      startCol: H2_START_COL,
+      semester: 'H2',
+      monthIndices: [7, 8, 9, 10, 11, 12],
+      year,
+      upToMonth: clampedMonth,
+      sectionLabel,
+      shUser,
+      teamUsers,
+      sectionProjects: sectionClosedProjects,
+      manualKPIs,
+      monthlyMap,
+    }
+  );
 
   // Step 2: Write Left Scorecard Tables wired directly to H1 & H2 detail Act Performance cells
   writeScorecardBlock(
