@@ -14,6 +14,7 @@ import {
   getQualitativeResultScore,
   isValidISODate,
 } from './utils';
+import { sanitizeWorkbookForExport } from './utils/excelSanitize';
 import {
   IPP_MONTHS_ID,
   IPP_SHORT_MONTHS_ID,
@@ -2212,6 +2213,7 @@ export function buildIPPWorkbook(options: IPPExportOptions): ExcelJS.Workbook {
     }))
   );
 
+  sanitizeWorkbookForExport(workbook);
   return workbook;
 }
 

@@ -1,22 +1,28 @@
 import ExcelJS from 'exceljs';
 import {
   Complexity,
+  EmployeeSupportData,
+  ImportedSlaEntry,
   Project,
   ProjectExtendRecord,
+  ProjectSheetGroup,
   SLA_STEPS,
   Status,
   WorkSection,
 } from './types';
 import {
+  MONTHS,
   applyExcelImport,
   ExcelImportMode,
   extractPICs,
   extractYearFromDate,
+  getSupportMonthKey,
   isValidISODate,
   normalizeProject,
   resolveProjectStatusForActiveDelay,
 } from './utils';
 import { buildTimelineWorkbook } from './exportUtils';
+import { getSectionExcelMetadata } from './excelSpec';
 import { generateUniqueProjectId } from './utils/draftSyncGuard';
 
 export { applyExcelImport };
@@ -58,12 +64,14 @@ export interface ExcelImportSummary {
   total: number;
   mainCount: number;
   additionalCount: number;
+  panelMiCount: number;
   completedCount: number;
   onGoingCount: number;
   holdCount: number;
   overdueCount: number;
   extendRowCount: number;
   commentCount: number;
+  slaCount: number;
 }
 
 export interface ExcelImportResult {
@@ -75,6 +83,7 @@ export interface ExcelImportResult {
   detectedColumns: string[];
   skippedRows: SkippedImportRow[];
   projects: Project[];
+  slaEntries: ImportedSlaEntry[];
   summary: ExcelImportSummary;
   fixedTypos: FixedDateTypo[];
   inFileDuplicateCodes: InFileDuplicateCode[];
@@ -633,10 +642,15 @@ function normalizeCodePrefix(
 
 function inferGroupKeyFromCode(
   code: string,
-  sheetType: 'MAIN' | 'ADDITIONAL',
+  sheetType: ProjectSheetGroup,
   currentGroupLabel: string,
   section: WorkSection
 ): string {
+  if (sheetType === 'ADDITIONAL_PANEL_MI') {
+    return currentGroupLabel && /PANEL/i.test(currentGroupLabel)
+      ? currentGroupLabel.trim().slice(0, 80)
+      : 'C. ADDITIONAL PANEL MENU INNOVATION (MI)';
+  }
   const upper = code.toUpperCase();
   if (upper.includes('MTADD')) return 'MTADD';
   if (upper.includes('PACKADD')) return 'PACKADD';
@@ -654,7 +668,8 @@ function inferGroupKeyFromCode(
     }
   }
   if (section !== 'MTPP') {
-    return `${section} ${sheetType}`;
+    const meta = getSectionExcelMetadata(section);
+    return sheetType === 'MAIN' ? meta.mainGroupLabel : meta.additionalGroupLabel;
   }
   return sheetType === 'MAIN' ? 'MTP' : 'MTADD';
 }
@@ -1203,9 +1218,11 @@ function parseMappedSheet(
 ): { projects: Project[]; extendRowCount: number; commentCount: number } {
   const sheetNameUpper = sheet.name.toUpperCase();
   const isImpSection = options.targetSection === 'IMP';
-  const sheetType: 'MAIN' | 'ADDITIONAL' =
-    sheetNameUpper.includes('ADDITIONAL') ||
-    (isImpSection && /\bADD\b/.test(sheetNameUpper))
+  const sheetType: ProjectSheetGroup =
+    /PANEL[\s_-]*MI\b|PANEL\s+MENU\s+INNOVATION/i.test(sheetNameUpper)
+      ? 'ADDITIONAL_PANEL_MI'
+      : sheetNameUpper.includes('ADDITIONAL') ||
+        (isImpSection && /\bADD\b/.test(sheetNameUpper))
       ? 'ADDITIONAL'
       : 'MAIN';
   const hasStages = colMap.stageCols.length > 0;
@@ -1613,17 +1630,23 @@ function parseMappedSheet(
       continue;
     }
 
+    const inlineClosedMatch = notes.match(/\[Closed:\s*([^\]]+)\]/i);
     const actualCloseDate =
-      colMap.actualCloseCol > 0
+      (colMap.actualCloseCol > 0
         ? parseFlexibleDate(cellRawValue(row.getCell(colMap.actualCloseCol)), options.defaultYear)
-        : '';
+        : '') ||
+      (inlineClosedMatch ? parseFlexibleDate(inlineClosedMatch[1], options.defaultYear) : '');
 
-    // Status resolution: 1) explicit Status text column, 2) IMP AF/AG status keyword (e.g. CANCELED/HOLD), 3) cell fill color, 4) Hold notes
+    const inlineStatusMatch = notes.match(/\[Status:\s*([^\]]+)\]/i);
+    const inlineStatus = inlineStatusMatch ? parseStatusText(inlineStatusMatch[1]) : null;
+
+    // Status resolution: 1) explicit Status text column, 2) IMP AF/AG/inline status keyword, 3) cell fill color, 4) Hold notes
     let status: Status = 'On-Going';
     const explicitStatus =
       (rawStatusColText ? parseStatusText(rawStatusColText) : null) ||
       (isImpSection && rawProgressColText ? parseStatusText(rawProgressColText) : null) ||
-      (isImpSection && rawActualCloseText && !actualCloseDate ? parseStatusText(rawActualCloseText) : null);
+      (isImpSection && rawActualCloseText && !actualCloseDate ? parseStatusText(rawActualCloseText) : null) ||
+      inlineStatus;
     if (explicitStatus) {
       status = explicitStatus;
     } else {
@@ -1642,7 +1665,7 @@ function parseMappedSheet(
 
     if (
       options.treatHoldNotesAsHold &&
-      !explicitStatus &&
+      status !== 'Completed' &&
       /\bhold\s*on\b|\bprojec?t\s+(?:di\s*)?(?:hold|cancel|batal|ditunda)\b/i.test(notes)
     ) {
       status = 'Hold/Cancel';
@@ -1802,12 +1825,15 @@ function parseMappedSheet(
       (isImpSection && actualCloseDate ? extractYearFromDate(actualCloseDate) : '') ||
       extractYearFromDate(resolvedTargetY) ||
       options.defaultYear;
-    const inferredSheetGroup: 'MAIN' | 'ADDITIONAL' =
-      sheetNameUpper.includes('ADDITIONAL') ||
-      (isImpSection && /\bADD\b/.test(sheetNameUpper)) ||
-      (!hasStages && kodeProject.toUpperCase().includes('ADD'))
+    const inferredSheetGroup: ProjectSheetGroup =
+      sheetType === 'ADDITIONAL_PANEL_MI' ||
+      /PANEL[-_\s/]*MI/i.test(kodeProject) ||
+      /PANEL\s*(?:MENU\s*INNOVATION|MI)/i.test(currentGroupLabel)
+        ? 'ADDITIONAL_PANEL_MI'
+        : sheetType === 'ADDITIONAL' ||
+          (!hasStages && (kodeProject.toUpperCase().includes('ADD') || /^AP\//i.test(kodeProject)))
         ? 'ADDITIONAL'
-        : sheetType;
+        : 'MAIN';
 
     const proj: Project = normalizeProject({
       id: generateUniqueProjectId(),
@@ -1860,6 +1886,127 @@ function isIgnoredSheetName(name: string): boolean {
   return IGNORED_SHEET_PATTERNS.some((re) => re.test(trimmed));
 }
 
+function isDedicatedSlaSheet(sheet: ExcelJS.Worksheet): boolean {
+  const nameUpper = sheet.name.trim().toUpperCase();
+  return nameUpper === 'SLA' || /^SLA\b/.test(nameUpper) || /^AKTIVITAS\s+SLA\b/.test(nameUpper);
+}
+
+function normalizeSlaMonthKey(raw: string, fallbackIsoDate?: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed) {
+    const monNum = MONTHS_ID_EN[trimmed] || MONTHS_ID_EN[trimmed.slice(0, 3)];
+    if (monNum) {
+      const idx = parseInt(monNum, 10) - 1;
+      if (idx >= 0 && idx < 12) return MONTHS[idx];
+    }
+  }
+  if (fallbackIsoDate && isValidISODate(fallbackIsoDate as unknown)) {
+    const idx = parseInt(fallbackIsoDate.slice(5, 7), 10) - 1;
+    if (idx >= 0 && idx < 12) return MONTHS[idx];
+  }
+  return '';
+}
+
+function parseSlaSheet(sheet: ExcelJS.Worksheet, defaultYear: string): ImportedSlaEntry[] {
+  const scanRows = Math.min(18, sheet.rowCount);
+  const maxCol = Math.min(20, Math.max(sheet.columnCount || 0, 10));
+
+  let headerRowNum = -1;
+  let bulanCol = -1;
+  let tanggalCol = -1;
+  let picCol = -1;
+  let activityCol = -1;
+
+  for (let r = 1; r <= scanRows; r++) {
+    const row = sheet.getRow(r);
+    let bCol = -1;
+    let tCol = -1;
+    let pCol = -1;
+    let aCol = -1;
+    for (let c = 1; c <= maxCol; c++) {
+      const lbl = cleanHeaderLabel(cellText(row.getCell(c)));
+      if (!lbl) continue;
+      if (bCol < 0 && (lbl === 'BULAN' || lbl === 'MONTH')) bCol = c;
+      else if (tCol < 0 && (lbl === 'TANGGAL' || lbl === 'TGL' || lbl === 'DATE')) tCol = c;
+      else if (pCol < 0 && (lbl === 'PIC' || lbl.startsWith('PIC '))) pCol = c;
+      else if (
+        aCol < 0 &&
+        (lbl.includes('AKTIVITAS') ||
+          lbl.includes('KEGIATAN') ||
+          lbl.includes('DESKRIPSI') ||
+          lbl.includes('ACTIVITY') ||
+          lbl.includes('URAIAN'))
+      ) {
+        aCol = c;
+      }
+    }
+    if (pCol > 0 && aCol > 0) {
+      headerRowNum = r;
+      bulanCol = bCol;
+      tanggalCol = tCol;
+      picCol = pCol;
+      activityCol = aCol;
+      break;
+    }
+  }
+
+  if (headerRowNum < 0) return [];
+
+  const entries: ImportedSlaEntry[] = [];
+  const seen = new Set<string>();
+  let currentMonth = '';
+
+  for (let r = headerRowNum + 1; r <= sheet.rowCount; r++) {
+    const row = sheet.getRow(r);
+    const rowLabelCheck = [
+      bulanCol > 0 ? cellText(row.getCell(bulanCol)) : '',
+      cellText(row.getCell(2)),
+      cellText(row.getCell(3)),
+    ]
+      .join(' ')
+      .toUpperCase();
+    if (
+      rowLabelCheck.includes('TOTAL AKTIVITAS') ||
+      rowLabelCheck.includes('REKAP SLA') ||
+      rowLabelCheck.trim() === 'TOTAL'
+    ) {
+      break;
+    }
+
+    const bulanText = bulanCol > 0 ? cellText(row.getCell(bulanCol)) : '';
+    const rawDate = tanggalCol > 0 ? cellRawValue(row.getCell(tanggalCol)) : '';
+    const isoDate = parseFlexibleDate(rawDate, defaultYear);
+    const resolvedMonth = normalizeSlaMonthKey(bulanText, isoDate);
+    if (resolvedMonth) {
+      currentMonth = resolvedMonth;
+    }
+
+    const rawPic = cellText(row.getCell(picCol));
+    const activity = cellText(row.getCell(activityCol));
+    if (!activity || activity === '-' || activity === '—') continue;
+    if (!rawPic || rawPic === '-' || rawPic === '—') continue;
+
+    const picTokens = extractPICs(rawPic.replace(/[\r\n/]+/g, ','));
+    const normalizedPic = picTokens[0] || rawPic.trim().toUpperCase();
+    const monthKey = resolvedMonth || currentMonth;
+    if (!monthKey || !normalizedPic) continue;
+
+    const dedupeKey = `${monthKey}|${normalizedPic}|${activity.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    entries.push({
+      month: monthKey,
+      ...(isoDate ? { date: isoDate } : {}),
+      pic: normalizedPic,
+      activity,
+      rowNumber: r,
+    });
+  }
+
+  return entries;
+}
+
 export async function parseExcelWorkbook(
   buffer: ArrayBuffer | Uint8Array,
   options: ExcelImportOptions
@@ -1880,6 +2027,7 @@ export async function parseExcelWorkbook(
   }
 
   const allProjects: Project[] = [];
+  const importedSlaEntries: ImportedSlaEntry[] = [];
   const fixedTypos: FixedDateTypo[] = [];
   const warnings: string[] = [];
   const skippedRows: SkippedImportRow[] = [];
@@ -1897,6 +2045,13 @@ export async function parseExcelWorkbook(
   for (const sheet of workbook.worksheets) {
     if (isIgnoredSheetName(sheet.name)) {
       fallbackSheets.push(sheet);
+    } else if (isDedicatedSlaSheet(sheet)) {
+      const slaRows = parseSlaSheet(sheet, options.defaultYear);
+      importedSlaEntries.push(...slaRows);
+      parsedSheets.push(sheet.name);
+      if (slaRows.length > 0) {
+        detectedColumnsSet.add(`Tab SLA (${slaRows.length} aktivitas)`);
+      }
     } else {
       primarySheets.push(sheet);
     }
@@ -1999,7 +2154,12 @@ export async function parseExcelWorkbook(
   seen.forEach((p) => {
     const fp = normalizeNameFingerprint(p.namaProject);
     // IMP P0 Rule: if same project name appears in both MAIN (MP-) and ADD PROJECT, prioritize MAIN (MP-)
-    if (options.targetSection === 'IMP' && !isImpMainProject(p) && fp.length >= 3) {
+    if (
+      options.targetSection === 'IMP' &&
+      !isImpMainProject(p) &&
+      p.sheetGroup !== 'ADDITIONAL_PANEL_MI' &&
+      fp.length >= 3
+    ) {
       const mainMatch = impMainNameMap.get(`${p.section}|${p.year || ''}|${fp}`);
       if (mainMatch && mainMatch.kodeProject !== p.kodeProject) {
         warnings.push(
@@ -2034,12 +2194,14 @@ export async function parseExcelWorkbook(
     total: deduped.length,
     mainCount: deduped.filter((p) => p.sheetGroup === 'MAIN').length,
     additionalCount: deduped.filter((p) => p.sheetGroup === 'ADDITIONAL').length,
+    panelMiCount: deduped.filter((p) => p.sheetGroup === 'ADDITIONAL_PANEL_MI').length,
     completedCount: deduped.filter((p) => p.status === 'Completed').length,
     onGoingCount: deduped.filter((p) => p.status === 'On-Going').length,
     holdCount: deduped.filter((p) => p.status === 'Hold/Cancel').length,
     overdueCount: deduped.filter((p) => p.status === 'Overdue').length,
     extendRowCount,
     commentCount,
+    slaCount: importedSlaEntries.length,
   };
 
   return {
@@ -2051,6 +2213,7 @@ export async function parseExcelWorkbook(
     detectedColumns: Array.from(detectedColumnsSet),
     skippedRows,
     projects: deduped,
+    slaEntries: importedSlaEntries,
     summary,
     fixedTypos,
     inFileDuplicateCodes,
@@ -2061,6 +2224,7 @@ export async function parseExcelWorkbook(
 export function buildTemplateWorkbook(section: WorkSection, year: string): ExcelJS.Workbook {
   const yy = year.slice(-2);
   const [picMain, picAdd] = SECTION_DEFAULT_PICS[section] || ['YUDI', 'NAUFAL'];
+  const meta = getSectionExcelMetadata(section);
 
   const sampleMain: Project = normalizeProject({
     id: `${section}${yy}-MAIN-01`,
@@ -2068,7 +2232,7 @@ export function buildTemplateWorkbook(section: WorkSection, year: string): Excel
     namaProject: `CONTOH MAIN PROJECT SECTION ${section}`,
     section,
     sheetGroup: 'MAIN',
-    projectGroup: section === 'MTPP' ? 'MTP' : `${section} MAIN`,
+    projectGroup: section === 'MTPP' ? 'MTP' : meta.mainGroupLabel,
     kategori: 'Medium',
     requestBy: 'INTERNAL',
     pic: picMain,
@@ -2096,11 +2260,12 @@ export function buildTemplateWorkbook(section: WorkSection, year: string): Excel
     namaProject: `CONTOH ADDITIONAL PROJECT SECTION ${section}`,
     section,
     sheetGroup: 'ADDITIONAL',
-    projectGroup: section === 'MTPP' ? 'MTADD' : `${section} ADDITIONAL`,
+    projectGroup: section === 'MTPP' ? 'MTADD' : meta.additionalGroupLabel,
     kategori: 'Easy',
     requestBy: 'PROCUREMENT',
     pic: picAdd,
     targetPenyelesaian: `${year}-03-20`,
+    actualCloseDate: `${year}-03-20`,
     year,
     progress: 100,
     status: 'Completed',
@@ -2118,7 +2283,55 @@ export function buildTemplateWorkbook(section: WorkSection, year: string): Excel
     skippedSteps: { 4: true, 5: true, 7: true, 8: true, 10: true, 11: true, 12: true, 13: true },
   });
 
-  return buildTimelineWorkbook([sampleMain, sampleAdd], year, section);
+  const samples: Project[] = [sampleMain, sampleAdd];
+  if (section === 'IMP') {
+    samples.push(
+      normalizeProject({
+        id: `AP/PANEL-MI/01`,
+        kodeProject: `AP/PANEL-MI/01`,
+        namaProject: `CONTOH ADDITIONAL PANEL MENU INNOVATION (MI)`,
+        section: 'IMP',
+        sheetGroup: 'ADDITIONAL_PANEL_MI',
+        projectGroup: 'C. ADDITIONAL PANEL MENU INNOVATION (MI)',
+        kategori: 'Easy',
+        requestBy: 'MI',
+        pic: 'TIARA',
+        targetPenyelesaian: `${year}-04-15`,
+        actualCloseDate: `${year}-04-15`,
+        year,
+        progress: 100,
+        status: 'Completed',
+        delayDays: 0,
+        notes: 'Panel sensori selesai & laporan hasil dikirim ke tim MI',
+        steps: [true, true, false, false, false, false, true, false, false, true, false, false, false, false],
+        targetDates: {
+          0: `${year}-04-01`,
+          1: `${year}-04-03`,
+          6: `${year}-04-10`,
+          9: `${year}-04-15`,
+        },
+        skippedSteps: { 2: true, 3: true, 4: true, 5: true, 7: true, 8: true, 10: true, 11: true, 12: true, 13: true },
+      })
+    );
+  }
+
+  const sampleManualKPIs: Record<string, EmployeeSupportData> = {
+    [picMain]: {
+      [getSupportMonthKey(year, 'Jan')]: {
+        kaizenEntries: [],
+        slaEntries: [
+          {
+            id: 'tpl-sla-1',
+            date: `${year}-01-12`,
+            desc: `Contoh aktivitas dukungan SLA Section ${section}`,
+          },
+        ],
+        docScore: 0,
+      },
+    },
+  };
+
+  return buildTimelineWorkbook(samples, year, section, { manualKPIs: sampleManualKPIs });
 }
 
 /**
@@ -2251,9 +2464,4 @@ async function triggerWorkbookDownload(wb: ExcelJS.Workbook, filename: string): 
 export async function downloadExcelTemplate(section: WorkSection, year: string): Promise<void> {
   const wb = buildTemplateWorkbook(section, year);
   await triggerWorkbookDownload(wb, `TEMPLATE_TIMELINE_SLA_${section}_${year}.xlsx`);
-}
-
-export async function downloadSimpleExcelTemplate(section: WorkSection, year: string): Promise<void> {
-  const wb = buildSimpleTemplateWorkbook(section, year);
-  await triggerWorkbookDownload(wb, `TEMPLATE_SEDERHANA_${section}_${year}.xlsx`);
 }

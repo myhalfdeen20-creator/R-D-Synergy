@@ -11,12 +11,23 @@ import {
   Calendar,
   FileSpreadsheet,
   CheckCircle2,
+  Check,
   AlertCircle,
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
 } from 'lucide-react';
-import { Project, SLA_STEPS, Section, Status, UserAccount, UserPermissions, WorkSection } from '../types';
+import {
+  ImportedSlaEntry,
+  Project,
+  ProjectSheetGroup,
+  SLA_STEPS,
+  Section,
+  Status,
+  UserAccount,
+  UserPermissions,
+  WorkSection,
+} from '../types';
 import {
   applyTargetDateChange,
   cn,
@@ -25,7 +36,7 @@ import {
   getEffectiveProjectStatus,
   recalculateProjectMetrics,
 } from '../utils';
-import { isProjectExtended } from '../utils/dashboardAnalytics';
+import { classifySheetGroup, isProjectExtended } from '../utils/dashboardAnalytics';
 import { InlineEditCell, isInlineCellEditing } from '../utils/layoutHelpers';
 import {
   ProjectSortKey,
@@ -46,6 +57,8 @@ import { ExcelImportModal } from './ExcelImportModal';
 import { GanttChart } from './GanttChart';
 import { ExportDropdown } from './ExportDropdown';
 import { ExcelImportMode } from '../excelImport';
+import { useFeedback } from './FeedbackProvider';
+import { shouldCommitInlineDate } from '../timelineUxHelpers';
 
 interface InlineDateEditorProps {
   value: string;
@@ -55,41 +68,81 @@ interface InlineDateEditorProps {
 }
 
 function InlineDateEditor({ value, ariaLabel, onCommit, onClose }: InlineDateEditorProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const doneRef = useRef(false);
+  const [draftValue, setDraftValue] = useState(value);
 
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
     el.focus();
-    try {
-      el.showPicker?.();
-    } catch {
-      // Some browsers restrict showPicker outside direct user gesture; focus alone still works
-    }
   }, []);
 
+  const commitAndClose = () => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    if (shouldCommitInlineDate(value, draftValue)) {
+      onCommit(draftValue);
+    }
+    onClose();
+  };
+
+  const cancelAndClose = () => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    onClose();
+  };
+
   return (
-    <input
-      ref={inputRef}
-      type="date"
-      aria-label={ariaLabel}
-      defaultValue={value}
+    <div
+      ref={containerRef}
       onClick={(e) => e.stopPropagation()}
-      onChange={(e) => {
-        if (e.target.value) {
-          onCommit(e.target.value);
-        }
-        onClose();
-      }}
-      onBlur={onClose}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          onClose();
+      onBlur={(e) => {
+        if (!containerRef.current?.contains(e.relatedTarget as Node)) {
+          commitAndClose();
         }
       }}
-      className="w-[116px] px-1.5 py-0.5 rounded-md border border-[#D9232E] bg-white text-[11px] font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20"
-    />
+      className="inline-flex items-center gap-1"
+    >
+      <input
+        ref={inputRef}
+        type="date"
+        aria-label={ariaLabel}
+        value={draftValue}
+        onChange={(e) => setDraftValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitAndClose();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            cancelAndClose();
+          }
+        }}
+        className="w-[116px] px-1.5 py-0.5 rounded-md border border-[#D9232E] bg-white text-[11px] font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20"
+      />
+      <button
+        type="button"
+        aria-label="Simpan perubahan tanggal"
+        title="Simpan tanggal (Enter)"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={commitAndClose}
+        className="w-5 h-5 inline-flex items-center justify-center rounded bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shrink-0"
+      >
+        <Check className="w-3 h-3" />
+      </button>
+      <button
+        type="button"
+        aria-label="Batal ubah tanggal"
+        title="Batal (Esc)"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={cancelAndClose}
+        className="w-5 h-5 inline-flex items-center justify-center rounded bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer shrink-0"
+      >
+        <X className="w-3 h-3" />
+      </button>
+    </div>
   );
 }
 
@@ -110,8 +163,17 @@ interface ProjectTrackerProps {
       section: WorkSection;
       year: string;
       linkToExistingMap?: Record<string, string>;
+      deleteExistingIds?: string[];
+      slaEntries?: ImportedSlaEntry[];
     }
-  ) => Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }>;
+  ) => Promise<{
+    added: number;
+    updated: number;
+    total: number;
+    removedGhostCount?: number;
+    removedCount?: number;
+    slaSyncedCount?: number;
+  }>;
   onValidateDuplicateCode?: (
     kodeProject: string,
     section: Section,
@@ -148,6 +210,9 @@ function groupProjectsDynamically(projects: Project[]): ProjectGroup[] {
   const mtppMtAdd: Project[] = [];
   const mtppPackAdd: Project[] = [];
   const mtppNutFacts: Project[] = [];
+  const impMain: Project[] = [];
+  const impAdditional: Project[] = [];
+  const impPanelMi: Project[] = [];
   const otherSections = new Map<string, Project[]>();
 
   projects.forEach((p) => {
@@ -159,6 +224,11 @@ function groupProjectsDynamically(projects: Project[]): ProjectGroup[] {
       else if ((code.includes('-PACK-') && !code.includes('PACKADD')) || p.projectGroup === 'PACK')
         mtppPackMain.push(p);
       else mtppMain.push(p);
+    } else if (p.section === 'IMP') {
+      const sg = classifySheetGroup(p);
+      if (sg === 'ADDITIONAL_PANEL_MI') impPanelMi.push(p);
+      else if (sg === 'ADDITIONAL') impAdditional.push(p);
+      else impMain.push(p);
     } else {
       const groupName = `Section ${p.section}`;
       const existing = otherSections.get(groupName) || [];
@@ -173,6 +243,12 @@ function groupProjectsDynamically(projects: Project[]): ProjectGroup[] {
     .forEach(([name, list]) => {
       if (list.length > 0) groups.push({ name, projects: list });
     });
+
+  if (impMain.length > 0) groups.push({ name: 'IMP — Main Project', projects: impMain });
+  if (impAdditional.length > 0)
+    groups.push({ name: 'IMP — Additional Project', projects: impAdditional });
+  if (impPanelMi.length > 0)
+    groups.push({ name: 'IMP — Additional Panel MI', projects: impPanelMi });
 
   if (mtppMain.length > 0) groups.push({ name: 'MTPP — Machine Tools Main', projects: mtppMain });
   if (mtppPackMain.length > 0)
@@ -214,6 +290,7 @@ export function ProjectTracker({
   onConsumeInitialProject,
   teamUsers,
 }: ProjectTrackerProps) {
+  const { showToast, confirm } = useFeedback();
   const isDesktop = useIsDesktop();
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
@@ -230,6 +307,7 @@ export function ProjectTracker({
   const [statusFilter, setStatusFilter] = useState('');
   const [picFilter, setPicFilter] = useState(initialPicFilter);
   const [kategoriFilter, setKategoriFilter] = useState('');
+  const [sheetGroupFilter, setSheetGroupFilter] = useState<'' | ProjectSheetGroup>('');
   const [sortState, setSortState] = useState<ProjectSortState | null>(null);
 
   useEffect(() => {
@@ -270,14 +348,28 @@ export function ProjectTracker({
     setExpandedGroups((prev) => ({ ...prev, [groupName]: !(prev[groupName] ?? true) }));
   };
 
+  const hasPanelMiProjects = useMemo(
+    () =>
+      currentSection === 'IMP' ||
+      projects.some((p) => classifySheetGroup(p) === 'ADDITIONAL_PANEL_MI'),
+    [currentSection, projects]
+  );
+
+  useEffect(() => {
+    if (sheetGroupFilter === 'ADDITIONAL_PANEL_MI' && !hasPanelMiProjects) {
+      setSheetGroupFilter('');
+    }
+  }, [sheetGroupFilter, hasPanelMiProjects]);
+
   const filteredProjects = useMemo(() => {
     return projects.filter((p) => {
       if (statusFilter && getEffectiveProjectStatus(p) !== statusFilter) return false;
       if (picFilter && !extractPICs(p.pic).includes(picFilter)) return false;
       if (kategoriFilter && p.kategori !== kategoriFilter) return false;
+      if (sheetGroupFilter && classifySheetGroup(p) !== sheetGroupFilter) return false;
       return true;
     });
-  }, [projects, statusFilter, picFilter, kategoriFilter]);
+  }, [projects, statusFilter, picFilter, kategoriFilter, sheetGroupFilter]);
 
   useEffect(() => {
     onFilteredProjectsChange?.(filteredProjects);
@@ -444,6 +536,12 @@ export function ProjectTracker({
                     ? 'Belum Isi Benefit/Sensoric'
                     : dashboardFilter === 'Needs Attention'
                     ? 'Perlu Perhatian Aktif'
+                    : dashboardFilter === 'MAIN'
+                    ? 'Main Project'
+                    : dashboardFilter === 'ADDITIONAL'
+                    ? 'Additional Project'
+                    : dashboardFilter === 'ADDITIONAL_PANEL_MI'
+                    ? 'Additional Panel MI'
                     : dashboardFilter}
                 </span>
                 {onClearFilter && (
@@ -651,13 +749,33 @@ export function ProjectTracker({
             <option value="Medium">Medium</option>
             <option value="Easy">Easy</option>
           </select>
-          {(statusFilter || picFilter || kategoriFilter || searchTerm.trim()) && (
+          <select
+            aria-label="Filter Kelompok Project"
+            data-testid="tracker-sheetgroup-filter"
+            className={cn(
+              'px-2.5 py-1.5 border rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] cursor-pointer transition-colors',
+              sheetGroupFilter
+                ? 'border-[#FECACA] text-[#B91C26] bg-[#FEF2F2] font-semibold'
+                : 'border-slate-200/80 text-slate-600 hover:text-slate-900 bg-white'
+            )}
+            value={sheetGroupFilter}
+            onChange={(e) => setSheetGroupFilter(e.target.value as '' | ProjectSheetGroup)}
+          >
+            <option value="">Semua Kelompok</option>
+            <option value="MAIN">Main Project</option>
+            <option value="ADDITIONAL">Additional Project</option>
+            {hasPanelMiProjects && (
+              <option value="ADDITIONAL_PANEL_MI">Additional Panel MI</option>
+            )}
+          </select>
+          {(statusFilter || picFilter || kategoriFilter || sheetGroupFilter || searchTerm.trim()) && (
             <button
               type="button"
               onClick={() => {
                 setStatusFilter('');
                 setPicFilter('');
                 setKategoriFilter('');
+                setSheetGroupFilter('');
                 onClearSearch?.();
               }}
               className="text-xs font-medium text-[#D9232E] hover:text-[#B91C26] px-2 py-1 cursor-pointer"
@@ -817,6 +935,14 @@ export function ProjectTracker({
                                     ·
                                   </span>
                                   <span>{project.kategori}</span>
+                                  {classifySheetGroup(project) === 'ADDITIONAL_PANEL_MI' && (
+                                    <>
+                                      <span aria-hidden="true" className="text-slate-300">
+                                        ·
+                                      </span>
+                                      <span className="text-violet-700 font-semibold">Panel MI</span>
+                                    </>
+                                  )}
                                   {isExtended && (
                                     <>
                                       <span aria-hidden="true" className="text-slate-300">
@@ -1047,11 +1173,18 @@ export function ProjectTracker({
                                         <span className="font-semibold text-[12px] text-slate-800 group-hover:text-[#D9232E] transition-colors leading-snug line-clamp-2">
                                           {project.namaProject}
                                         </span>
-                                        {isExtended && (
-                                          <span className="text-[10px] font-semibold text-amber-600">
-                                            Extend Process
-                                          </span>
-                                        )}
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          {classifySheetGroup(project) === 'ADDITIONAL_PANEL_MI' && (
+                                            <span className="inline-block px-1.5 py-0 rounded text-[9.5px] font-semibold bg-violet-50 text-violet-700 border border-violet-200/80">
+                                              Additional Panel MI
+                                            </span>
+                                          )}
+                                          {isExtended && (
+                                            <span className="text-[10px] font-semibold text-amber-600">
+                                              Extend Process
+                                            </span>
+                                          )}
+                                        </div>
                                       </div>
                                     </td>
 
@@ -1145,9 +1278,15 @@ export function ProjectTracker({
                                               project,
                                               nextDate
                                             );
-                                            void Promise.resolve(onUpdateProject(recalculated)).catch(
-                                              () => {}
-                                            );
+                                            void Promise.resolve(onUpdateProject(recalculated))
+                                              .then(() => {
+                                                showToast({
+                                                  tone: 'success',
+                                                  title: 'Target tanggal berhasil diperbarui',
+                                                  description: `${project.kodeProject} — ${project.namaProject}`,
+                                                });
+                                              })
+                                              .catch(() => {});
                                           }}
                                           onClose={() => setEditingCell(null)}
                                         />
@@ -1245,9 +1384,38 @@ export function ProjectTracker({
                                                 setEditingCell(null);
                                               }
                                             }}
-                                            onChange={(e) => {
+                                            onChange={async (e) => {
                                               const nextStatus = e.target.value as Status;
                                               setEditingCell(null);
+                                              if (nextStatus === effectiveStatus) return;
+
+                                              if (nextStatus === 'Hold/Cancel') {
+                                                const ok = await confirm({
+                                                  tone: 'warning',
+                                                  title: 'Ubah Project ke Hold/Cancel?',
+                                                  description:
+                                                    'Proyek ini akan ditandai sebagai Hold/Cancel dan dikeluarkan dari perhitungan proyek aktif & KPI. Anda tetap dapat mengaktifkannya kembali nanti.',
+                                                  detail: `${project.kodeProject} — ${project.namaProject}`,
+                                                  confirmLabel: 'Ya, Ubah ke Hold/Cancel',
+                                                  cancelLabel: 'Batal',
+                                                });
+                                                if (!ok) return;
+                                              } else if (
+                                                nextStatus === 'Completed' &&
+                                                effectiveStatus !== 'Completed'
+                                              ) {
+                                                const ok = await confirm({
+                                                  tone: 'warning',
+                                                  title: 'Tandai Project Selesai (Closed)?',
+                                                  description:
+                                                    'Mengubah status langsung ke Closed akan menandai seluruh tahap SLA aktif menjadi selesai (100%). Pastikan seluruh tahap benar-benar telah selesai.',
+                                                  detail: `${project.kodeProject} — ${project.namaProject}`,
+                                                  confirmLabel: 'Ya, Tandai Closed',
+                                                  cancelLabel: 'Batal',
+                                                });
+                                                if (!ok) return;
+                                              }
+
                                               const updated = recalculateProjectMetrics(
                                                 project,
                                                 nextStatus
@@ -1265,9 +1433,15 @@ export function ProjectTracker({
                                                 return;
                                               }
                                               setStatusFeedback(null);
-                                              void Promise.resolve(onUpdateProject(updated)).catch(
-                                                () => {}
-                                              );
+                                              void Promise.resolve(onUpdateProject(updated))
+                                                .then(() => {
+                                                  showToast({
+                                                    tone: 'success',
+                                                    title: `Status diubah ke ${nextStatus === 'Completed' ? 'Closed' : nextStatus}`,
+                                                    description: `${project.kodeProject} — ${project.namaProject}`,
+                                                  });
+                                                })
+                                                .catch(() => {});
                                             }}
                                             className={cn(
                                               'px-1.5 py-1 rounded-md text-[10.5px] font-semibold w-[98px] cursor-pointer border transition-colors focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20',
@@ -1306,17 +1480,48 @@ export function ProjectTracker({
                                         )}
                                         <button
                                           type="button"
-                                          onClick={() => {
+                                          data-testid={`hold-toggle-${project.id}`}
+                                          onClick={async () => {
                                             setEditingCell(null);
+                                            const isCurrentlyHold = project.status === 'Hold/Cancel';
+                                            const ok = await confirm(
+                                              isCurrentlyHold
+                                                ? {
+                                                    tone: 'primary',
+                                                    title: 'Aktifkan Kembali Project?',
+                                                    description:
+                                                      'Status proyek akan dikembalikan mengikuti progress tahap SLA aktual dan masuk kembali ke perhitungan aktif.',
+                                                    detail: `${project.kodeProject} — ${project.namaProject}`,
+                                                    confirmLabel: 'Ya, Aktifkan Kembali',
+                                                    cancelLabel: 'Batal',
+                                                  }
+                                                : {
+                                                    tone: 'warning',
+                                                    title: 'Ubah Project ke Hold/Cancel?',
+                                                    description:
+                                                      'Proyek ini akan ditandai sebagai Hold/Cancel dan dikeluarkan dari perhitungan proyek aktif & KPI. Anda tetap dapat mengaktifkannya kembali nanti.',
+                                                    detail: `${project.kodeProject} — ${project.namaProject}`,
+                                                    confirmLabel: 'Ya, Ubah ke Hold/Cancel',
+                                                    cancelLabel: 'Batal',
+                                                  }
+                                            );
+                                            if (!ok) return;
+
                                             const updated = recalculateProjectMetrics(
                                               project,
-                                              project.status === 'Hold/Cancel'
-                                                ? 'Recalculate'
-                                                : 'Hold/Cancel'
+                                              isCurrentlyHold ? 'Recalculate' : 'Hold/Cancel'
                                             );
-                                            void Promise.resolve(onUpdateProject(updated)).catch(
-                                              () => {}
-                                            );
+                                            void Promise.resolve(onUpdateProject(updated))
+                                              .then(() => {
+                                                showToast({
+                                                  tone: 'success',
+                                                  title: isCurrentlyHold
+                                                    ? 'Project berhasil diaktifkan kembali'
+                                                    : 'Project diubah ke Hold/Cancel',
+                                                  description: `${project.kodeProject} — ${project.namaProject}`,
+                                                });
+                                              })
+                                              .catch(() => {});
                                           }}
                                           aria-label={
                                             project.status === 'Hold/Cancel'
@@ -1371,6 +1576,7 @@ export function ProjectTracker({
                     {(statusFilter ||
                       picFilter ||
                       kategoriFilter ||
+                      sheetGroupFilter ||
                       dashboardFilter ||
                       searchTerm.trim()) && (
                       <button
@@ -1379,6 +1585,7 @@ export function ProjectTracker({
                           setStatusFilter('');
                           setPicFilter('');
                           setKategoriFilter('');
+                          setSheetGroupFilter('');
                           onClearFilter?.();
                           onClearSearch?.();
                         }}
@@ -1433,6 +1640,11 @@ export function ProjectTracker({
         onSave={async (newProject) => {
           await onAddProject(newProject);
           setIsNewProjectModalOpen(false);
+          showToast({
+            tone: 'success',
+            title: 'Project baru berhasil ditambahkan',
+            description: `${newProject.kodeProject} — ${newProject.namaProject}`,
+          });
         }}
       />
 
@@ -1451,9 +1663,21 @@ export function ProjectTracker({
               res.removedGhostCount && res.removedGhostCount > 0
                 ? `, ${res.removedGhostCount} duplikat IPP lama diserap otomatis`
                 : '';
-            setImportNotice(
-              `Import Excel berhasil untuk Section ${options.section} (${options.year}): ${res.added} baru, ${res.updated} diperbarui${ghostNote}.`
-            );
+            const removedNote =
+              res.removedCount && res.removedCount > 0
+                ? `, ${res.removedCount} proyek lama dihapus`
+                : '';
+            const slaNote =
+              res.slaSyncedCount && res.slaSyncedCount > 0
+                ? `, ${res.slaSyncedCount} aktivitas SLA disinkronkan`
+                : '';
+            const msg = `Section ${options.section} (${options.year}): ${res.added} baru, ${res.updated} diperbarui${removedNote}${ghostNote}${slaNote}.`;
+            setImportNotice(`Import Excel berhasil untuk ${msg}`);
+            showToast({
+              tone: 'success',
+              title: 'Import Excel berhasil',
+              description: msg,
+            });
             return res;
           }}
         />

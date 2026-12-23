@@ -1,6 +1,7 @@
 import {
   EmployeeSupportData,
   Project,
+  ProjectSheetGroup,
   SLA_STEPS,
   Section,
   UserAccount,
@@ -24,8 +25,9 @@ import {
 } from '../utils';
 export { getEffectiveProjectStatus };
 import { WORK_SECTIONS, getUserByPicKey, isUserActive } from '../auth/users';
+import { buildUnifiedEmployeeMonthlyKPI } from './unifiedKpi';
 
-export type DashboardScopeFilter = 'ALL' | 'MAIN' | 'ADDITIONAL';
+export type DashboardScopeFilter = 'ALL' | 'MAIN' | 'ADDITIONAL' | 'ADDITIONAL_PANEL_MI';
 export type DashboardPeriodFilter =
   | 'FULL_YEAR'
   | 'Q1'
@@ -36,12 +38,23 @@ export type DashboardPeriodFilter =
 export type KPITrendMode = 'cumulative' | 'monthly';
 export type WatchlistCategory = 'overdue' | 'dueSoon' | 'extended' | 'unassignedOrNoTarget';
 
-export function classifySheetGroup(project: Project): 'MAIN' | 'ADDITIONAL' {
-  if (project.sheetGroup === 'MAIN' || project.sheetGroup === 'ADDITIONAL') {
+export function classifySheetGroup(project: Project): ProjectSheetGroup {
+  if (
+    project.sheetGroup === 'MAIN' ||
+    project.sheetGroup === 'ADDITIONAL' ||
+    project.sheetGroup === 'ADDITIONAL_PANEL_MI'
+  ) {
     return project.sheetGroup;
   }
   const code = (project.kodeProject || '').toUpperCase();
   const grp = (project.projectGroup || '').toUpperCase();
+  if (
+    /PANEL[-_\s/]*MI/i.test(code) ||
+    /PANEL\s*(?:MENU\s*INNOVATION|MI)/i.test(grp) ||
+    grp === 'ADDITIONAL_PANEL_MI'
+  ) {
+    return 'ADDITIONAL_PANEL_MI';
+  }
   if (
     grp === 'MTADD' ||
     grp === 'PACKADD' ||
@@ -49,7 +62,8 @@ export function classifySheetGroup(project: Project): 'MAIN' | 'ADDITIONAL' {
     code.includes('MTADD') ||
     code.includes('PACKADD') ||
     code.includes('NUTFACTS') ||
-    code.includes('ADD')
+    code.includes('ADD') ||
+    /^AP\//i.test(code)
   ) {
     return 'ADDITIONAL';
   }
@@ -391,7 +405,8 @@ export function buildKPITrendSeries(
   activePICs: string[],
   mode: KPITrendMode,
   referenceDate: Date = new Date(),
-  period: DashboardPeriodFilter = 'FULL_YEAR'
+  period: DashboardPeriodFilter = 'FULL_YEAR',
+  teamUsers: UserAccount[] = []
 ): { points: KPITrendPoint[]; cutoffMonthIndex: number; latestScore: number } {
   const { startMonth, endMonth } = getPeriodMonthBounds(period, referenceDate);
   const rawCutoff = resolveTrendCutoffMonthIndex(
@@ -414,23 +429,19 @@ export function buildKPITrendSeries(
     const monthly: number[] = Array(12).fill(0);
     const cumulative: number[] = Array(12).fill(0);
 
-    if (mode === 'monthly') {
-      for (let idx = startMonth; idx <= effectiveCutoff; idx++) {
-        const month = MONTHS[idx];
-        const supportData = getMonthSupportData(manualKPIs, pic, selectedYear, month);
-        monthly[idx] = calculateEmployeeKPI(projects, pic, supportData, month, selectedYear).totalScore;
-      }
-    } else if (windowMonths.length > 0) {
-      const cumRecord = buildCumulativeMonthlyKPI(
+    if (windowMonths.length > 0) {
+      const unified = buildUnifiedEmployeeMonthlyKPI({
         projects,
-        pic,
+        picKey: pic,
         manualKPIs,
         selectedYear,
-        windowMonths
-      );
+        teamUsers,
+        monthsList: windowMonths,
+      });
       for (let idx = startMonth; idx <= effectiveCutoff; idx++) {
         const month = MONTHS[idx];
-        cumulative[idx] = cumRecord[month]?.totalScoreNum ?? 0;
+        monthly[idx] = unified.monthlyTotalByMonth[month] ?? 0;
+        cumulative[idx] = unified.cumulativeTotalByMonth[month] ?? 0;
       }
     }
 
@@ -558,17 +569,24 @@ export function buildTeamWorkloadMatrix(
         ? 'Normal'
         : 'Ringan';
 
-    // Period-scoped cumulative KPI through effectiveEndMonth (1:1 synced with Performance KPI & IPP Excel)
+    // Period-scoped cumulative KPI through effectiveEndMonth (1:1 synced with Performance KPI & IPP Excel across all 6 role/section engines + KPI Snapshots)
     const elapsedMonths =
       effectiveEndMonth >= startMonth ? MONTHS.slice(startMonth, effectiveEndMonth + 1) : [];
     const lastElapsedMonth = elapsedMonths[elapsedMonths.length - 1];
-    const cumRecord =
+    const unified =
       elapsedMonths.length > 0
-        ? buildCumulativeMonthlyKPI(projects, picKey, manualKPIs, selectedYear, elapsedMonths)
+        ? buildUnifiedEmployeeMonthlyKPI({
+            projects,
+            picKey,
+            manualKPIs,
+            selectedYear,
+            teamUsers,
+            monthsList: elapsedMonths,
+          })
         : null;
     const kpiYtd =
-      lastElapsedMonth && cumRecord?.[lastElapsedMonth]
-        ? Number(cumRecord[lastElapsedMonth].totalScoreNum.toFixed(1))
+      lastElapsedMonth && unified
+        ? Number((unified.cumulativeTotalByMonth[lastElapsedMonth] ?? 0).toFixed(1))
         : 0;
 
     const section =
@@ -887,15 +905,17 @@ export interface RequesterSummary {
 
 export interface ProjectGroupSummary {
   group: string;
-  sheet: 'MAIN' | 'ADDITIONAL';
+  sheet: ProjectSheetGroup;
   count: number;
 }
 
 export interface PortfolioMixResult {
   mainCount: number;
   additionalCount: number;
+  panelMiCount: number;
   mainPct: number;
   additionalPct: number;
+  panelMiPct: number;
   groupBreakdown: ProjectGroupSummary[];
   topRequesters: RequesterSummary[];
 }
@@ -903,15 +923,23 @@ export interface PortfolioMixResult {
 export function buildPortfolioMixAndRequesters(projects: Project[]): PortfolioMixResult {
   let mainCount = 0;
   let additionalCount = 0;
-  const groupMap = new Map<string, { sheet: 'MAIN' | 'ADDITIONAL'; count: number }>();
+  let panelMiCount = 0;
+  const groupMap = new Map<string, { sheet: ProjectSheetGroup; count: number }>();
   const requesterMap = new Map<string, { total: number; active: number; completed: number }>();
 
   projects.forEach((p) => {
     const sheet = classifySheetGroup(p);
     if (sheet === 'MAIN') mainCount += 1;
+    else if (sheet === 'ADDITIONAL_PANEL_MI') panelMiCount += 1;
     else additionalCount += 1;
 
-    const groupKey = (p.projectGroup || (sheet === 'MAIN' ? 'MAIN' : 'ADDITIONAL')).trim().toUpperCase();
+    const fallbackGroup =
+      sheet === 'MAIN'
+        ? 'MAIN'
+        : sheet === 'ADDITIONAL_PANEL_MI'
+        ? 'ADDITIONAL PANEL MI'
+        : 'ADDITIONAL';
+    const groupKey = (p.projectGroup || fallbackGroup).trim().toUpperCase();
     const prevGroup = groupMap.get(groupKey);
     if (prevGroup) {
       prevGroup.count += 1;
@@ -947,8 +975,10 @@ export function buildPortfolioMixAndRequesters(projects: Project[]): PortfolioMi
   return {
     mainCount,
     additionalCount,
+    panelMiCount,
     mainPct: total > 0 ? Number(((mainCount / total) * 100).toFixed(1)) : 0,
     additionalPct: total > 0 ? Number(((additionalCount / total) * 100).toFixed(1)) : 0,
+    panelMiPct: total > 0 ? Number(((panelMiCount / total) * 100).toFixed(1)) : 0,
     groupBreakdown,
     topRequesters,
   };
@@ -1039,7 +1069,24 @@ export function buildKPIGovernanceAudit(
 
     const behaviorVals = Object.values(support?.behavior || {});
     const missingBehavior = behaviorVals.length === 0 || behaviorVals.every((v) => !v || v <= 0);
-    const missingDocScore = !support || (support.docScore || 0) <= 0;
+    const hasSpecializedDoc =
+      Boolean(support?.sectionHead?.docScoreOverride && support.sectionHead.docScoreOverride > 0) ||
+      Boolean(
+        support?.impStaff &&
+          ((support.impStaff.docAuditScore !== null && support.impStaff.docAuditScore !== undefined) ||
+            (support.impStaff.reportAccuracyEntries?.length ?? 0) > 0)
+      ) ||
+      Boolean(
+        support?.rtlStaff &&
+          (Boolean(support.rtlStaff.auditEntry) ||
+            Object.keys(support.rtlStaff.projectOverrides || {}).length > 0)
+      ) ||
+      Boolean(
+        support?.nplStaff &&
+          ((support.nplStaff.docAudits?.length ?? 0) > 0 ||
+            (support.nplStaff.reportDocs?.length ?? 0) > 0)
+      );
+    const missingDocScore = (!support || (support.docScore || 0) <= 0) && !hasSpecializedDoc;
     const missingKaizen =
       !support || !(support.kaizenEntries || []).some((e) => e && e.desc.trim().length > 0);
     const missingSla =
@@ -1058,55 +1105,185 @@ export function buildKPIGovernanceAudit(
     }
   });
 
-  // Compute weakest KPI components across active projects + reference month support
-  const evaluableProjects = projects.filter((p) => getEffectiveProjectStatus(p) !== 'Hold/Cancel');
-  const projectKpis = evaluableProjects.map((p) => getProjectKPI(p));
-  const avgProj = (key: keyof ReturnType<typeof getProjectKPI>) =>
-    projectKpis.length > 0
-      ? Math.round(projectKpis.reduce((sum, item) => sum + item[key], 0) / projectKpis.length)
-      : 0;
+  // Compute weakest KPI components using each active PIC's true role/section KPI engine + KPI Snapshots
+  const elapsedMonths = MONTHS.slice(startMonth, referenceMonthIndex + 1);
+  const componentMap = new Map<
+    string,
+    { key: string; label: string; category: KPIComponentHealth['category']; sum: number; count: number }
+  >();
 
-  let docSum = 0;
-  let behaviorSum = 0;
-  let kaizenSum = 0;
-  activePICs.forEach((pic) => {
-    const support = getMonthSupportData(manualKPIs, pic, selectedYear, referenceMonthName);
-    docSum += Math.max(0, Math.min(100, support?.docScore || 0));
-    const b = support?.behavior;
-    const bAvg = b ? (b.resp + b.pos + b.exc + b.compas + b.team) / 5 : 0;
-    behaviorSum += bAvg;
-    const hasKaizen = (support?.kaizenEntries || []).some((e) => e && e.desc.trim().length > 0);
-    kaizenSum += hasKaizen ? 100 : 0;
-  });
+  const normalizeComponentBucket = (
+    rowKey: string,
+    rowLabel: string,
+    rowCategory: KPIComponentHealth['category'],
+    isMixedProfiles: boolean
+  ): { key: string; label: string; category: KPIComponentHealth['category'] } => {
+    if (rowCategory === 'Behavior') {
+      return {
+        key: 'behavior',
+        label: `Behavior Review (${referenceMonthName})`,
+        category: 'Behavior',
+      };
+    }
+    if (!isMixedProfiles) {
+      const cleanLabel = rowLabel.replace(/^[a-z0-9]+\.\s*/i, '').trim();
+      return {
+        key: rowKey,
+        label:
+          rowCategory === 'Support'
+            ? `${cleanLabel} (${referenceMonthName})`
+            : cleanLabel,
+        category: rowCategory,
+      };
+    }
+    // Cross-section/multi-role canonical grouping so BOD All-Sections audit stays clean and comparable
+    const lower = rowKey.toLowerCase();
+    if (lower.includes('timeline')) {
+      return { key: 'timeline', label: 'Timeline Accuracy', category: 'Project' };
+    }
+    if (lower.includes('benefit') || lower.includes('acceptance') || lower === 'formquality') {
+      return { key: 'benefit', label: 'Benefit / Kualitas Produk', category: 'Project' };
+    }
+    if (lower.includes('sensor')) {
+      return { key: 'sensoric', label: 'Sensoric Test / Analisis', category: 'Project' };
+    }
+    if (lower.includes('speed') || lower === 'formrep') {
+      return { key: 'speed', label: 'Speed / Efisiensi', category: 'Project' };
+    }
+    if (lower.includes('comp') || lower.includes('compliance')) {
+      return { key: 'comp', label: 'Sistem Compliance (SLA)', category: 'Project' };
+    }
+    if (lower.includes('basic') || lower.includes('report')) {
+      return { key: 'basic', label: 'Basic Principle / Akurasi Laporan', category: 'Project' };
+    }
+    if (lower.includes('prod') || lower.includes('closedproject')) {
+      return { key: 'prod', label: 'Productivity Level', category: 'Project' };
+    }
+    if (lower.includes('doc')) {
+      return { key: 'doc', label: `Documentation (${referenceMonthName})`, category: 'Support' };
+    }
+    if (lower.includes('imp') || lower.includes('kaizen')) {
+      return { key: 'imp', label: `Kaizen / Improvement (${referenceMonthName})`, category: 'Support' };
+    }
+    if (lower === 'sla') {
+      return { key: 'sla', label: `SLA Support (${referenceMonthName})`, category: 'Support' };
+    }
+    const cleanLabel = rowLabel.replace(/^[a-z0-9]+\.\s*/i, '').trim();
+    return { key: rowKey, label: cleanLabel, category: rowCategory };
+  };
 
-  const picDivisor = activePICs.length || 1;
+  const unifiedResults = activePICs.map((pic) =>
+    buildUnifiedEmployeeMonthlyKPI({
+      projects,
+      picKey: pic,
+      manualKPIs,
+      selectedYear,
+      teamUsers,
+      monthsList: elapsedMonths.length > 0 ? elapsedMonths : [referenceMonthName],
+    })
+  );
+  const distinctProfiles = new Set(unifiedResults.map((r) => r.profile));
+  const isMixedProfiles = distinctProfiles.size > 1;
+  const allMtppDefault = distinctProfiles.size === 1 && distinctProfiles.has('mtpp-staff');
 
-  const weakestComponents: KPIComponentHealth[] = [
-    { key: 'timeline', label: 'Timeline Accuracy', avgAch: avgProj('timeline'), category: 'Project' },
-    { key: 'benefit', label: 'Benefit Result', avgAch: avgProj('benefit'), category: 'Project' },
-    { key: 'sensoric', label: 'Sensoric Test', avgAch: avgProj('sensoric'), category: 'Project' },
-    { key: 'speed', label: 'Speed (No Delay)', avgAch: avgProj('speed'), category: 'Project' },
-    { key: 'comp', label: 'SLA Compliance', avgAch: avgProj('comp'), category: 'Project' },
-    { key: 'basic', label: 'Basic Principle (<2 Rev)', avgAch: avgProj('basic'), category: 'Project' },
-    {
-      key: 'doc',
-      label: `Documentation (${referenceMonthName})`,
-      avgAch: activePICs.length > 0 ? Math.round(docSum / picDivisor) : 0,
-      category: 'Support',
-    },
-    {
-      key: 'imp',
-      label: `Kaizen / Improvement (${referenceMonthName})`,
-      avgAch: activePICs.length > 0 ? Math.round(kaizenSum / picDivisor) : 0,
-      category: 'Support',
-    },
-    {
-      key: 'behavior',
-      label: `Behavior Review (${referenceMonthName})`,
-      avgAch: activePICs.length > 0 ? Math.round(behaviorSum / picDivisor) : 0,
-      category: 'Behavior',
-    },
-  ];
+  if (unifiedResults.length > 0 && !allMtppDefault) {
+    unifiedResults.forEach((unified) => {
+      let behaviorSum = 0;
+      let behaviorCount = 0;
+      unified.rows.forEach((row) => {
+        const cell = row.months[referenceMonthName];
+        if (row.category === 'Behavior') {
+          behaviorSum += cell?.achPct ?? 0;
+          behaviorCount += 1;
+          return;
+        }
+        const bucket = normalizeComponentBucket(row.key, row.label, row.category, isMixedProfiles);
+        const existing = componentMap.get(bucket.key) || {
+          ...bucket,
+          sum: 0,
+          count: 0,
+        };
+        existing.sum += cell?.achPct ?? 0;
+        existing.count += 1;
+        componentMap.set(bucket.key, existing);
+      });
+
+      const bBucket = componentMap.get('behavior') || {
+        key: 'behavior',
+        label: `Behavior Review (${referenceMonthName})`,
+        category: 'Behavior' as const,
+        sum: 0,
+        count: 0,
+      };
+      bBucket.sum += behaviorCount > 0 ? behaviorSum / behaviorCount : 0;
+      bBucket.count += 1;
+      componentMap.set('behavior', bBucket);
+    });
+  }
+
+  let weakestComponents: KPIComponentHealth[];
+  if (componentMap.size > 0) {
+    weakestComponents = Array.from(componentMap.values()).map((entry) => ({
+      key: entry.key,
+      label: entry.label,
+      avgAch: entry.count > 0 ? Math.round(entry.sum / entry.count) : 0,
+      category: entry.category,
+    }));
+  } else {
+    // MTPP / default or empty-PIC fallback (uses effective snapshot projects if active)
+    const effectiveProjectsPool =
+      unifiedResults.length === 1 ? unifiedResults[0].effectiveProjects : projects;
+    const evaluableProjects = effectiveProjectsPool.filter(
+      (p) => getEffectiveProjectStatus(p) !== 'Hold/Cancel'
+    );
+    const projectKpis = evaluableProjects.map((p) => getProjectKPI(p));
+    const avgProj = (key: keyof ReturnType<typeof getProjectKPI>) =>
+      projectKpis.length > 0
+        ? Math.round(projectKpis.reduce((sum, item) => sum + item[key], 0) / projectKpis.length)
+        : 0;
+
+    let docSum = 0;
+    let behaviorSum = 0;
+    let kaizenSum = 0;
+    activePICs.forEach((pic) => {
+      const support = getMonthSupportData(manualKPIs, pic, selectedYear, referenceMonthName);
+      docSum += Math.max(0, Math.min(100, support?.docScore || 0));
+      const b = support?.behavior;
+      const bAvg = b ? (b.resp + b.pos + b.exc + b.compas + b.team) / 5 : 0;
+      behaviorSum += bAvg;
+      const hasKaizen = (support?.kaizenEntries || []).some((e) => e && e.desc.trim().length > 0);
+      kaizenSum += hasKaizen ? 100 : 0;
+    });
+
+    const picDivisor = activePICs.length || 1;
+
+    weakestComponents = [
+      { key: 'timeline', label: 'Timeline Accuracy', avgAch: avgProj('timeline'), category: 'Project' },
+      { key: 'benefit', label: 'Benefit Result', avgAch: avgProj('benefit'), category: 'Project' },
+      { key: 'sensoric', label: 'Sensoric Test', avgAch: avgProj('sensoric'), category: 'Project' },
+      { key: 'speed', label: 'Speed (No Delay)', avgAch: avgProj('speed'), category: 'Project' },
+      { key: 'comp', label: 'SLA Compliance', avgAch: avgProj('comp'), category: 'Project' },
+      { key: 'basic', label: 'Basic Principle (<2 Rev)', avgAch: avgProj('basic'), category: 'Project' },
+      {
+        key: 'doc',
+        label: `Documentation (${referenceMonthName})`,
+        avgAch: activePICs.length > 0 ? Math.round(docSum / picDivisor) : 0,
+        category: 'Support',
+      },
+      {
+        key: 'imp',
+        label: `Kaizen / Improvement (${referenceMonthName})`,
+        avgAch: activePICs.length > 0 ? Math.round(kaizenSum / picDivisor) : 0,
+        category: 'Support',
+      },
+      {
+        key: 'behavior',
+        label: `Behavior Review (${referenceMonthName})`,
+        avgAch: activePICs.length > 0 ? Math.round(behaviorSum / picDivisor) : 0,
+        category: 'Behavior',
+      },
+    ];
+  }
   weakestComponents.sort((a, b) => a.avgAch - b.avgAch);
 
   return {

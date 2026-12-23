@@ -1,37 +1,44 @@
 import React from 'react';
 import { ArrowUpRight } from 'lucide-react';
+import { ProjectSheetGroup } from '../../types';
 import { PortfolioMixResult } from '../../utils/dashboardAnalytics';
 
 interface PortfolioMixPanelProps {
   mix: PortfolioMixResult;
-  onFilterSheetGroup: (group: 'MAIN' | 'ADDITIONAL') => void;
+  onFilterSheetGroup: (group: ProjectSheetGroup) => void;
 }
 
 export function PortfolioMixPanel({
   mix,
   onFilterSheetGroup,
 }: PortfolioMixPanelProps) {
-  const total = mix.mainCount + mix.additionalCount;
+  const panelMiCount = mix.panelMiCount || 0;
+  const panelMiPct = mix.panelMiPct || 0;
+  const total = mix.mainCount + mix.additionalCount + panelMiCount;
   const maxReq = Math.max(1, ...mix.topRequesters.map((r) => r.total));
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-      {/* Main vs Additional Composition */}
+      {/* Main vs Additional (vs Additional Panel MI) Composition */}
       <section
         aria-label="Komposisi Main vs Additional"
         className="bg-white border border-slate-200/80 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-4"
       >
         <div>
           <h2 className="text-[15px] font-semibold text-slate-900">
-            Komposisi Main vs Additional
+            {panelMiCount > 0
+              ? 'Komposisi Main, Additional & Panel MI'
+              : 'Komposisi Main vs Additional'}
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Rasio project terencana tahunan (MAIN) dibandingkan permintaan tambahan ad-hoc (ADDITIONAL)
+            {panelMiCount > 0
+              ? 'Rasio project terencana tahunan (MAIN), permintaan tambahan (ADDITIONAL), dan Additional Panel MI'
+              : 'Rasio project terencana tahunan (MAIN) dibandingkan permintaan tambahan ad-hoc (ADDITIONAL)'}
           </p>
 
           {/* Stacked Proportion Bar */}
           <div className="mt-5">
-            <div className="flex items-baseline justify-between text-xs mb-2 tabular-nums">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs mb-2 tabular-nums">
               <button
                 type="button"
                 onClick={() => onFilterSheetGroup('MAIN')}
@@ -48,6 +55,16 @@ export function PortfolioMixPanel({
                 <span>Additional: {mix.additionalCount} ({mix.additionalPct}%)</span>
                 <ArrowUpRight className="w-3 h-3 text-slate-400" />
               </button>
+              {panelMiCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onFilterSheetGroup('ADDITIONAL_PANEL_MI')}
+                  className="inline-flex items-center gap-1 font-semibold text-violet-700 hover:text-violet-900 cursor-pointer"
+                >
+                  <span>Panel MI: {panelMiCount} ({panelMiPct}%)</span>
+                  <ArrowUpRight className="w-3 h-3 text-violet-400" />
+                </button>
+              )}
             </div>
             <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden flex">
               {total > 0 && (
@@ -60,6 +77,12 @@ export function PortfolioMixPanel({
                     className="h-full bg-amber-500 transition-all duration-300"
                     style={{ width: `${mix.additionalPct}%` }}
                   />
+                  {panelMiCount > 0 && (
+                    <div
+                      className="h-full bg-violet-500 transition-all duration-300"
+                      style={{ width: `${panelMiPct}%` }}
+                    />
+                  )}
                 </>
               )}
             </div>
@@ -82,12 +105,21 @@ export function PortfolioMixPanel({
                     <div className="flex items-center gap-2">
                       <span
                         className={`w-2 h-2 rounded-xs inline-block ${
-                          grp.sheet === 'MAIN' ? 'bg-[#D9232E]' : 'bg-amber-500'
+                          grp.sheet === 'MAIN'
+                            ? 'bg-[#D9232E]'
+                            : grp.sheet === 'ADDITIONAL_PANEL_MI'
+                            ? 'bg-violet-500'
+                            : 'bg-amber-500'
                         }`}
                       />
                       <span className="font-mono font-semibold text-slate-800">{grp.group}</span>
                       <span className="text-[11px] text-slate-400">
-                        · {grp.sheet === 'MAIN' ? 'Terencana' : 'Additional'}
+                        ·{' '}
+                        {grp.sheet === 'MAIN'
+                          ? 'Terencana'
+                          : grp.sheet === 'ADDITIONAL_PANEL_MI'
+                          ? 'Panel MI'
+                          : 'Additional'}
                       </span>
                     </div>
                     <span className="font-semibold text-slate-900">
@@ -101,8 +133,8 @@ export function PortfolioMixPanel({
         </div>
 
         <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-500">
-          {mix.additionalPct >= 60
-            ? 'Catatan kapasitas: Mayoritas beban tim berasal dari permintaan Additional (ad-hoc).'
+          {mix.additionalPct + panelMiPct >= 60
+            ? 'Catatan kapasitas: Mayoritas beban tim berasal dari permintaan Additional (ad-hoc / Panel MI).'
             : 'Proporsi project terencana dan additional berada dalam rentang seimbang.'}
         </div>
       </section>

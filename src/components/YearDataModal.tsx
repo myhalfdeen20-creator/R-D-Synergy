@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BackupRestoreOptions,
   EmployeeSupportData,
   Project,
   RestoreMode,
@@ -33,7 +34,11 @@ import {
   getWibTodayISO,
   parseYearlyBackup,
 } from '../utils';
+import { analyzeBackupRestoreDiff } from '../utils/backupRestoreDiff';
 import { getBackupAgeStatus } from '../utils/whatsappReminder';
+import { useFeedback } from './FeedbackProvider';
+
+const MAX_BACKUP_JSON_BYTES = 20 * 1024 * 1024;
 
 interface YearDataModalProps {
   isOpen: boolean;
@@ -63,7 +68,11 @@ interface YearDataModalProps {
     | Promise<{ removedProjects: number; removedKPIEntries: number }>
     | { removedProjects: number; removedKPIEntries: number };
   onDownloadYearlyJSON: (year: string) => Promise<string> | string;
-  onRestoreBackup: (payload: YearlyBackupPayload, mode: RestoreMode) => Promise<void> | void;
+  onRestoreBackup: (
+    payload: YearlyBackupPayload,
+    mode: RestoreMode,
+    options?: BackupRestoreOptions
+  ) => Promise<void> | void;
 }
 
 function formatBackupTimestamp(iso?: string): string {
@@ -97,6 +106,7 @@ export function YearDataModal({
   onDownloadYearlyJSON,
   onRestoreBackup,
 }: YearDataModalProps) {
+  const { showToast, confirm } = useFeedback();
   const canDeletePopulatedYear = currentRole === 'Manager R&D' || currentRole === 'Admin R&D';
   const isSectionScoped = sectionScope !== 'All';
 
@@ -125,7 +135,10 @@ export function YearDataModal({
 
   const [parsedBackup, setParsedBackup] = useState<YearlyBackupPayload | null>(null);
   const [selectedFileName, setSelectedFileName] = useState('');
-  const [restoreMode, setRestoreMode] = useState<RestoreMode>('replace');
+  const [restoreMode, setRestoreMode] = useState<RestoreMode>('sync');
+  const [selectedDeleteProjectIds, setSelectedDeleteProjectIds] = useState<Record<string, boolean>>({});
+  const [selectedDeleteKpiDocIds, setSelectedDeleteKpiDocIds] = useState<Record<string, boolean>>({});
+  const [confirmReplaceBackup, setConfirmReplaceBackup] = useState(false);
   const [restoreError, setRestoreError] = useState('');
   const [restoreSuccess, setRestoreSuccess] = useState('');
   const [isRestoring, setIsRestoring] = useState(false);
@@ -133,6 +146,31 @@ export function YearDataModal({
   const previewRef = useRef<HTMLDivElement>(null);
   const deleteConfirmRef = useRef<HTMLDivElement>(null);
   const confirmInputRef = useRef<HTMLInputElement>(null);
+
+  const backupDiff = useMemo(() => {
+    if (!parsedBackup) return null;
+    return analyzeBackupRestoreDiff(activeYearProjects, activeYearKPIs, parsedBackup);
+  }, [parsedBackup, activeYearProjects, activeYearKPIs]);
+
+  const activeDeleteProjectIds = useMemo(() => {
+    if (!backupDiff) return [];
+    return backupDiff.orphanExistingProjects
+      .filter((p) => Boolean(selectedDeleteProjectIds[p.id]))
+      .map((p) => p.id);
+  }, [backupDiff, selectedDeleteProjectIds]);
+
+  const activeDeleteKpiDocIds = useMemo(() => {
+    if (!backupDiff) return [];
+    return backupDiff.orphanKpiDocs
+      .filter((d) => Boolean(selectedDeleteKpiDocIds[d.docId]))
+      .map((d) => d.docId);
+  }, [backupDiff, selectedDeleteKpiDocIds]);
+
+  useEffect(() => {
+    setSelectedDeleteProjectIds({});
+    setSelectedDeleteKpiDocIds({});
+    setConfirmReplaceBackup(false);
+  }, [parsedBackup, restoreMode]);
 
   useEffect(() => {
     if (isOpen) {
@@ -144,6 +182,10 @@ export function YearDataModal({
       setExportNotice('');
       setRestoreError('');
       setRestoreSuccess('');
+      setRestoreMode('sync');
+      setSelectedDeleteProjectIds({});
+      setSelectedDeleteKpiDocIds({});
+      setConfirmReplaceBackup(false);
       setExportTargetYear(
         selectedYear === 'All' ? availableYears[availableYears.length - 1] || '2026' : selectedYear
       );
@@ -420,6 +462,11 @@ export function YearDataModal({
       setSelectedFileName('');
       return;
     }
+    if (file.size > MAX_BACKUP_JSON_BYTES) {
+      setRestoreError('Ukuran file backup JSON melebihi batas aman 20 MB.');
+      setSelectedFileName('');
+      return;
+    }
     setSelectedFileName(file.name);
     const reader = new FileReader();
     reader.onload = () => {
@@ -439,14 +486,47 @@ export function YearDataModal({
 
   const handleApplyRestore = async () => {
     if (!parsedBackup || isRestoring) return;
+    if (restoreMode === 'replace' && !confirmReplaceBackup) return;
     const backupToApply = parsedBackup;
+    if (restoreMode === 'replace') {
+      const ok = await confirm({
+        tone: 'danger',
+        title: `Reset Total Data Tahun ${backupToApply.year}?`,
+        description:
+          'Mode Reset Total (Ubah Semua) akan menimpa seluruh proyek dan data KPI tahun tersebut dengan isi file backup JSON.',
+        detail: `${backupToApply.summary.projectCount} proyek · ${backupToApply.summary.kpiMonthEntryCount} record KPI`,
+        confirmLabel: 'Ya, Reset & Pulihkan',
+        cancelLabel: 'Batal',
+      });
+      if (!ok) return;
+    }
     setIsRestoring(true);
     setRestoreError('');
     try {
-      await onRestoreBackup(backupToApply, restoreMode);
-      setRestoreSuccess(
-        `Data tahun ${backupToApply.year} berhasil dipulihkan (${backupToApply.summary.projectCount} proyek, ${backupToApply.summary.kpiMonthEntryCount} record KPI).`
-      );
+      const restoreOptions: BackupRestoreOptions | undefined =
+        restoreMode === 'sync'
+          ? {
+              deleteProjectIds: activeDeleteProjectIds,
+              deleteKpiDocIds: activeDeleteKpiDocIds,
+              linkToExistingMap: backupDiff?.defaultLinkMap,
+            }
+          : restoreMode === 'merge' && backupDiff && Object.keys(backupDiff.defaultLinkMap).length > 0
+          ? {
+              linkToExistingMap: backupDiff.defaultLinkMap,
+            }
+          : undefined;
+      await onRestoreBackup(backupToApply, restoreMode, restoreOptions);
+      const removedSummary =
+        restoreMode === 'sync' && (activeDeleteProjectIds.length > 0 || activeDeleteKpiDocIds.length > 0)
+          ? `, ${activeDeleteProjectIds.length} proyek & ${activeDeleteKpiDocIds.length} KPI lama dihapus`
+          : '';
+      const msg = `Data tahun ${backupToApply.year} berhasil dipulihkan (${backupToApply.summary.projectCount} proyek, ${backupToApply.summary.kpiMonthEntryCount} record KPI${removedSummary}).`;
+      setRestoreSuccess(msg);
+      showToast({
+        tone: 'success',
+        title: 'Restore backup JSON berhasil',
+        description: msg,
+      });
       setParsedBackup(null);
       setSelectedFileName('');
       if (fileInputRef.current) {
@@ -941,8 +1021,8 @@ export function YearDataModal({
               <h3 className="text-sm font-bold text-slate-800">Restore / Import JSON per Tahun</h3>
             </div>
             <p className="text-xs text-slate-500">
-              Muat kembali file backup JSON. Mode <strong>Ganti Tahun Ini</strong> hanya memengaruhi
-              tahun pada file JSON, sehingga data tahun lain tetap aman.
+              Muat kembali file backup JSON dengan aman. Mode <strong>Sinkronkan &amp; Analisa</strong>{' '}
+              mendeteksi duplikat dan tidak menghapus data lama sebelum Anda memilihnya secara eksplisit.
             </p>
 
             <div className="space-y-3">
@@ -1005,35 +1085,223 @@ export function YearDataModal({
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap gap-4 text-xs">
-                    <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                  {/* Diff Analysis Summary */}
+                  {backupDiff && (
+                    <div
+                      data-testid="restore-diff-summary"
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]"
+                    >
+                      <div className="bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
+                        <div className="text-slate-500">Update Cocok</div>
+                        <div className="font-bold text-slate-800 tabular-nums">
+                          {backupDiff.matchedByIdProjects.length} proyek
+                        </div>
+                      </div>
+                      <div className="bg-white border border-emerald-200 rounded-md px-2.5 py-1.5">
+                        <div className="text-emerald-700">Duplikat Kode Digabung</div>
+                        <div className="font-bold text-emerald-800 tabular-nums">
+                          {backupDiff.duplicateCodeMatches.length} proyek
+                        </div>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
+                        <div className="text-slate-500">Proyek Baru</div>
+                        <div className="font-bold text-slate-800 tabular-nums">
+                          {backupDiff.newProjects.length} proyek
+                        </div>
+                      </div>
+                      <div className="bg-white border border-amber-200 rounded-md px-2.5 py-1.5">
+                        <div className="text-amber-800">Hanya Ada di DB Saat Ini</div>
+                        <div className="font-bold text-amber-900 tabular-nums">
+                          {backupDiff.orphanExistingProjects.length} proyek ·{' '}
+                          {backupDiff.orphanKpiDocs.length} KPI
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5 text-xs">
+                    <label className="flex items-start gap-2 cursor-pointer text-slate-800">
                       <input
                         type="radio"
                         name="restore-mode"
-                        value="replace"
-                        checked={restoreMode === 'replace'}
-                        onChange={() => setRestoreMode('replace')}
-                        className="text-[#D9232E] focus:ring-[#D9232E]"
+                        value="sync"
+                        checked={restoreMode === 'sync'}
+                        onChange={() => setRestoreMode('sync')}
+                        className="mt-0.5 text-[#D9232E] focus:ring-[#D9232E]"
                       />
                       <span>
-                        <strong>Ganti Tahun {parsedBackup.year} Saja</strong> (tahun lain tetap
-                        aman)
+                        <strong>Sinkronkan &amp; Analisa (Rekomendasi)</strong> — gabungkan
+                        duplikat kode secara otomatis, dan pilih manual data lama yang ingin dihapus.
                       </span>
                     </label>
-                    <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                    <label className="flex items-start gap-2 cursor-pointer text-slate-700">
                       <input
                         type="radio"
                         name="restore-mode"
                         value="merge"
                         checked={restoreMode === 'merge'}
                         onChange={() => setRestoreMode('merge')}
-                        className="text-[#D9232E] focus:ring-[#D9232E]"
+                        className="mt-0.5 text-[#D9232E] focus:ring-[#D9232E]"
                       />
                       <span>
-                        <strong>Gabungkan (Merge)</strong>
+                        <strong>Gabungkan Saja (Merge)</strong> — tambah &amp; perbarui tanpa
+                        menghapus data lama.
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 cursor-pointer text-rose-800">
+                      <input
+                        type="radio"
+                        name="restore-mode"
+                        value="replace"
+                        checked={restoreMode === 'replace'}
+                        onChange={() => setRestoreMode('replace')}
+                        className="mt-0.5 text-[#D9232E] focus:ring-[#D9232E]"
+                      />
+                      <span>
+                        <strong>Reset Total (Ubah Semua Tahun {parsedBackup.year})</strong> — ganti
+                        penuh seluruh proyek &amp; KPI tahun tersebut sesuai isi file backup.
                       </span>
                     </label>
                   </div>
+
+                  {/* Selective orphan deletion review in Sync mode */}
+                  {restoreMode === 'sync' &&
+                    backupDiff &&
+                    (backupDiff.orphanExistingProjects.length > 0 ||
+                      backupDiff.orphanKpiDocs.length > 0) && (
+                      <div
+                        data-testid="restore-sync-orphan-list"
+                        className="rounded-lg border border-amber-300/80 bg-white overflow-hidden"
+                      >
+                        <div className="px-3 py-2 bg-amber-50/70 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="font-semibold text-slate-800">
+                            Data lama di database yang tidak ada di file backup (default dipertahankan):
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextProj: Record<string, boolean> = {};
+                                backupDiff.orphanExistingProjects.forEach((p) => {
+                                  nextProj[p.id] = true;
+                                });
+                                const nextKpi: Record<string, boolean> = {};
+                                backupDiff.orphanKpiDocs.forEach((d) => {
+                                  nextKpi[d.docId] = true;
+                                });
+                                setSelectedDeleteProjectIds(nextProj);
+                                setSelectedDeleteKpiDocIds(nextKpi);
+                              }}
+                              className="px-2 py-0.5 rounded border border-amber-300 bg-white hover:bg-amber-50 font-semibold text-amber-900"
+                            >
+                              Pilih Semua
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedDeleteProjectIds({});
+                                setSelectedDeleteKpiDocIds({});
+                              }}
+                              className="px-2 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-600"
+                            >
+                              Batal Semua
+                            </button>
+                          </div>
+                        </div>
+                        <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 text-[11px]">
+                          {backupDiff.orphanExistingProjects.map((proj) => {
+                            const checked = Boolean(selectedDeleteProjectIds[proj.id]);
+                            return (
+                              <label
+                                key={`orphan-proj-${proj.id}`}
+                                className="flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-slate-50 cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setSelectedDeleteProjectIds((prev) => ({
+                                        ...prev,
+                                        [proj.id]: e.target.checked,
+                                      }))
+                                    }
+                                    className="rounded border-slate-300 text-[#D9232E]"
+                                  />
+                                  <span className="font-mono font-semibold text-slate-700 shrink-0">
+                                    {proj.kodeProject}
+                                  </span>
+                                  <span className="text-slate-700 truncate">{proj.namaProject}</span>
+                                </div>
+                                <span
+                                  className={
+                                    checked
+                                      ? 'font-semibold text-rose-700 shrink-0'
+                                      : 'font-semibold text-emerald-700 shrink-0'
+                                  }
+                                >
+                                  {checked ? 'Hapus' : 'Simpan'}
+                                </span>
+                              </label>
+                            );
+                          })}
+                          {backupDiff.orphanKpiDocs.map((doc) => {
+                            const checked = Boolean(selectedDeleteKpiDocIds[doc.docId]);
+                            return (
+                              <label
+                                key={`orphan-kpi-${doc.docId}`}
+                                className="flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-slate-50 cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setSelectedDeleteKpiDocIds((prev) => ({
+                                        ...prev,
+                                        [doc.docId]: e.target.checked,
+                                      }))
+                                    }
+                                    className="rounded border-slate-300 text-[#D9232E]"
+                                  />
+                                  <span className="font-semibold text-slate-800">
+                                    KPI {doc.picKey} ({doc.year})
+                                  </span>
+                                  <span className="text-slate-500">
+                                    · {doc.monthCount} bulan tersimpan
+                                  </span>
+                                </div>
+                                <span
+                                  className={
+                                    checked
+                                      ? 'font-semibold text-rose-700 shrink-0'
+                                      : 'font-semibold text-emerald-700 shrink-0'
+                                  }
+                                >
+                                  {checked ? 'Hapus' : 'Simpan'}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                  {/* Explicit confirmation checkbox in Reset Total mode */}
+                  {restoreMode === 'replace' && (
+                    <label className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={confirmReplaceBackup}
+                        onChange={(e) => setConfirmReplaceBackup(e.target.checked)}
+                        className="mt-0.5 rounded border-rose-300 text-[#D9232E] focus:ring-[#D9232E]"
+                      />
+                      <span>
+                        Saya memahami seluruh proyek dan KPI Tahun {parsedBackup.year} yang tidak
+                        tercantum di file backup ini akan diganti penuh.
+                      </span>
+                    </label>
+                  )}
 
                   <div className="flex justify-end gap-2">
                     <button
@@ -1049,11 +1317,19 @@ export function YearDataModal({
                     </button>
                     <button
                       type="button"
-                      disabled={isRestoring}
+                      disabled={isRestoring || (restoreMode === 'replace' && !confirmReplaceBackup)}
                       onClick={handleApplyRestore}
-                      className="px-4 py-1.5 text-xs font-semibold text-white bg-[#D9232E] hover:bg-[#B91C26] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                      className="px-4 py-1.5 text-xs font-semibold text-white bg-[#D9232E] hover:bg-[#B91C26] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
                     >
-                      {isRestoring ? 'Memulihkan...' : 'Terapkan Restore'}
+                      {isRestoring
+                        ? 'Memulihkan...'
+                        : restoreMode === 'replace'
+                        ? 'Reset Total & Pulihkan'
+                        : restoreMode === 'sync'
+                        ? activeDeleteProjectIds.length + activeDeleteKpiDocIds.length > 0
+                          ? `Sinkronkan & Hapus ${activeDeleteProjectIds.length + activeDeleteKpiDocIds.length}`
+                          : 'Terapkan Sinkronisasi'
+                        : 'Gabungkan Backup'}
                     </button>
                   </div>
                 </div>

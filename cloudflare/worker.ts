@@ -189,6 +189,7 @@ async function handleWorkspaceRoute(
       section?: unknown;
       year?: unknown;
       linkToExistingMap?: unknown;
+      deleteExistingIds?: unknown;
     }>(request);
     if (!body) {
       return jsonResponse(request, env, { error: 'Format permintaan import tidak valid.' }, 400);
@@ -200,6 +201,7 @@ async function handleWorkspaceRoute(
       section: body.section,
       year: body.year,
       linkToExistingMap: body.linkToExistingMap,
+      deleteExistingIds: body.deleteExistingIds,
       envDefaultPassword,
     });
     return result.ok && result.data
@@ -439,7 +441,7 @@ async function handleWorkspaceRoute(
     if (method !== 'POST') {
       return jsonResponse(request, env, { error: 'Metode HTTP tidak didukung.' }, 405);
     }
-    const body = await readJsonBody<{ payload?: unknown; mode?: unknown }>(request);
+    const body = await readJsonBody<{ payload?: unknown; mode?: unknown; options?: unknown }>(request);
     if (!body) {
       return jsonResponse(request, env, { error: 'Format backup JSON tidak valid.' }, 400);
     }
@@ -447,6 +449,7 @@ async function handleWorkspaceRoute(
       bearerToken,
       payload: body.payload,
       mode: body.mode,
+      options: body.options,
       envDefaultPassword,
     });
     return result.ok && result.data

@@ -128,7 +128,24 @@ export function Dashboard({
     }
   }, [isManagerOrLead, activeTab]);
 
-  // Apply Scope (Main/Additional) and Period (Full Year/Quarter/Month) first across accessible sections
+  const hasPanelMiInScope = useMemo(
+    () =>
+      currentSection === 'IMP' ||
+      projects.some(
+        (p) =>
+          (currentSection === 'All' || p.section === currentSection) &&
+          classifySheetGroup(p) === 'ADDITIONAL_PANEL_MI'
+      ),
+    [currentSection, projects]
+  );
+
+  useEffect(() => {
+    if (scopeFilter === 'ADDITIONAL_PANEL_MI' && !hasPanelMiInScope) {
+      setScopeFilter('ALL');
+    }
+  }, [scopeFilter, hasPanelMiInScope]);
+
+  // Apply Scope (Main/Additional/Panel MI) and Period (Full Year/Quarter/Month) first across accessible sections
   const scopedAndPeriodProjects = useMemo(
     () => filterProjectsByScopeAndPeriod(projects, scopeFilter, periodFilter),
     [projects, scopeFilter, periodFilter]
@@ -188,14 +205,17 @@ export function Dashboard({
   );
 
   const mainAdditionalCounts = useMemo(() => {
-    if (activeTab !== 'overview') return { mainCount: 0, additionalCount: 0 };
+    if (activeTab !== 'overview') return { mainCount: 0, additionalCount: 0, panelMiCount: 0 };
     let mainCount = 0;
     let additionalCount = 0;
+    let panelMiCount = 0;
     filteredProjects.forEach((p) => {
-      if (classifySheetGroup(p) === 'ADDITIONAL') additionalCount += 1;
+      const sg = classifySheetGroup(p);
+      if (sg === 'ADDITIONAL_PANEL_MI') panelMiCount += 1;
+      else if (sg === 'ADDITIONAL') additionalCount += 1;
       else mainCount += 1;
     });
-    return { mainCount, additionalCount };
+    return { mainCount, additionalCount, panelMiCount };
   }, [activeTab, filteredProjects]);
 
   const watchlist = useMemo(
@@ -258,7 +278,8 @@ export function Dashboard({
             activePICs,
             kpiTrendMode,
             undefined,
-            periodFilter
+            periodFilter,
+            teamUsers
           )
         : { points: [], latestScore: 0, cutoffMonthIndex: 11 },
     [
@@ -269,6 +290,7 @@ export function Dashboard({
       activePICs,
       kpiTrendMode,
       periodFilter,
+      teamUsers,
     ]
   );
 
@@ -287,8 +309,10 @@ export function Dashboard({
         : {
             mainCount: 0,
             additionalCount: 0,
+            panelMiCount: 0,
             mainPct: 0,
             additionalPct: 0,
+            panelMiPct: 0,
             groupBreakdown: [],
             topRequesters: [],
           },
@@ -467,7 +491,13 @@ export function Dashboard({
   const activePeriodLabel = activePeriodMeta.label;
   const periodBadgeLabel = activePeriodMeta.shortLabel;
   const activeScopeLabel =
-    scopeFilter === 'ALL' ? 'Semua' : scopeFilter === 'MAIN' ? 'Main' : 'Additional';
+    scopeFilter === 'ALL'
+      ? 'Semua'
+      : scopeFilter === 'MAIN'
+      ? 'Main'
+      : scopeFilter === 'ADDITIONAL_PANEL_MI'
+      ? 'Panel MI'
+      : 'Additional';
 
   const mobileFilterSummaryParts = [
     currentSection === 'All' ? 'Semua Section' : `Section ${currentSection}`,
@@ -665,14 +695,21 @@ export function Dashboard({
               {/* Compact Scope Switcher */}
               <div
                 role="group"
-                aria-label="Filter tipe project Main atau Additional"
-                className="col-span-2 sm:col-span-1 grid grid-cols-3 sm:inline-flex items-center gap-0.5 bg-slate-100/80 p-0.5 rounded-lg shrink-0"
+                aria-label="Filter tipe project Main, Additional, atau Panel MI"
+                data-testid="dashboard-scope-switcher"
+                className={cn(
+                  'col-span-2 sm:col-span-1 sm:inline-flex items-center gap-0.5 bg-slate-100/80 p-0.5 rounded-lg shrink-0 grid',
+                  hasPanelMiInScope ? 'grid-cols-4' : 'grid-cols-3'
+                )}
               >
                 {(
                   [
                     { id: 'ALL', label: 'Semua' },
                     { id: 'MAIN', label: 'Main' },
                     { id: 'ADDITIONAL', label: 'Additional' },
+                    ...(hasPanelMiInScope
+                      ? [{ id: 'ADDITIONAL_PANEL_MI' as const, label: 'Panel MI' }]
+                      : []),
                   ] as { id: DashboardScopeFilter; label: string }[]
                 ).map((item) => (
                   <button
@@ -803,9 +840,14 @@ export function Dashboard({
                     <div className="mt-2.5 text-xs text-slate-500 tabular-nums truncate">
                       <span className="sm:hidden">
                         Main {mainAdditionalCounts.mainCount} · Add {mainAdditionalCounts.additionalCount}
+                        {(hasPanelMiInScope || mainAdditionalCounts.panelMiCount > 0) &&
+                          ` · MI ${mainAdditionalCounts.panelMiCount}`}
                       </span>
                       <span className="hidden sm:inline">
-                        Main {mainAdditionalCounts.mainCount} · Additional {mainAdditionalCounts.additionalCount}
+                        Main {mainAdditionalCounts.mainCount} · Additional{' '}
+                        {mainAdditionalCounts.additionalCount}
+                        {(hasPanelMiInScope || mainAdditionalCounts.panelMiCount > 0) &&
+                          ` · Panel MI ${mainAdditionalCounts.panelMiCount}`}
                       </span>
                     </div>
                   </div>

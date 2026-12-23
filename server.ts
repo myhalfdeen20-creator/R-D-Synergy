@@ -65,12 +65,20 @@ function initLocalDatabase() {
   try {
     return openDb();
   } catch (err) {
-    console.warn('[server] Local SQLite database corrupted/mismatched WAL; rebuilding clean local preview DB:', err);
+    console.warn('[server] Local SQLite database corrupted/mismatched WAL; archiving corrupt copy before rebuild:', err);
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
     for (const suffix of ['', '-wal', '-shm']) {
+      const src = `${dbPath}${suffix}`;
       try {
-        fs.rmSync(`${dbPath}${suffix}`, { force: true });
+        if (fs.existsSync(src)) {
+          fs.renameSync(src, `${dbPath}${suffix}.corrupt.${ts}.bak`);
+        }
       } catch {
-        // Ignore cleanup errors
+        try {
+          fs.rmSync(src, { force: true });
+        } catch {
+          // Ignore cleanup errors
+        }
       }
     }
     return openDb();
@@ -183,6 +191,7 @@ function extractClientIp(req: express.Request): string {
 function applySecurityHeaders(req: express.Request, res: express.Response, next: express.NextFunction) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   const origin = req.header('Origin');
   if (origin && process.env.ALLOWED_ORIGIN) {
@@ -224,8 +233,11 @@ async function startServer() {
 
   app.get('/api/health', async (_req, res) => {
     try {
-      await ensureSeeded(db, envDefaultPassword);
-      await ensureWorkspaceSeeded(db);
+      const probe = await db.prepare('SELECT 1 AS ok').first<{ ok: number }>();
+      if (!probe || probe.ok !== 1) {
+        res.status(503).json({ ok: false, error: 'Database tidak tersedia.' });
+        return;
+      }
       res.json({ ok: true, engine: 'sqlite-d1-compat', authReady: true, workspaceSeeded: true });
     } catch {
       res.status(503).json({ ok: false, error: 'Database tidak tersedia.' });
@@ -435,6 +447,7 @@ async function startServer() {
         section: body.section,
         year: body.year,
         linkToExistingMap: body.linkToExistingMap,
+        deleteExistingIds: body.deleteExistingIds,
         envDefaultPassword,
       });
       if (!result.ok || !result.data) {
@@ -647,6 +660,7 @@ async function startServer() {
         bearerToken: extractBearerToken(req),
         payload: body.payload,
         mode: body.mode,
+        options: body.options,
         envDefaultPassword,
       });
       if (!result.ok || !result.data) {

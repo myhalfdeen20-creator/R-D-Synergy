@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
   initials TEXT NOT NULL,
   nik TEXT,
   email TEXT,
+  whatsapp_number TEXT,
   status TEXT NOT NULL DEFAULT 'active',
   resigned_at TEXT,
   joined_at TEXT,

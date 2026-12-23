@@ -56,6 +56,8 @@ import { ImpStaffSupportPanel } from './ImpStaffSupportPanel';
 import { RtlSupportDataPanel } from './RtlSupportDataPanel';
 import { NplSupportDataPanel } from './NplSupportDataPanel';
 import { useBeforeUnloadWarning } from '../hooks/useBeforeUnloadWarning';
+import { useFeedback } from './FeedbackProvider';
+import { hasFilledSupportRowContent } from '../timelineUxHelpers';
 
 interface SupportDataFormProps {
   projects: Project[];
@@ -308,6 +310,7 @@ export function SupportDataForm({
   onExport,
   isExporting = false,
 }: SupportDataFormProps) {
+  const { showToast, confirm } = useFeedback();
   const allEmployees = useMemo(
     () =>
       allowedEmployees && allowedEmployees.length > 0
@@ -850,6 +853,11 @@ export function SupportDataForm({
       setIsDirty(false);
       setHasRemoteUpdate(false);
       setSavedNotice(true);
+      showToast({
+        tone: 'success',
+        title: 'Data pendukung KPI berhasil disimpan',
+        description: `${activeEmployee} · ${selectedMonth} ${selectedYear}`,
+      });
       window.setTimeout(() => setSavedNotice(false), 2500);
     } catch (err) {
       isDirtyRef.current = true;
@@ -861,7 +869,19 @@ export function SupportDataForm({
     }
   };
 
-  const handleReset = () => {
+  const handleReset = async () => {
+    if (isDirty) {
+      const ok = await confirm({
+        tone: 'warning',
+        title: 'Reset Perubahan Draft?',
+        description:
+          'Seluruh perubahan yang belum disimpan pada bulan ini akan dibuang dan dikembalikan ke data terakhir yang tersimpan.',
+        detail: `${activeEmployee} · ${selectedMonth} ${selectedYear}`,
+        confirmLabel: 'Ya, Reset Draft',
+        cancelLabel: 'Batal',
+      });
+      if (!ok) return;
+    }
     baseSnapshotRef.current = serializeDraftSnapshot(savedData);
     isDirtyRef.current = false;
     setDraftData(savedData);
@@ -1417,12 +1437,23 @@ export function SupportDataForm({
                           <button
                             type="button"
                             aria-label={`Hapus Kaizen #${i + 1}`}
-                            onClick={() =>
+                            onClick={async () => {
+                              if (hasFilledSupportRowContent([k.desc, k.impact, k.contoh, k.tujuan])) {
+                                const ok = await confirm({
+                                  tone: 'warning',
+                                  title: 'Hapus Baris Kaizen / Improvement?',
+                                  description: 'Data improvement yang sudah diisi pada baris ini akan dihapus dari draft.',
+                                  detail: k.desc.trim() || `Kaizen #${i + 1}`,
+                                  confirmLabel: 'Ya, Hapus Baris',
+                                  cancelLabel: 'Batal',
+                                });
+                                if (!ok) return;
+                              }
                               handleDraftChange(
                                 'kaizenEntries',
                                 draftData.kaizenEntries.filter((x) => x.id !== k.id)
-                              )
-                            }
+                              );
+                            }}
                             className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1533,12 +1564,23 @@ export function SupportDataForm({
                         <button
                           type="button"
                           aria-label={`Hapus Tugas SLA #${i + 1}`}
-                          onClick={() =>
+                          onClick={async () => {
+                            if (hasFilledSupportRowContent([sla.desc])) {
+                              const ok = await confirm({
+                                tone: 'warning',
+                                title: 'Hapus Baris Tugas SLA?',
+                                description: 'Data aktivitas SLA yang sudah diisi pada baris ini akan dihapus dari draft.',
+                                detail: sla.desc.trim(),
+                                confirmLabel: 'Ya, Hapus Baris',
+                                cancelLabel: 'Batal',
+                              });
+                              if (!ok) return;
+                            }
                             handleDraftChange(
                               'slaEntries',
                               draftData.slaEntries.filter((x) => x.id !== sla.id)
-                            )
-                          }
+                            );
+                          }}
                           className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md mt-5 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -1726,12 +1768,28 @@ export function SupportDataForm({
                               <button
                                 type="button"
                                 aria-label={`Hapus Cost Trial #${entryIdx + 1}`}
-                                onClick={() =>
+                                onClick={async () => {
+                                  const hasContent = hasFilledSupportRowContent([
+                                    entry.projectName,
+                                    entry.projectCode,
+                                    ...entry.materials.flatMap((m) => [m.name, m.totalPrice]),
+                                  ]);
+                                  if (hasContent) {
+                                    const ok = await confirm({
+                                      tone: 'warning',
+                                      title: 'Hapus Entri Cost Trial?',
+                                      description: 'Seluruh daftar bahan dan biaya pada entri Cost Trial ini akan dihapus dari draft.',
+                                      detail: entry.projectName.trim() || `Cost Trial #${entryIdx + 1}`,
+                                      confirmLabel: 'Ya, Hapus Entri',
+                                      cancelLabel: 'Batal',
+                                    });
+                                    if (!ok) return;
+                                  }
                                   handleDraftChange(
                                     'costTrials',
                                     costTrials.filter((c) => c.id !== entry.id)
-                                  )
-                                }
+                                  );
+                                }}
                                 className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1869,14 +1927,25 @@ export function SupportDataForm({
                                             <button
                                               type="button"
                                               aria-label={`Hapus bahan #${matIdx + 1}`}
-                                              onClick={() =>
+                                              onClick={async () => {
+                                                if (hasFilledSupportRowContent([mat.name, mat.totalPrice, mat.note])) {
+                                                  const ok = await confirm({
+                                                    tone: 'warning',
+                                                    title: 'Hapus Baris Bahan Trial?',
+                                                    description: 'Item bahan dan nominal biaya pada baris ini akan dihapus dari draft.',
+                                                    detail: mat.name.trim() || `Bahan #${matIdx + 1}`,
+                                                    confirmLabel: 'Ya, Hapus Bahan',
+                                                    cancelLabel: 'Batal',
+                                                  });
+                                                  if (!ok) return;
+                                                }
                                                 handleUpdateCostTrialEntry(entry.id, (prev) => ({
                                                   ...prev,
                                                   materials: prev.materials.filter(
                                                     (item) => item.id !== mat.id
                                                   ),
-                                                }))
-                                              }
+                                                }));
+                                              }}
                                               className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
                                             >
                                               <Trash2 className="w-3.5 h-3.5" />

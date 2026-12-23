@@ -10,17 +10,21 @@ import { Header } from './components/Header';
 import { LoginScreen } from './components/LoginScreen';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { useFeedback } from './components/FeedbackProvider';
 import {
   AppView,
+  BackupRestoreOptions,
   Section,
   WorkSection,
   Project,
   EmployeeSupportData,
+  ImportedSlaEntry,
   IPPImportPayload,
   IPPImportResultSummary,
   MonthData,
   PicProjectCounts,
   RestoreMode,
+  SLAEntry,
   UserAccount,
   YearlyBackupPayload,
   YearsMetadataDoc,
@@ -145,6 +149,7 @@ export default function App() {
   const teamUsersRef = useRef<UserAccount[]>(teamUsers);
   teamUsersRef.current = teamUsers;
 
+  const { showToast } = useFeedback();
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const currentUserRef = useRef<UserAccount | null>(currentUser);
   currentUserRef.current = currentUser;
@@ -891,7 +896,11 @@ export default function App() {
             getEffectiveProjectStatus(p) === 'Completed' &&
             (!p.benefitResult?.trim() || !p.sensoricResult?.trim())
         );
-      } else if (dashboardFilter === 'MAIN' || dashboardFilter === 'ADDITIONAL') {
+      } else if (
+        dashboardFilter === 'MAIN' ||
+        dashboardFilter === 'ADDITIONAL' ||
+        dashboardFilter === 'ADDITIONAL_PANEL_MI'
+      ) {
         filtered = filtered.filter((p) => classifySheetGroup(p) === dashboardFilter);
       } else if (dashboardFilter.startsWith('Stage:')) {
         const stageIdx = parseInt(dashboardFilter.slice('Stage:'.length), 10);
@@ -1045,6 +1054,8 @@ export default function App() {
 
   const handleLogout = () => {
     void logoutSession();
+    void dataStore.saveTeamDirectory([]);
+    setTeamUsers([]);
     yearDataCacheRef.current.clear();
     bootstrappedSyncKeyRef.current = null;
     hasManualKPIEmployeeRef.current = false;
@@ -1372,12 +1383,13 @@ export default function App() {
 
   const handleRestoreYearlyBackup = async (
     payload: YearlyBackupPayload,
-    mode: RestoreMode
+    mode: RestoreMode,
+    options?: BackupRestoreOptions
   ) => {
     if (!currentUser) return;
     try {
       setOperationError(null);
-      await dataStore.restoreYearlyBackup(payload, mode);
+      await dataStore.restoreYearlyBackup(payload, mode, options);
       yearDataCacheRef.current.clear();
       setPicCountsCache({});
 
@@ -1415,14 +1427,168 @@ export default function App() {
       section: WorkSection;
       year: string;
       linkToExistingMap?: Record<string, string>;
+      deleteExistingIds?: string[];
+      slaEntries?: ImportedSlaEntry[];
     }
-  ): Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }> => {
-    if (!currentUser) return { added: 0, updated: 0, total: 0, removedGhostCount: 0 };
+  ): Promise<{
+    added: number;
+    updated: number;
+    total: number;
+    removedGhostCount?: number;
+    removedCount?: number;
+    slaSyncedCount?: number;
+  }> => {
+    if (!currentUser) {
+      return {
+        added: 0,
+        updated: 0,
+        total: 0,
+        removedGhostCount: 0,
+        removedCount: 0,
+        slaSyncedCount: 0,
+      };
+    }
     try {
       setOperationError(null);
       const result = await dataStore.importProjects(importedProjects, options);
       const nextYear =
         options.year && /^\d{4}$/.test(options.year) ? options.year : selectedYear;
+
+      // Auto-sync parsed SLA tab entries into Support Data KPI per PIC (with deduplication & role scope)
+      let slaSyncedCount = 0;
+      if (options.slaEntries && options.slaEntries.length > 0 && /^\d{4}$/.test(nextYear)) {
+        const users = teamUsersRef.current;
+        const grouped = new Map<
+          string,
+          { picKey: string; section: WorkSection; month: string; entries: ImportedSlaEntry[] }
+        >();
+
+        for (const item of options.slaEntries) {
+          const rawPic = (item.pic || '').trim().toUpperCase();
+          if (!rawPic || !item.activity?.trim() || !MONTHS.includes(item.month)) continue;
+
+          const matchedUser =
+            users.find((u) => u.picKey.trim().toUpperCase() === rawPic) ||
+            users.find(
+              (u) =>
+                u.fullName.trim().split(/\s+/)[0]?.toUpperCase() === rawPic &&
+                (u.section === options.section || u.section !== 'All')
+            );
+          const canonicalPic = matchedUser ? matchedUser.picKey.trim().toUpperCase() : rawPic;
+          const resolvedSection: WorkSection =
+            matchedUser && matchedUser.section !== 'All'
+              ? (matchedUser.section as WorkSection)
+              : options.section;
+
+          // Respect role isolation when importing SLA tab
+          if (
+            currentUser.role === 'PIC / Staff' &&
+            canonicalPic !== currentUser.picKey.trim().toUpperCase()
+          ) {
+            continue;
+          }
+          if (
+            currentUser.role === 'Section Head' &&
+            currentUser.section !== 'All' &&
+            resolvedSection !== currentUser.section
+          ) {
+            continue;
+          }
+
+          const gKey = `${canonicalPic}::${item.month}`;
+          const existingGroup = grouped.get(gKey);
+          if (existingGroup) {
+            existingGroup.entries.push(item);
+          } else {
+            grouped.set(gKey, {
+              picKey: canonicalPic,
+              section: resolvedSection,
+              month: item.month,
+              entries: [item],
+            });
+          }
+        }
+
+        for (const group of grouped.values()) {
+          const existingMonth: MonthData = getMonthSupportData(
+            manualKPIsRef.current,
+            group.picKey,
+            nextYear,
+            group.month
+          ) || {
+            kaizenEntries: [],
+            slaEntries: [],
+            docScore: 0,
+          };
+
+          const existingSla = Array.isArray(existingMonth.slaEntries)
+            ? [...existingMonth.slaEntries]
+            : [];
+          const existingKeys = new Set(
+            existingSla.map(
+              (s) => `${(s.desc || '').trim().toLowerCase()}|${(s.date || '').trim()}`
+            )
+          );
+
+          const newlyAdded: SLAEntry[] = [];
+          group.entries.forEach((entry, idx) => {
+            const normDesc = entry.activity.trim();
+            const normDate = (entry.date || '').trim();
+            const dedupKey = `${normDesc.toLowerCase()}|${normDate}`;
+            if (existingKeys.has(dedupKey)) return;
+            existingKeys.add(dedupKey);
+            newlyAdded.push({
+              id: `sla-xlsx-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+              desc: normDesc,
+              ...(normDate ? { date: normDate } : {}),
+            });
+          });
+
+          if (newlyAdded.length === 0) continue;
+
+          // Keep RTL staff slaActivities in sync if already initialized
+          let nextRtlStaff = existingMonth.rtlStaff;
+          if (group.section === 'RTL' && existingMonth.rtlStaff?.slaActivities) {
+            const existingRtlKeys = new Set(
+              existingMonth.rtlStaff.slaActivities.map((a) =>
+                (a.activity || '').trim().toLowerCase()
+              )
+            );
+            const rtlAdditions = newlyAdded
+              .filter((s) => !existingRtlKeys.has(s.desc.toLowerCase()))
+              .map((s) => ({
+                id: s.id,
+                activity: s.desc,
+                date: s.date || '',
+                pic: group.picKey,
+                standard: 1,
+                actual: 1,
+              }));
+            if (rtlAdditions.length > 0) {
+              nextRtlStaff = {
+                ...existingMonth.rtlStaff,
+                slaActivities: [...existingMonth.rtlStaff.slaActivities, ...rtlAdditions],
+              };
+            }
+          }
+
+          const mergedMonth: MonthData = {
+            ...existingMonth,
+            slaEntries: [...existingSla, ...newlyAdded],
+            ...(nextRtlStaff ? { rtlStaff: nextRtlStaff } : {}),
+          };
+
+          await dataStore.saveEmployeeMonthKPI(
+            group.picKey,
+            nextYear,
+            group.month,
+            mergedMonth,
+            group.section
+          );
+          slaSyncedCount += newlyAdded.length;
+        }
+      }
+
       invalidateYearCacheEntry(nextYear);
       invalidateRelatedYearCaches([nextYear], true);
       setPicCountsCache({});
@@ -1439,8 +1605,10 @@ export default function App() {
       setProjects(scopedProjects);
       setManualKPIs(scopedKPIs);
       applyYearsMetadata(yearsMeta);
-      notifyWorkspaceMutated(['projects', 'years']);
-      return result;
+      notifyWorkspaceMutated(
+        slaSyncedCount > 0 ? ['projects', 'kpis', 'years'] : ['projects', 'years']
+      );
+      return { ...result, slaSyncedCount };
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Gagal mengimpor data proyek dari Excel.';
@@ -1481,6 +1649,11 @@ export default function App() {
       }
       notifyWorkspaceMutated(['projects', 'kpis', 'years'], {
         yearScope: payload.projectSyncMode === 'sync-selected' ? 'both' : 'year',
+      });
+      showToast({
+        tone: 'success',
+        title: 'Import IPP Excel berhasil disimpan',
+        description: `${summary.picKey} (${summary.year}) · ${summary.monthsUpdated} bulan KPI diperbarui`,
       });
       return summary;
     } catch (err) {
@@ -1563,7 +1736,12 @@ export default function App() {
       if (activeView === 'kpi' || activeView === 'support') {
         const emp = selectedKPIEmployee || visibleKPIEmployees[0] || '';
         const pdfMod = await import('./exportPdf');
-        pdfMod.exportKPIToPDF(baseProjects, manualKPIs, emp, selectedYear);
+        pdfMod.exportKPIToPDF(baseProjects, manualKPIs, emp, selectedYear, teamUsers);
+        showToast({
+          tone: 'success',
+          title: 'Export KPI PDF berhasil diunduh',
+          description: `${emp || 'Karyawan'} · Tahun ${selectedYear}`,
+        });
         return;
       }
 
@@ -1579,11 +1757,26 @@ export default function App() {
           exportSet,
           currentUser.role,
           selectedYear,
-          currentSection
+          currentSection,
+          {
+            manualKPIs,
+            teamUsers,
+            currentUser,
+          }
         );
+        showToast({
+          tone: 'success',
+          title: 'Export Excel Timeline berhasil diunduh',
+          description: `${exportSet.length} proyek · Section ${currentSection} (${selectedYear})`,
+        });
       } else {
         const pdfMod = await import('./exportPdf');
         pdfMod.exportToPDF(exportSet, currentUser.role, selectedYear);
+        showToast({
+          tone: 'success',
+          title: 'Export PDF Timeline berhasil diunduh',
+          description: `${exportSet.length} proyek · Tahun ${selectedYear}`,
+        });
       }
     } catch {
       setOperationError('Gagal mengekspor dokumen. Silakan coba lagi.');
@@ -1631,6 +1824,11 @@ export default function App() {
       notifyWorkspaceMutated(sectionTransferred ? ['users', 'kpis'] : ['users'], {
         yearScope: sectionTransferred ? 'all' : undefined,
       });
+      showToast({
+        tone: 'success',
+        title: 'Perubahan direktori tim berhasil disimpan',
+        description: `${saved.length} akun tersinkronisasi.`,
+      });
     } catch (err) {
       setOperationError(
         err instanceof Error ? err.message : 'Gagal menyimpan perubahan direktori tim.'
@@ -1646,6 +1844,11 @@ export default function App() {
     setTeamUsers((prev) =>
       prev.map((u) => (u.id === targetUser.id ? { ...u, mustChangePassword: true } : u))
     );
+    showToast({
+      tone: 'success',
+      title: 'Kata sandi akun berhasil direset',
+      description: `${targetUser.fullName} (@${result.username})`,
+    });
     return { username: result.username };
   };
 
@@ -1707,6 +1910,14 @@ export default function App() {
     }
 
     notifyWorkspaceMutated(['projects', 'users'], { yearScope: 'all' });
+    showToast({
+      tone: 'success',
+      title: `${targetUser.fullName} berhasil dinonaktifkan`,
+      description:
+        handoverSummary.updatedCount > 0
+          ? `${handoverSummary.updatedCount} proyek aktif berhasil dialihkan (handover).`
+          : 'Status akun telah diubah menjadi non-aktif.',
+    });
     return handoverSummary;
   };
 

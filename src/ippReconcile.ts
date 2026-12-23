@@ -503,12 +503,15 @@ export function applySelectiveHubSync(
     hubLinkMap?: Record<string, string>;
     removeHubProjectIds?: string[];
     excludeHubProjectIds?: string[];
+    /** When false (e.g. PIC / Staff without delete permission), stale ipp-* rows are excluded non-destructively instead of hard-deleted */
+    allowDeleteStaleIpp?: boolean;
   }
 ): SelectiveHubSyncResult {
   const normPic = options.picKey.trim().toUpperCase();
   const targetYear = options.year.trim();
   const targetSection = options.section;
   const solePicOnly = Boolean(options.solePicOnly);
+  const allowDeleteStaleIpp = options.allowDeleteStaleIpp !== false;
   const hubLinkMap = options.hubLinkMap || {};
   const removeSet = new Set((options.removeHubProjectIds || []).filter(Boolean));
   const excludeSet = new Set((options.excludeHubProjectIds || []).filter(Boolean));
@@ -543,13 +546,22 @@ export function applySelectiveHubSync(
       updatedAt: nowIso,
     });
 
+    const isAllowedSectionTarget = (cand?: Project): cand is Project =>
+      Boolean(cand && cand.section === targetSection);
+
     const explicitLinkId = hubLinkMap[rawInc.id] || hubLinkMap[incoming.id];
-    let targetExisting = explicitLinkId ? nextById.get(explicitLinkId) : nextById.get(incoming.id);
+    const directCandidate = explicitLinkId ? nextById.get(explicitLinkId) : nextById.get(incoming.id);
+    let targetExisting: Project | undefined = isAllowedSectionTarget(directCandidate)
+      ? directCandidate
+      : undefined;
 
     if (!targetExisting && incoming.kodeProject && !incoming.kodeProject.toUpperCase().includes('-IPP-')) {
       const incCodeUpper = incoming.kodeProject.trim().toUpperCase();
       targetExisting = Array.from(nextById.values()).find(
-        (cand) => cand.kodeProject && cand.kodeProject.trim().toUpperCase() === incCodeUpper
+        (cand) =>
+          cand.section === targetSection &&
+          cand.kodeProject &&
+          cand.kodeProject.trim().toUpperCase() === incCodeUpper
       );
     }
 
@@ -700,18 +712,19 @@ export function applySelectiveHubSync(
     }
   }
 
-  // 2. Delete only user-approved stale sole-PIC `ipp-*` ghost rows
+  // 2. Delete only user-approved stale sole-PIC `ipp-*` ghost rows (if caller role permits deletion)
   for (const staleId of removeSet) {
     const cand = nextById.get(staleId);
-    if (!cand) continue;
+    if (!cand || cand.section !== targetSection) continue;
     const pics = cand.picKeys && cand.picKeys.length > 0 ? cand.picKeys : extractPICs(cand.pic);
     const isSolePic = pics.length === 1 && pics[0] === normPic;
-    if (cand.id.startsWith('ipp-') && isSolePic) {
+    if (allowDeleteStaleIpp && cand.id.startsWith('ipp-') && isSolePic) {
       nextById.delete(cand.id);
       removedStaleIds.push(cand.id);
       excludedLegacyCount += 1;
-    } else {
-      // Safety fallback: never hard-delete shared or regular Hub projects; only exclude from this PIC's KPI
+    } else if (pics.includes(normPic)) {
+      // Safety fallback: never hard-delete shared/regular Hub projects or when caller lacks delete permission;
+      // non-destructively exclude from this PIC's KPI instead.
       const existingExcluded = Array.isArray(cand.ippExcludedPics) ? cand.ippExcludedPics : [];
       if (!existingExcluded.some((p) => p.trim().toUpperCase() === normPic)) {
         const updated = normalizeProject({
@@ -730,7 +743,9 @@ export function applySelectiveHubSync(
   for (const exclId of excludeSet) {
     if (removeSet.has(exclId)) continue;
     const cand = nextById.get(exclId);
-    if (!cand) continue;
+    if (!cand || cand.section !== targetSection) continue;
+    const pics = cand.picKeys && cand.picKeys.length > 0 ? cand.picKeys : extractPICs(cand.pic);
+    if (!pics.includes(normPic)) continue;
     const existingExcluded = Array.isArray(cand.ippExcludedPics) ? cand.ippExcludedPics : [];
     if (!existingExcluded.some((p) => p.trim().toUpperCase() === normPic)) {
       const updated = normalizeProject({

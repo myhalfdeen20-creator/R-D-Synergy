@@ -28,6 +28,7 @@ import {
   getQuarterForMonthIndex,
   selectDefaultEmployeeWithData,
 } from '../utils/kpiViewHelpers';
+import { useFeedback } from './FeedbackProvider';
 
 interface PerformanceKPIProps {
   projects: Project[];
@@ -175,6 +176,7 @@ export function PerformanceKPI({
   onExport,
   isExporting = false,
 }: PerformanceKPIProps) {
+  const { showToast, confirm } = useFeedback();
   const [isClearingSnapshot, setIsClearingSnapshot] = useState(false);
   const currentMonthIdx = getWibDateParts().monthIndex;
   const currentMonthName = MONTHS[currentMonthIdx] || 'Jan';
@@ -282,9 +284,25 @@ export function PerformanceKPI({
 
   const handleClearSnapshot = async () => {
     if (!onClearKPISnapshot || !activeEmployee || selectedYear === 'All' || isClearingSnapshot) return;
+    const ok = await confirm({
+      tone: 'danger',
+      title: 'Hapus Snapshot Excel IPP?',
+      description:
+        'Data snapshot proyek IPP untuk karyawan ini pada tahun terpilih akan dihapus, dan perhitungan KPI akan kembali menggunakan data live dari Project Hub.',
+      detail: `${activeEmployee} · Tahun ${selectedYear}`,
+      confirmLabel: 'Ya, Hapus Snapshot',
+      cancelLabel: 'Batal',
+    });
+    if (!ok) return;
+
     setIsClearingSnapshot(true);
     try {
       await onClearKPISnapshot(activeEmployee, selectedYear);
+      showToast({
+        tone: 'success',
+        title: 'KPI dikembalikan ke data Project Hub',
+        description: `Snapshot IPP ${activeEmployee} (${selectedYear}) telah dihapus.`,
+      });
     } finally {
       setIsClearingSnapshot(false);
     }

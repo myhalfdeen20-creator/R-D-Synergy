@@ -11,7 +11,7 @@ import {
   Link2,
   ShieldCheck,
 } from 'lucide-react';
-import { Project, Section, WorkSection } from '../types';
+import { ImportedSlaEntry, Project, Section, WorkSection } from '../types';
 import { WORK_SECTIONS } from '../auth/users';
 import {
   ExcelImportMode,
@@ -23,6 +23,7 @@ import {
   previewHubReplaceImpact,
   reconcileHubExcelImport,
 } from '../utils/hubImportReconcile';
+import { useFeedback } from './FeedbackProvider';
 
 interface ExcelImportModalProps {
   isOpen: boolean;
@@ -39,9 +40,20 @@ interface ExcelImportModalProps {
       section: WorkSection;
       year: string;
       linkToExistingMap?: Record<string, string>;
+      deleteExistingIds?: string[];
+      slaEntries?: ImportedSlaEntry[];
     }
-  ) => Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }>;
+  ) => Promise<{
+    added: number;
+    updated: number;
+    total: number;
+    removedGhostCount?: number;
+    removedCount?: number;
+    slaSyncedCount?: number;
+  }>;
 }
+
+const MAX_EXCEL_FILE_BYTES = 15 * 1024 * 1024;
 
 export function ExcelImportModal({
   isOpen,
@@ -53,6 +65,7 @@ export function ExcelImportModal({
   canReplaceImport = true,
   onConfirmImport,
 }: ExcelImportModalProps) {
+  const { confirm } = useFeedback();
   const allowedWorkSections: WorkSection[] = accessibleSections.includes('All')
     ? WORK_SECTIONS
     : (accessibleSections.filter((s): s is WorkSection => s !== 'All') as WorkSection[]);
@@ -78,10 +91,12 @@ export function ExcelImportModal({
   const [isDragging, setIsDragging] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
-  const [downloadingType, setDownloadingType] = useState<'sla' | 'simple' | null>(null);
+  const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false);
+  const [syncSlaTab, setSyncSlaTab] = useState(true);
   const [parseError, setParseError] = useState('');
   const [preview, setPreview] = useState<ExcelImportResult | null>(null);
   const [linkToExistingMap, setLinkToExistingMap] = useState<Record<string, string>>({});
+  const [selectedDeleteIds, setSelectedDeleteIds] = useState<Record<string, boolean>>({});
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const userPickedSectionRef = useRef(false);
@@ -99,19 +114,40 @@ export function ExcelImportModal({
   }, [preview, existingProjects, targetSection, defaultYear]);
 
   const replaceImpact = useMemo(() => {
-    if (!preview || preview.projects.length === 0 || effectiveImportMode !== 'replace') return null;
+    if (
+      !preview ||
+      preview.projects.length === 0 ||
+      (effectiveImportMode !== 'replace' && effectiveImportMode !== 'sync')
+    ) {
+      return null;
+    }
     return previewHubReplaceImpact(existingProjects, preview.projects, {
       section: targetSection,
       year: defaultYear,
     });
   }, [preview, existingProjects, targetSection, defaultYear, effectiveImportMode]);
 
+  const syncOrphanProjects = useMemo(() => {
+    if (effectiveImportMode !== 'sync' || !replaceImpact) return [];
+    const linkedExistingIds = new Set(Object.values(linkToExistingMap).filter(Boolean));
+    return replaceImpact.willDeleteProjects.filter((p) => !linkedExistingIds.has(p.id));
+  }, [effectiveImportMode, replaceImpact, linkToExistingMap]);
+
+  const activeDeleteIds = useMemo(
+    () =>
+      syncOrphanProjects
+        .filter((p) => Boolean(selectedDeleteIds[p.id]))
+        .map((p) => p.id),
+    [syncOrphanProjects, selectedDeleteIds]
+  );
+
   useEffect(() => {
     setConfirmResetDeletion(false);
+    setSelectedDeleteIds({});
   }, [effectiveImportMode, preview, targetSection, defaultYear]);
 
   useEffect(() => {
-    if (!canReplaceImport && importMode === 'replace') {
+    if (!canReplaceImport && (importMode === 'replace' || importMode === 'sync')) {
       setImportMode('merge');
     }
   }, [canReplaceImport, importMode]);
@@ -136,8 +172,10 @@ export function ExcelImportModal({
       userPickedSectionRef.current = false;
       userPickedYearRef.current = false;
       autoDetectedFileRef.current = null;
-      setImportMode('merge');
+      setImportMode(canReplaceImport ? 'sync' : 'merge');
       setConfirmResetDeletion(false);
+      setSelectedDeleteIds({});
+      setSyncSlaTab(true);
       setTargetSection(defaultWorkSection);
       setDefaultYear(/^\d{4}$/.test(selectedYear) ? selectedYear : String(new Date().getFullYear()));
       setParseError('');
@@ -149,11 +187,12 @@ export function ExcelImportModal({
       setFileBuffer(null);
       setPreview(null);
       setLinkToExistingMap({});
+      setSelectedDeleteIds({});
       setConfirmResetDeletion(false);
       setParseError('');
       setIsDragging(false);
     }
-  }, [isOpen, defaultWorkSection, selectedYear]);
+  }, [isOpen, defaultWorkSection, selectedYear, canReplaceImport]);
 
   // Re-parse automatically whenever options change on an already uploaded file
   useEffect(() => {
@@ -279,6 +318,12 @@ export function ExcelImportModal({
       setPreview(null);
       return;
     }
+    if (file.size > MAX_EXCEL_FILE_BYTES) {
+      setParseError('Ukuran file Excel melebihi batas aman 15 MB. Pisahkan sheet atau kompres file terlebih dahulu.');
+      setFileBuffer(null);
+      setPreview(null);
+      return;
+    }
     setFileName(file.name);
     setParseError('');
     const buf = await file.arrayBuffer();
@@ -310,18 +355,14 @@ export function ExcelImportModal({
     }
   };
 
-  const handleDownloadTemplate = async (type: 'sla' | 'simple') => {
-    if (downloadingType) return;
-    setDownloadingType(type);
+  const handleDownloadTemplate = async () => {
+    if (isDownloadingTemplate) return;
+    setIsDownloadingTemplate(true);
     try {
       const mod = await import('../excelImport');
-      if (type === 'simple') {
-        await mod.downloadSimpleExcelTemplate(targetSection, defaultYear);
-      } else {
-        await mod.downloadExcelTemplate(targetSection, defaultYear);
-      }
+      await mod.downloadExcelTemplate(targetSection, defaultYear);
     } finally {
-      setDownloadingType(null);
+      setIsDownloadingTemplate(false);
     }
   };
 
@@ -332,6 +373,18 @@ export function ExcelImportModal({
   const handleConfirm = async () => {
     if (!preview || preview.projects.length === 0 || isImporting) return;
     if (needsResetDeletionConfirm && !confirmResetDeletion) return;
+    if (effectiveImportMode === 'replace') {
+      const ok = await confirm({
+        tone: 'danger',
+        title: `Timpa Seluruh Project Section ${targetSection} (${defaultYear})?`,
+        description:
+          'Mode Reset & Import akan menimpa daftar proyek lama pada section dan tahun tersebut dengan isi file Excel ini.',
+        detail: `${preview.projects.length} proyek akan diimpor ke Section ${targetSection} (${defaultYear})`,
+        confirmLabel: 'Ya, Reset & Import',
+        cancelLabel: 'Batal',
+      });
+      if (!ok) return;
+    }
     setIsImporting(true);
     setParseError('');
     try {
@@ -339,7 +392,12 @@ export function ExcelImportModal({
         mode: effectiveImportMode,
         section: targetSection,
         year: defaultYear,
-        linkToExistingMap: effectiveImportMode === 'merge' ? linkToExistingMap : undefined,
+        linkToExistingMap:
+          effectiveImportMode === 'merge' || effectiveImportMode === 'sync'
+            ? linkToExistingMap
+            : undefined,
+        deleteExistingIds: effectiveImportMode === 'sync' ? activeDeleteIds : undefined,
+        slaEntries: syncSlaTab && preview.slaEntries.length > 0 ? preview.slaEntries : undefined,
       });
       onClose();
     } catch (err) {
@@ -391,7 +449,7 @@ export function ExcelImportModal({
                 Import Project dari Excel (.xlsx)
               </h2>
               <p className="text-[11px] text-slate-500">
-                Deteksi kolom otomatis — mendukung Timeline SLA resmi, sheet yang sudah dimodifikasi, maupun tabel sederhana
+                Format baku Timeline SLA ({targetSection === 'IMP' ? '5' : '4'} tab + sinkronisasi otomatis tab SLA) &amp; tetap mendukung tabel Excel sederhana
               </p>
             </div>
           </div>
@@ -399,23 +457,20 @@ export function ExcelImportModal({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => handleDownloadTemplate('simple')}
-              disabled={downloadingType !== null}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 text-emerald-800 text-xs font-semibold transition-colors"
-              title="Template 1 baris header tanpa merge cell (mudah diisi + mendukung 14 tahap SLA)"
+              data-testid="download-official-template-btn"
+              onClick={handleDownloadTemplate}
+              disabled={isDownloadingTemplate}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 text-emerald-800 text-xs font-semibold transition-colors cursor-pointer"
+              title={
+                targetSection === 'IMP'
+                  ? 'Template baku 5 tab (MAIN PROJECT, ADDITIONAL PROJECT, ADDITIONAL PANEL MI, SLA, REKAP CLOSED PROJECT)'
+                  : 'Template baku 4 tab (MAIN PROJECT, ADDITIONAL PROJECT, SLA, REKAP CLOSED PROJECT)'
+              }
             >
               <Download className="w-3.5 h-3.5 text-emerald-600" />
-              {downloadingType === 'simple' ? 'Menyiapkan...' : 'Template Sederhana'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDownloadTemplate('sla')}
-              disabled={downloadingType !== null}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
-              title="Template resmi 2 sheet (MAIN PROJECT & ADDITIONAL PROJECT)"
-            >
-              <Download className="w-3.5 h-3.5 text-slate-500" />
-              {downloadingType === 'sla' ? 'Menyiapkan...' : 'Template SLA Resmi'}
+              {isDownloadingTemplate
+                ? 'Menyiapkan...'
+                : `Template Resmi (${targetSection === 'IMP' ? '5' : '4'} Tab)`}
             </button>
             <button
               type="button"
@@ -490,9 +545,12 @@ export function ExcelImportModal({
                 onChange={(e) => setImportMode(e.target.value as ExcelImportMode)}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20 focus:border-[#D9232E]"
               >
-                <option value="merge">Update Timeline</option>
                 {canReplaceImport && (
-                  <option value="replace">Ganti Semua Project (Reset)</option>
+                  <option value="sync">Sinkronkan &amp; Analisa (Rekomendasi)</option>
+                )}
+                <option value="merge">Update Timeline (Gabung Aman)</option>
+                {canReplaceImport && (
+                  <option value="replace">Reset Total (Ubah Semua)</option>
                 )}
               </select>
             </div>
@@ -651,9 +709,15 @@ export function ExcelImportModal({
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl border border-slate-200 bg-white">
-                  <div className="text-[10px] font-semibold text-slate-400 uppercase">Main / Add</div>
+                  <div className="text-[10px] font-semibold text-slate-400 uppercase">
+                    {targetSection === 'IMP' || preview.summary.panelMiCount > 0
+                      ? 'Main / Add / Panel MI'
+                      : 'Main / Add'}
+                  </div>
                   <div className="text-sm font-bold text-slate-800 tabular-nums">
-                    {preview.summary.mainCount} / {preview.summary.additionalCount}
+                    {targetSection === 'IMP' || preview.summary.panelMiCount > 0
+                      ? `${preview.summary.mainCount} / ${preview.summary.additionalCount} / ${preview.summary.panelMiCount}`
+                      : `${preview.summary.mainCount} / ${preview.summary.additionalCount}`}
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/50">
@@ -681,6 +745,29 @@ export function ExcelImportModal({
                   </div>
                 </div>
               </div>
+
+              {preview.slaEntries.length > 0 && (
+                <div
+                  data-testid="excel-import-sla-sync-banner"
+                  className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <label className="flex items-start gap-2 cursor-pointer select-none min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={syncSlaTab}
+                      onChange={(e) => setSyncSlaTab(e.target.checked)}
+                      className="mt-0.5 rounded border-sky-300 text-[#D9232E] focus:ring-[#D9232E]"
+                    />
+                    <span>
+                      <strong className="font-semibold">
+                        Tab SLA terdeteksi ({preview.slaEntries.length} aktivitas)
+                      </strong>
+                      {' — '}
+                      Sinkronkan otomatis ke Support Data KPI per PIC (tab REKAP dilewati otomatis).
+                    </span>
+                  </label>
+                </div>
+              )}
 
               {preview.fixedTypos.length > 0 && (
                 <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2">
@@ -838,8 +925,108 @@ export function ExcelImportModal({
                 </section>
               )}
 
+              {/* Smart Sync Mode Selective Orphan Review Panel */}
+              {effectiveImportMode === 'sync' && replaceImpact && (
+                <section
+                  data-testid="hub-import-sync-orphan-panel"
+                  className="rounded-xl border border-amber-200 bg-amber-50/40 overflow-hidden"
+                >
+                  <div className="px-3.5 py-2.5 border-b border-amber-200/80 bg-amber-50/80 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
+                      <div className="min-w-0">
+                        <h3 className="text-xs font-semibold text-slate-900">
+                          Analisa Sinkronisasi — Section {targetSection} ({defaultYear})
+                        </h3>
+                        <p className="text-[11px] text-slate-700 tabular-nums mt-0.5">
+                          Data lama tidak langsung dihapus.{' '}
+                          {syncOrphanProjects.length > 0
+                            ? `${syncOrphanProjects.length} proyek lama tidak ditemukan di Excel (${activeDeleteIds.length} dipilih untuk dihapus).`
+                            : 'Semua proyek lama di Hub cocok dengan isi Excel ini.'}
+                        </p>
+                      </div>
+                    </div>
+                    {syncOrphanProjects.length > 0 && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: Record<string, boolean> = {};
+                            syncOrphanProjects.forEach((p) => {
+                              next[p.id] = true;
+                            });
+                            setSelectedDeleteIds(next);
+                          }}
+                          className="px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-50 text-[11px] font-semibold text-amber-900"
+                        >
+                          Pilih Semua
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDeleteIds({})}
+                          className="px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600"
+                        >
+                          Batal Semua
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {syncOrphanProjects.length > 0 && (
+                    <div className="divide-y divide-amber-200/60 max-h-44 overflow-y-auto bg-white">
+                      {syncOrphanProjects.map((proj) => {
+                        const checked = Boolean(selectedDeleteIds[proj.id]);
+                        const hasKpiData = Boolean(
+                          proj.benefitResult ||
+                            proj.sensoricResult ||
+                            (proj.documentRevisions && proj.documentRevisions > 0) ||
+                            proj.ippMonth !== undefined
+                        );
+                        return (
+                          <label
+                            key={`sync-orphan-${proj.id}`}
+                            className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs hover:bg-amber-50/40 cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setSelectedDeleteIds((prev) => ({
+                                    ...prev,
+                                    [proj.id]: e.target.checked,
+                                  }))
+                                }
+                                className="rounded border-slate-300 text-[#D9232E] focus:ring-[#D9232E]"
+                              />
+                              <span className="font-mono text-[11px] font-semibold text-slate-700 shrink-0">
+                                {proj.kodeProject}
+                              </span>
+                              <span className="text-slate-800 truncate">{proj.namaProject}</span>
+                              {hasKpiData && (
+                                <span className="text-[10px] font-semibold text-amber-700 shrink-0">
+                                  · Memiliki data KPI/IPP
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={cn(
+                                'text-[10px] font-semibold shrink-0',
+                                checked ? 'text-rose-700' : 'text-emerald-700'
+                              )}
+                            >
+                              {checked ? 'Akan dihapus' : 'Dipertahankan'}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
+
               {/* Duplicate Guard & KPI Sync Reconciliation Panel */}
-              {hubReconcile && effectiveImportMode === 'merge' && (
+              {hubReconcile && (effectiveImportMode === 'merge' || effectiveImportMode === 'sync') && (
                 <section
                   data-testid="hub-import-reconciliation-panel"
                   className="rounded-xl border border-slate-200/90 bg-white overflow-hidden"
@@ -1055,7 +1242,9 @@ export function ExcelImportModal({
         <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/80 flex items-center justify-between gap-3 shrink-0">
           <p className="text-[11px] text-slate-500">
             {effectiveImportMode === 'replace'
-              ? `Mode Ganti Semua Project (Reset): data Section ${targetSection} Tahun ${defaultYear} diganti penuh; review KPI proyek cocok tetap dijaga.`
+              ? `Mode Reset Total (Ubah Semua): data Section ${targetSection} Tahun ${defaultYear} diganti penuh; review KPI proyek cocok tetap dijaga.`
+              : effectiveImportMode === 'sync'
+              ? `Mode Sinkronkan & Analisa: proyek cocok diperbarui, duplikat digabung, dan hanya ${activeDeleteIds.length} proyek yang Anda centang yang akan dihapus.`
               : `Mode Update Timeline: proyek cocok diperbarui in-place, proyek baru ditambahkan, dan proyek lama yang tidak ada di Excel tetap aman.`}
           </p>
           <div className="flex items-center gap-2 shrink-0">
@@ -1084,6 +1273,10 @@ export function ExcelImportModal({
                 : preview
                 ? effectiveImportMode === 'replace'
                   ? `Reset & Import ${preview.projects.length} Project`
+                  : effectiveImportMode === 'sync'
+                  ? activeDeleteIds.length > 0
+                    ? `Sinkronkan (${preview.projects.length}) & Hapus ${activeDeleteIds.length}`
+                    : `Sinkronkan ${preview.projects.length} Project`
                   : `Update ${preview.projects.length} Project`
                 : 'Import Project'}
             </button>

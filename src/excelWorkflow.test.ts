@@ -19,7 +19,10 @@ import {
   normalizeProject,
 } from './utils';
 import { createLocalDataStore, StorageBackend } from './services/dataStore';
-import { Project, SLA_STEPS } from './types';
+import { EmployeeSupportData, Project, SLA_STEPS } from './types';
+import { buildImpStaffMonthlyKPI } from './impStaffKpi';
+import { buildSectionHeadMonthlyKPI } from './sectionHeadKpi';
+import { USER_ACCOUNTS } from './auth/users';
 
 function createMemoryStorage(): StorageBackend {
   const map = new Map<string, string>();
@@ -110,18 +113,24 @@ test('MTPP 2026 dataset has exact 142 projects matching all confirmed user choic
   }
 });
 
-test('buildTimelineWorkbook produces Section 10 2-sheet workbook and round-trips through parseExcelWorkbook', async () => {
+test('buildTimelineWorkbook produces standardized 4-sheet workbook for MTPP and round-trips through parseExcelWorkbook', async () => {
   const wb = buildTimelineWorkbook(mockProjects, '2026', 'MTPP');
 
-  assert.equal(wb.worksheets.length, 2);
+  assert.equal(wb.worksheets.length, 4);
   const mainSheet = wb.getWorksheet('MAIN PROJECT 2026');
   const addSheet = wb.getWorksheet('ADDITIONAL PROJECT');
+  const slaSheet = wb.getWorksheet('SLA');
+  const rekapSheet = wb.getWorksheet('REKAP CLOSED PROJECT');
   assert.ok(mainSheet, 'MAIN PROJECT 2026 sheet exists');
   assert.ok(addSheet, 'ADDITIONAL PROJECT sheet exists');
+  assert.ok(slaSheet, 'SLA sheet exists');
+  assert.ok(rekapSheet, 'REKAP CLOSED PROJECT sheet exists');
 
-  // Tab colors per Section 10.1
+  // Standardized tab colors
   assert.equal(mainSheet!.properties.tabColor?.argb, 'FFFF0000');
   assert.equal(addSheet!.properties.tabColor?.argb, 'FF002060');
+  assert.equal(slaSheet!.properties.tabColor?.argb, 'FF00B050');
+  assert.equal(rekapSheet!.properties.tabColor?.argb, 'FF1F4E79');
 
   // Freeze pane I12 (xSplit=8, ySplit=11)
   assert.equal((mainSheet!.views[0] as any).xSplit, 8);
@@ -375,26 +384,47 @@ test('all 142 projects round-trip losslessly across every field and match Sectio
   // Section 10.11 newline restoration from ' — ' on project name
   assert.ok(String(addSheet.getCell('E15').value).includes('\nPrevious project tim PPR'));
 
-  // Section 10.7 & 10.8 Rencana vs Extend row formulas & colors
-  // MTADD-04: row 15 (Rencana) has AB=AA15-Z15 (0); row 16 (Extend-1) has AB formula AA16-Z15 = 30
-  assert.equal((addSheet.getCell('AB15').value as any).formula, 'AA15-Z15');
+  // Standardized NPL Rencana vs Extend row formulas & colors
+  // MTADD-04: row 15 (Rencana) has guarded AB formula (0); row 16 (Extend-1) has guarded AB formula (30) & blank B..D/AG
+  assert.equal(
+    (addSheet.getCell('AB15').value as any).formula,
+    'IF(AND(ISNUMBER(AA15),ISNUMBER(Z15)),MAX(0,AA15-Z15),"")'
+  );
   assert.equal((addSheet.getCell('AB15').value as any).result ?? 0, 0);
-  assert.equal((addSheet.getCell('AB16').value as any).formula, 'AA16-Z15');
+  assert.equal(
+    (addSheet.getCell('AB16').value as any).formula,
+    'IF(AND(ISNUMBER(AA16),ISNUMBER(Z15)),MAX(0,AA16-Z15),"")'
+  );
   assert.equal((addSheet.getCell('AB16').value as any).result, 30);
+  assert.equal(addSheet.getCell('B16').value, null);
+  assert.equal(addSheet.getCell('D16').value, null);
+  assert.equal(addSheet.getCell('AG16').value, '');
+  assert.equal((addSheet.getCell('E16').fill as any)?.fgColor?.argb, 'FFFFFF00');
+  assert.equal((addSheet.getCell('AG16').fill as any)?.fgColor?.argb, 'FFFFFF00');
 
-  // MTADD-39 (Overdue, rows 53–57): completed stages I..N have #FBE5D6; incomplete stages P/S/V & Extend rows have NO orange fill; Z53:Z57 merged
+  // MTADD-39 (Overdue, rows 53–57): completed stages I..N have #FBE5D6; incomplete stages P/S/V & Extend rows have NO orange fill; Z57 is NOT merged (NPL standard)
   assert.equal((addSheet.getCell('I53').fill as any)?.fgColor?.argb, 'FFFBE5D6');
   assert.equal((addSheet.getCell('N53').fill as any)?.fgColor?.argb, 'FFFBE5D6');
   assert.equal((addSheet.getCell('P53').fill as any)?.fgColor?.argb, undefined);
   assert.equal((addSheet.getCell('S53').fill as any)?.fgColor?.argb, undefined);
   assert.equal((addSheet.getCell('X53').fill as any)?.fgColor?.argb, undefined);
   assert.equal((addSheet.getCell('S57').fill as any)?.fgColor?.argb, undefined);
-  assert.equal(addSheet.getCell('Z57').isMerged, true);
-  assert.equal(addSheet.getCell('Z57').master.address, 'Z53');
-  assert.equal((addSheet.getCell('AB53').value as any).formula, 'AA53-Z53');
+  assert.equal(addSheet.getCell('Z57').isMerged, false);
+  assert.equal(
+    (addSheet.getCell('AB53').value as any).formula,
+    'IF(AND(ISNUMBER(AA53),ISNUMBER(Z53)),MAX(0,AA53-Z53),"")'
+  );
   assert.equal((addSheet.getCell('AB53').value as any).result ?? 0, 0);
-  assert.equal((addSheet.getCell('AB57').value as any).formula, 'AA57-Z53');
+  assert.equal(
+    (addSheet.getCell('AB57').value as any).formula,
+    'IF(AND(ISNUMBER(AA57),ISNUMBER(Z53)),MAX(0,AA57-Z53),"")'
+  );
   assert.equal((addSheet.getCell('AB57').value as any).result, 122);
+
+  // Column AG Status Project value & dropdown Data Validation
+  assert.equal(addSheet.getCell('AG10').value || addSheet.getCell('AG9').value, 'STATUS PROJECT');
+  assert.equal(addSheet.getCell('AG53').value, 'ON GOING');
+  assert.deepEqual(addSheet.getCell('AG53').dataValidation?.formulae, ['"CLOSED,ON GOING,CANCEL/HOLD"']);
 
   // Section 10.10 comments live on Extend-1 row (row 28) without hardcoded user-specific prefix
   assert.equal(addSheet.getCell('S27').note, undefined);
@@ -426,41 +456,46 @@ test('all 142 projects round-trip losslessly across every field and match Sectio
   assert.equal(isoOf(addSheet.getCell('V117').value), '2026-10-16'); // PACKADD-33 Rencana S13
   assert.equal(isoOf(addSheet.getCell('V118').value), '2026-11-30'); // PACKADD-33 Extend-1 S13
 
-  // Item 4: Recap Block 1 helper cells (MAIN C51=37, H62=F54+F58; ADDITIONAL C132=105, H140=F141-F140)
+  // Item 4: Dynamic Recap Block 1 helper cells & COUNTIFS referencing $AG$
   const mainProjects = mockProjects.filter((p) => p.sheetGroup === 'MAIN');
   const addProjects = mockProjects.filter((p) => p.sheetGroup === 'ADDITIONAL');
   const mainActiveClosed = mainProjects.filter((p) => p.status !== 'Hold/Cancel').length;
   const addActiveClosed = addProjects.filter((p) => p.status !== 'Hold/Cancel').length;
-  assert.equal(mainSheet.getCell('C51').value, 37);
+  assert.equal((mainSheet.getCell('C51').value as any).result, 37);
   assert.equal(mainSheet.getCell('E53').value, 'PENCAPAIAN PER');
   assert.equal((mainSheet.getCell('F55').fill as any)?.fgColor?.argb, 'FFCCFFCC');
+  assert.ok(String((mainSheet.getCell('F55').value as any).formula).includes('COUNTIFS'));
+  assert.ok(String((mainSheet.getCell('F55').value as any).formula).includes('$AG$12:'));
   assert.equal((mainSheet.getCell('H62').value as any).formula, 'F54+F58');
   assert.equal((mainSheet.getCell('H62').value as any).result, mainActiveClosed);
 
-  assert.equal(addSheet.getCell('C132').value, 105);
+  assert.equal((addSheet.getCell('C132').value as any).result, 105);
   assert.equal(addSheet.getCell('E131').value, 'PENCAPAIAN PER');
   assert.equal((addSheet.getCell('F133').fill as any)?.fgColor?.argb, undefined);
   assert.equal((addSheet.getCell('H140').value as any).formula, 'F141-F140');
   assert.equal((addSheet.getCell('H140').value as any).result, addActiveClosed);
 
-  // Item 1: Recap Block 2 category/status fills & medium outer border on both sheets
+  // Item 1: Recap Block 2 unified NPL category/status fills & medium outer border on both sheets
   assert.equal((addSheet.getCell('E144').fill as any)?.fgColor?.argb, undefined);
   assert.equal(addSheet.getCell('E144').border?.top?.style, 'medium');
   assert.equal(addSheet.getCell('E144').border?.left?.style, 'medium');
   assert.equal(addSheet.getCell('I144').border?.right?.style, 'medium');
-  assert.equal((addSheet.getCell('E145').fill as any)?.fgColor?.argb, 'FF1BFF20');
+  assert.equal((addSheet.getCell('E145').fill as any)?.fgColor?.argb, 'FF21EC12');
   assert.equal((addSheet.getCell('E146').fill as any)?.fgColor?.argb, 'FFFF0000');
   assert.equal((addSheet.getCell('E147').fill as any)?.fgColor?.argb, 'FF002060');
   assert.equal(addSheet.getCell('E147').font?.color?.argb, 'FFFFFFFF');
   assert.equal((addSheet.getCell('E148').fill as any)?.fgColor?.argb, 'FFF24FBD');
+  assert.equal(addSheet.getCell('E148').font?.color?.argb, 'FFFFFFFF');
   assert.equal((addSheet.getCell('E153').fill as any)?.fgColor?.argb, 'FF7F7F7F');
   assert.equal(addSheet.getCell('E153').font?.color?.argb, 'FFFFFFFF');
   assert.equal(addSheet.getCell('I154').border?.bottom?.style, 'medium');
   assert.equal(addSheet.getCell('I154').border?.right?.style, 'medium');
 
-  assert.equal((mainSheet.getCell('E66').fill as any)?.fgColor?.argb, 'FF1BFF20');
-  assert.equal((mainSheet.getCell('E68').fill as any)?.fgColor?.argb, 'FF031DBD');
-  assert.equal((mainSheet.getCell('E69').fill as any)?.fgColor?.argb, 'FFF24ABD');
+  assert.equal((mainSheet.getCell('E66').fill as any)?.fgColor?.argb, 'FF21EC12');
+  assert.equal((mainSheet.getCell('E68').fill as any)?.fgColor?.argb, 'FF002060');
+  assert.equal(mainSheet.getCell('E68').font?.color?.argb, 'FFFFFFFF');
+  assert.equal((mainSheet.getCell('E69').fill as any)?.fgColor?.argb, 'FFF24FBD');
+  assert.equal(mainSheet.getCell('E69').font?.color?.argb, 'FFFFFFFF');
   assert.equal(mainSheet.getCell('E65').border?.top?.style, 'medium');
   assert.equal(mainSheet.getCell('I75').border?.bottom?.style, 'medium');
 
@@ -939,6 +974,282 @@ test('Modul A UAT: unkeyed empty-target extend-process row (NUTFACTS-03 pattern)
   assert.equal(p.actualDates?.[9], '2026-08-31', 'Parent Completed actualDates must NOT be overwritten by unkeyed empty-target extend row');
   assert.equal(p.delayDays, 0, 'Parent delayDays must remain 0');
   assert.ok((p.extendHistory?.length || 0) >= 1, 'Extend row must still be logged in extendHistory');
+});
+
+test('IMP standardized 5-tab export includes ADDITIONAL PANEL MI, SLA, and REKAP CLOSED PROJECT and round-trips with SLA auto-import', async () => {
+  const impProjects: Project[] = [
+    normalizeProject({
+      id: 'IMP-1',
+      kodeProject: 'IMP26-PPR-01',
+      namaProject: 'Improvement Chicken Katsu',
+      section: 'IMP',
+      sheetGroup: 'MAIN',
+      kategori: 'Heavy',
+      requestBy: 'MARKETING',
+      pic: 'RUBI',
+      targetPenyelesaian: '2026-03-15',
+      initialTargetDate: '2026-03-15',
+      progress: 100,
+      status: 'Completed',
+      delayDays: 0,
+      notes: '',
+      steps: Array(14).fill(false).map((_, i) => i <= 2),
+      skippedSteps: Object.fromEntries(Array.from({ length: 14 }, (_, i) => [i, i > 2])),
+      targetDates: { 0: '2026-01-10', 1: '2026-02-01', 2: '2026-03-15' },
+      actualDates: { 0: '2026-01-10', 1: '2026-02-01', 2: '2026-03-14' },
+      year: '2026',
+    }),
+    normalizeProject({
+      id: 'IMP-2',
+      kodeProject: 'IMP26-ADD-01',
+      namaProject: 'Improvement Sauce Teriyaki',
+      section: 'IMP',
+      sheetGroup: 'ADDITIONAL',
+      kategori: 'Medium',
+      requestBy: 'QA',
+      pic: 'AIDA',
+      targetPenyelesaian: '2026-04-20',
+      initialTargetDate: '2026-04-20',
+      progress: 50,
+      status: 'On-Going',
+      delayDays: 0,
+      notes: '',
+      steps: Array(14).fill(false).map((_, i) => i === 0),
+      skippedSteps: Object.fromEntries(Array.from({ length: 14 }, (_, i) => [i, i > 1])),
+      targetDates: { 0: '2026-03-01', 1: '2026-04-20' },
+      actualDates: { 0: '2026-03-01' },
+      year: '2026',
+    }),
+    normalizeProject({
+      id: 'IMP-3',
+      kodeProject: 'IMP26-PANEL-MI-01',
+      namaProject: 'Panel Organoleptik Menu MI Bento',
+      section: 'IMP',
+      sheetGroup: 'ADDITIONAL_PANEL_MI',
+      projectGroup: 'C. ADDITIONAL PANEL MENU INNOVATION (MI)',
+      kategori: 'Easy',
+      requestBy: 'MENU INNOVATION',
+      pic: 'TIARA',
+      targetPenyelesaian: '2026-02-28',
+      initialTargetDate: '2026-02-28',
+      progress: 100,
+      status: 'Completed',
+      delayDays: 0,
+      notes: '',
+      steps: Array(14).fill(false).map((_, i) => i <= 1),
+      skippedSteps: Object.fromEntries(Array.from({ length: 14 }, (_, i) => [i, i > 1])),
+      targetDates: { 0: '2026-02-05', 1: '2026-02-28' },
+      actualDates: { 0: '2026-02-05', 1: '2026-02-25' },
+      year: '2026',
+    }),
+  ];
+
+  const manualKPIs: Record<string, EmployeeSupportData> = {
+    TIARA: {
+      '2026-Feb': {
+        slaEntries: [
+          {
+            id: 'sla-t-1',
+            date: '2026-02-12',
+            desc: 'Panel Sensori Menu MI',
+          },
+        ],
+        kaizenEntries: [],
+        docScore: 0,
+      },
+    },
+  };
+
+  const sekarUser = USER_ACCOUNTS.find((u) => u.picKey === 'SEKAR');
+  const wb = buildTimelineWorkbook(impProjects, '2026', 'IMP', {
+    manualKPIs,
+    teamUsers: USER_ACCOUNTS,
+    currentUser: sekarUser,
+  });
+
+  assert.deepEqual(
+    wb.worksheets.map((ws) => ws.name),
+    ['MAIN PROJECT 2026', 'ADDITIONAL PROJECT', 'ADDITIONAL PANEL MI', 'SLA', 'REKAP CLOSED PROJECT']
+  );
+
+  const panelSheet = wb.getWorksheet('ADDITIONAL PANEL MI')!;
+  assert.equal(panelSheet.properties.tabColor?.argb, 'FF7030A0');
+  assert.equal(panelSheet.getCell('D12').value, 'IMP26-PANEL-MI-01');
+  assert.equal(panelSheet.getCell('AG12').value, 'CLOSED');
+
+  const rekapSheet = wb.getWorksheet('REKAP CLOSED PROJECT')!;
+  const rekapFormulaTexts: string[] = [];
+  rekapSheet.eachRow((row) => {
+    row.eachCell((cell) => {
+      const v = cell.value as any;
+      if (v && typeof v === 'object' && typeof v.formula === 'string') {
+        rekapFormulaTexts.push(v.formula);
+      }
+    });
+  });
+  assert.ok(
+    rekapFormulaTexts.some((f) => f.includes('ADDITIONAL PANEL MI')),
+    'REKAP CLOSED PROJECT must include cross-sheet formula referencing ADDITIONAL PANEL MI for IMP'
+  );
+
+  const buf = await wb.xlsx.writeBuffer();
+  const parsed = await parseExcelWorkbook(buf as ArrayBuffer, {
+    targetSection: 'IMP',
+    defaultYear: '2026',
+    normalizeCodePrefix: true,
+    treatHoldNotesAsHold: true,
+    fillCompletedActualDates: true,
+    fixObviousYearTypos: true,
+  });
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  assert.equal(parsed.summary.total, 3);
+  assert.equal(parsed.summary.mainCount, 1);
+  assert.equal(parsed.summary.additionalCount, 1);
+  assert.equal(parsed.summary.panelMiCount, 1);
+  assert.equal(parsed.summary.slaCount, 1);
+  assert.equal(parsed.slaEntries.length, 1);
+  assert.equal(parsed.slaEntries[0].pic, 'TIARA');
+  assert.equal(parsed.slaEntries[0].month, 'Feb');
+  assert.equal(parsed.slaEntries[0].activity, 'Panel Sensori Menu MI');
+  assert.ok(parsed.ignoredSheets.includes('REKAP CLOSED PROJECT'));
+
+  const panelProj = parsed.projects.find((p) => p.kodeProject === 'IMP26-PANEL-MI-01');
+  assert.ok(panelProj);
+  assert.equal(panelProj!.sheetGroup, 'ADDITIONAL_PANEL_MI');
+  assert.equal(panelProj!.status, 'Completed');
+});
+
+test('Official standardized template has 4 tabs for NPL and 5 tabs for IMP and round-trips cleanly', async () => {
+  const nplWb = buildTemplateWorkbook('NPL', '2026');
+  assert.deepEqual(
+    nplWb.worksheets.map((ws) => ws.name),
+    ['MAIN PROJECT 2026', 'ADDITIONAL PROJECT', 'SLA', 'REKAP CLOSED PROJECT']
+  );
+
+  const impWb = buildTemplateWorkbook('IMP', '2026');
+  assert.deepEqual(
+    impWb.worksheets.map((ws) => ws.name),
+    ['MAIN PROJECT 2026', 'ADDITIONAL PROJECT', 'ADDITIONAL PANEL MI', 'SLA', 'REKAP CLOSED PROJECT']
+  );
+
+  const buf = await impWb.xlsx.writeBuffer();
+  const parsed = await parseExcelWorkbook(buf as ArrayBuffer, {
+    targetSection: 'IMP',
+    defaultYear: '2026',
+    normalizeCodePrefix: true,
+    treatHoldNotesAsHold: true,
+    fillCompletedActualDates: true,
+    fixObviousYearTypos: true,
+  });
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  assert.equal(parsed.summary.mainCount, 1);
+  assert.equal(parsed.summary.additionalCount, 1);
+  assert.equal(parsed.summary.panelMiCount, 1);
+  assert.ok(parsed.slaEntries.length >= 1, 'Official template SLA sample row is extracted automatically');
+  assert.ok(parsed.ignoredSheets.includes('REKAP CLOSED PROJECT'));
+});
+
+test('SLA & REKAP export strictly follows active section and logged-in user role (PIC isolation)', () => {
+  const tiaraUser = USER_ACCOUNTS.find((u) => u.picKey === 'TIARA')!;
+  const mixedProjects: Project[] = [
+    normalizeProject({
+      id: 'P-TIARA',
+      kodeProject: 'IMP26-PANEL-MI-09',
+      namaProject: 'Panel MI Tiara',
+      section: 'IMP',
+      sheetGroup: 'ADDITIONAL_PANEL_MI',
+      kategori: 'Easy',
+      requestBy: 'MI',
+      pic: 'TIARA',
+      targetPenyelesaian: '2026-03-10',
+      progress: 100,
+      status: 'Completed',
+      delayDays: 0,
+      notes: '',
+      steps: Array(14).fill(false).map((_, i) => i === 0),
+      skippedSteps: Object.fromEntries(Array.from({ length: 14 }, (_, i) => [i, i > 0])),
+      targetDates: { 0: '2026-03-10' },
+      actualDates: { 0: '2026-03-09' },
+      year: '2026',
+    }),
+  ];
+  const manualKPIs: Record<string, EmployeeSupportData> = {
+    TIARA: {
+      '2026-Mar': {
+        slaEntries: [
+          { id: 't1', date: '2026-03-05', desc: 'Panel MI Tiara' },
+        ],
+        kaizenEntries: [],
+        docScore: 0,
+      },
+    },
+    RUBI: {
+      '2026-Mar': {
+        slaEntries: [
+          { id: 'r1', date: '2026-03-06', desc: 'Trial Rubi' },
+        ],
+        kaizenEntries: [],
+        docScore: 0,
+      },
+    },
+  };
+
+  const wb = buildTimelineWorkbook(mixedProjects, '2026', 'IMP', {
+    manualKPIs,
+    teamUsers: USER_ACCOUNTS,
+    currentUser: tiaraUser,
+  });
+
+  const slaSheet = wb.getWorksheet('SLA')!;
+  const slaDump: string[] = [];
+  slaSheet.eachRow((row) => {
+    row.eachCell((cell) => {
+      if (typeof cell.value === 'string') slaDump.push(cell.value);
+    });
+  });
+  assert.ok(slaDump.some((t) => t.includes('Panel MI Tiara')), 'Own SLA entry must appear for PIC');
+  assert.equal(slaDump.some((t) => t.includes('Trial Rubi')), false, 'Other PIC SLA entry must NOT appear for Staff PIC');
+});
+
+test('IMP Additional Panel MI projects are counted in ALL IMP KPIs (Tiara Staff & Sekar Section Head)', () => {
+  const panelMiClosed: Project = normalizeProject({
+    id: 'IMP-MI-KPI-1',
+    kodeProject: 'IMP26-PANEL-MI-05',
+    namaProject: 'Panel Organoleptik Menu MI Q1',
+    section: 'IMP',
+    sheetGroup: 'ADDITIONAL_PANEL_MI',
+    kategori: 'Easy',
+    requestBy: 'MENU INNOVATION',
+    pic: 'TIARA',
+    targetPenyelesaian: '2026-02-20',
+    initialTargetDate: '2026-02-20',
+    progress: 100,
+    status: 'Completed',
+    delayDays: 0,
+    notes: '',
+    steps: Array(14).fill(false).map((_, i) => i === 0 || i === 13),
+    skippedSteps: Object.fromEntries(Array.from({ length: 14 }, (_, i) => [i, i !== 0 && i !== 13])),
+    targetDates: { 0: '2026-02-01', 13: '2026-02-20' },
+    actualDates: { 0: '2026-02-01', 13: '2026-02-18' },
+    year: '2026',
+  });
+
+  const tiaraMonthly = buildImpStaffMonthlyKPI([panelMiClosed], 'TIARA', {}, '2026');
+  const tiaraFeb = tiaraMonthly['Feb'];
+  assert.equal(tiaraFeb.closedProjectCount, 1, 'Tiara IMP Staff KPI must count Additional Panel MI closed project');
+  assert.equal(tiaraFeb.metrics.productivity.monthlyPct, 100);
+  assert.equal(tiaraFeb.metrics.compliance.monthlyPct, 100);
+
+  const sekarUser = USER_ACCOUNTS.find((u) => u.picKey === 'SEKAR')!;
+  const sekarMonthly = buildSectionHeadMonthlyKPI([panelMiClosed], sekarUser, {}, '2026', USER_ACCOUNTS);
+  const sekarFeb = sekarMonthly['Feb'];
+  assert.equal(sekarFeb.detail.closedProjectsCount, 1, 'Sekar IMP Section Head KPI must count Additional Panel MI closed project');
+  assert.equal(sekarFeb.metrics.timeline.active, true, 'Sekar timeline KPI must include Additional Panel MI closed project');
+  assert.equal(sekarFeb.metrics.productivity.active, true, 'Sekar productivity KPI must include Additional Panel MI closed project');
 });
 
 

@@ -1,5 +1,6 @@
 import {
   ActivityLogEntry,
+  BackupRestoreOptions,
   EmployeeSupportData,
   EmployeeYearKPIDoc,
   HandoverResult,
@@ -76,16 +77,29 @@ async function workspaceApiRequest<T>(
   );
 }
 
+const LEGACY_TEAM_DIRECTORY_STORAGE_KEY = 'rd_synergy_team_directory_v1';
+
+function purgeLegacyTeamDirectoryStorage(storage?: StorageBackend): void {
+  try {
+    const backend = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    backend?.removeItem(LEGACY_TEAM_DIRECTORY_STORAGE_KEY);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
 /**
  * Cloudflare D1 / SQLite-backed DataStore implementing the full DataStoreAdapter contract.
  * All workspace data (projects, KPI & support, years, imports, backup restores, handovers)
  * is stored persistently in D1 via authenticated Bearer API endpoints.
- * Only lightweight UI preferences (selectedYear, backupHistory, local directory cache) remain in browser storage.
+ * Employee directory (PII: NIK, email, WhatsApp) is kept strictly in memory and NEVER written to localStorage.
  */
 export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
   const localPrefs = createLocalDataStore(storage, []);
+  let sessionTeamDirectory: UserAccount[] = [];
   let latestMutationRevision: string | null = null;
   const inFlightBootstrapRequests = new Map<string, Promise<WorkspaceBootstrapResult>>();
+  purgeLegacyTeamDirectoryStorage(storage);
 
   const recordMutationRevision = (payload: { revision?: unknown } | null | undefined) => {
     if (payload && typeof payload.revision === 'string' && payload.revision.trim()) {
@@ -379,7 +393,8 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
 
     async restoreYearlyBackup(
       payload: YearlyBackupPayload,
-      mode: RestoreMode
+      mode: RestoreMode,
+      options?: BackupRestoreOptions
     ): Promise<{ projects: Project[]; manualKPIs: Record<string, EmployeeSupportData> }> {
       const res = await workspaceApiRequest<{
         projects?: Project[];
@@ -387,7 +402,7 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
         revision?: string;
       }>('/api/backup/restore', {
         method: 'POST',
-        body: { payload, mode },
+        body: { payload, mode, ...(options ? { options } : {}) },
       });
       if (!Array.isArray(res.projects)) {
         throw new Error('Respons pemulihan backup dari server tidak valid.');
@@ -406,13 +421,21 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
         section: WorkSection;
         year: string;
         linkToExistingMap?: Record<string, string>;
+        deleteExistingIds?: string[];
       }
-    ): Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }> {
+    ): Promise<{
+      added: number;
+      updated: number;
+      total: number;
+      removedGhostCount?: number;
+      removedCount?: number;
+    }> {
       const res = await workspaceApiRequest<{
         added: number;
         updated: number;
         total: number;
         removedGhostCount?: number;
+        removedCount?: number;
         revision?: string;
       }>('/api/projects/import', {
         method: 'POST',
@@ -422,6 +445,7 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
           section: options.section,
           year: options.year,
           linkToExistingMap: options.linkToExistingMap,
+          deleteExistingIds: options.deleteExistingIds,
         },
       });
       recordMutationRevision(res);
@@ -430,6 +454,7 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
         updated: res.updated,
         total: res.total,
         removedGhostCount: res.removedGhostCount,
+        removedCount: res.removedCount,
       };
     },
 
@@ -476,17 +501,23 @@ export function createApiDataStore(storage?: StorageBackend): DataStoreAdapter {
       return res.backupHistory || {};
     },
 
-    // Local directory cache & lightweight UI preferences (team mutations persist via authClient.syncDatabaseUsers)
+    // Memory-only team directory cache (PII such as NIK, email, WhatsApp is never stored in localStorage)
     loadTeamDirectory(): UserAccount[] {
-      return localPrefs.loadTeamDirectory();
+      return sessionTeamDirectory;
     },
 
     async loadTeamDirectoryAsync(): Promise<UserAccount[]> {
-      return localPrefs.loadTeamDirectoryAsync();
+      return sessionTeamDirectory;
     },
 
     async saveTeamDirectory(users: UserAccount[]): Promise<UserAccount[]> {
-      return localPrefs.saveTeamDirectory(users);
+      sessionTeamDirectory = users.map((u) => ({
+        ...u,
+        picKey: u.picKey.trim().toUpperCase(),
+        status: u.status === 'inactive' ? ('inactive' as const) : ('active' as const),
+      }));
+      purgeLegacyTeamDirectoryStorage(storage);
+      return sessionTeamDirectory;
     },
 
     loadCustomYears(): string[] {

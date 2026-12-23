@@ -14,6 +14,7 @@ import {
   DashboardPeriodFilter,
   DashboardScopeFilter,
   KPITrendMode,
+  classifySheetGroup,
 } from '../utils/dashboardAnalytics';
 import {
   MAX_CONCISE_WATCHLIST_ITEMS,
@@ -630,9 +631,21 @@ export function DashboardPptExportModal({
                 <div
                   role="group"
                   aria-label="Filter tipe project untuk PPT"
-                  className="grid grid-cols-3 bg-slate-100/90 p-0.5 rounded-lg"
+                  className={cn(
+                    'grid bg-slate-100/90 p-0.5 rounded-lg',
+                    targetSection === 'IMP' ||
+                      projects.some((p) => classifySheetGroup(p) === 'ADDITIONAL_PANEL_MI')
+                      ? 'grid-cols-4'
+                      : 'grid-cols-3'
+                  )}
                 >
-                  {SCOPE_OPTIONS.map((item) => (
+                  {[
+                    ...SCOPE_OPTIONS,
+                    ...(targetSection === 'IMP' ||
+                    projects.some((p) => classifySheetGroup(p) === 'ADDITIONAL_PANEL_MI')
+                      ? [{ id: 'ADDITIONAL_PANEL_MI' as const, label: 'MI' }]
+                      : []),
+                  ].map((item) => (
                     <button
                       key={item.id}
                       type="button"
@@ -704,6 +717,7 @@ export function DashboardPptExportModal({
               </div>
               <div className="text-[10px] text-slate-400">
                 Main {reportPreview.mainCount} · Add {reportPreview.additionalCount}
+                {reportPreview.panelMiCount > 0 ? ` · MI ${reportPreview.panelMiCount}` : ''}
               </div>
             </div>
             <div className="p-3 rounded-lg border border-slate-200/80 bg-[#FBFBFD]">

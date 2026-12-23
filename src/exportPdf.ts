@@ -1,13 +1,13 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { EmployeeSupportData, Project, Role } from './types';
+import { EmployeeSupportData, Project, Role, UserAccount } from './types';
 import {
   MONTHS,
-  buildCumulativeMonthlyKPI,
   getEffectiveProjectStatus,
   getProjectKPI,
   getWibTodayISO,
 } from './utils';
+import { buildUnifiedEmployeeMonthlyKPI } from './utils/unifiedKpi';
 
 const formatTargetDate = (dateStr: string) => {
   if (!dateStr) return '—';
@@ -17,23 +17,40 @@ const formatTargetDate = (dateStr: string) => {
     : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 };
 
-const KPI_ROWS = [
-  { label: 'Timeline Accuracy', weight: '15%', key: 'timeline' },
-  { label: 'Benefit', weight: '15%', key: 'benefit' },
-  { label: 'Sensoric Test level', weight: '10%', key: 'sensoric' },
-  { label: 'Speed', weight: '10%', key: 'speed' },
-  { label: 'Productivity level', weight: '10%', key: 'prod' },
-  { label: 'Improvement level (Kaizen)', weight: '5%', key: 'imp' },
-  { label: 'SLA Tasks', weight: '5%', key: 'sla' },
-  { label: 'Sistem Compliance', weight: '10%', key: 'comp' },
-  { label: 'Basic Principle', weight: '10%', key: 'basic' },
-  { label: 'Documentation', weight: '10%', key: 'doc' },
-  { label: 'Responsiveness', weight: '20% (of 20%)', key: 'resp' },
-  { label: 'Positivity', weight: '20% (of 20%)', key: 'pos' },
-  { label: 'Excellence', weight: '20% (of 20%)', key: 'exc' },
-  { label: 'Compassion', weight: '20% (of 20%)', key: 'compas' },
-  { label: 'Teamwork', weight: '20% (of 20%)', key: 'team' },
-] as const;
+export function buildKPIPdfTableData(
+  projects: Project[],
+  manualKPIs: Record<string, EmployeeSupportData>,
+  employee: string,
+  year: string,
+  teamUsers: UserAccount[] = []
+) {
+  const unified = buildUnifiedEmployeeMonthlyKPI({
+    projects,
+    picKey: employee,
+    manualKPIs,
+    selectedYear: year,
+    teamUsers,
+    monthsList: MONTHS,
+  });
+
+  const body: string[][] = unified.rows.map((row) => [
+    row.label,
+    row.weightLabel,
+    ...MONTHS.map((m) => row.months[m]?.val ?? '—'),
+  ]);
+  body.push([
+    'TOTAL FINAL SCORE',
+    '100%',
+    ...MONTHS.map((m) => unified.cumulativeTotalLabelByMonth[m] ?? '0.00'),
+  ]);
+
+  return {
+    profile: unified.profile,
+    profileLabel: unified.profileLabel,
+    snapshotActive: unified.snapshotInfo.isActive,
+    body,
+  };
+}
 
 export function exportToPDF(projects: Project[], role: Role, year: string = 'All') {
   const doc = new jsPDF('landscape');
@@ -178,23 +195,25 @@ export function exportKPIToPDF(
   projects: Project[],
   manualKPIs: Record<string, EmployeeSupportData>,
   employee: string,
-  year: string
+  year: string,
+  teamUsers: UserAccount[] = []
 ) {
-  const cumulative = buildCumulativeMonthlyKPI(projects, employee, manualKPIs, year);
+  const tableData = buildKPIPdfTableData(projects, manualKPIs, employee, year, teamUsers);
   const doc = new jsPDF('landscape');
 
   doc.setFillColor(248, 250, 252);
-  doc.rect(0, 0, doc.internal.pageSize.width, 36, 'F');
-  doc.setFontSize(18);
+  doc.rect(0, 0, doc.internal.pageSize.width, 38, 'F');
+  doc.setFontSize(17);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
-  doc.text(`Individual KPI Matrix - ${employee} (${year === 'All' ? 'All Years' : year})`, 14, 18);
+  doc.text(`Individual KPI Matrix - ${employee} (${year === 'All' ? 'All Years' : year})`, 14, 17);
 
-  doc.setFontSize(9.5);
+  doc.setFontSize(9.2);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(100, 116, 139);
+  const sourceLabel = tableData.snapshotActive ? 'Snapshot IPP Terisolasi' : 'Live Project Hub';
   doc.text(
-    `Cumulative Weighted Monthly Score • Exported ${new Date().toLocaleDateString('en-GB', {
+    `${tableData.profileLabel} • Sumber: ${sourceLabel} • Exported ${new Date().toLocaleDateString('en-GB', {
       day: '2-digit',
       month: 'long',
       year: 'numeric',
@@ -203,23 +222,16 @@ export function exportKPIToPDF(
     27
   );
 
-  const body = KPI_ROWS.map((item) => [
-    item.label,
-    item.weight,
-    ...MONTHS.map((m) => cumulative[m][item.key].val),
-  ]);
-  body.push(['TOTAL FINAL SCORE', '100%', ...MONTHS.map((m) => cumulative[m].totalScore)]);
-
   autoTable(doc, {
     startY: 42,
     head: [['Indicator', 'Weight', ...MONTHS]],
-    body,
+    body: tableData.body,
     theme: 'grid',
-    styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 2.5, halign: 'center' },
+    styles: { font: 'helvetica', fontSize: 7.3, cellPadding: 2.3, halign: 'center' },
     headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
-    columnStyles: { 0: { halign: 'left', cellWidth: 46 }, 1: { cellWidth: 22 } },
+    columnStyles: { 0: { halign: 'left', cellWidth: 56 }, 1: { cellWidth: 22 } },
     didParseCell: (data) => {
-      if (data.section === 'body' && data.row.index === body.length - 1) {
+      if (data.section === 'body' && data.row.index === tableData.body.length - 1) {
         data.cell.styles.fillColor = [15, 23, 42];
         data.cell.styles.textColor = [52, 211, 153];
         data.cell.styles.fontStyle = 'bold';

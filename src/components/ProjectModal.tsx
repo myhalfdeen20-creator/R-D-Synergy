@@ -1,5 +1,13 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Complexity, Project, ReportDocumentEntry, Section, SLA_STEPS, UserAccount } from '../types';
+import {
+  Complexity,
+  Project,
+  ProjectSheetGroup,
+  ReportDocumentEntry,
+  Section,
+  SLA_STEPS,
+  UserAccount,
+} from '../types';
 import {
   X,
   CheckCircle2,
@@ -33,6 +41,7 @@ import {
   recalculateProjectMetrics,
 } from '../utils';
 import { reconcileRemoteDraft, serializeDraftSnapshot } from '../utils/draftSyncGuard';
+import { classifySheetGroup } from '../utils/dashboardAnalytics';
 import { isProjectConflictError } from '../utils/apiResponseGuard';
 import { useBeforeUnloadWarning } from '../hooks/useBeforeUnloadWarning';
 import {
@@ -42,6 +51,11 @@ import {
   getUserByPicKey,
   isUserActive,
 } from '../auth/users';
+import { useFeedback } from './FeedbackProvider';
+import {
+  keepTimelineStepExpanded,
+  shouldCollapseTimelineStep,
+} from '../timelineUxHelpers';
 
 interface ProjectModalProps {
   project: Project | null;
@@ -89,16 +103,15 @@ export function ProjectModal({
   lockedPicKey,
   teamUsers = USER_ACCOUNTS,
 }: ProjectModalProps) {
+  const { showToast, confirm } = useFeedback();
   const [draft, setDraft] = useState<Project | null>(null);
   const [activeTab, setActiveTab] = useState<ModalTab>('timeline');
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [hasRemoteUpdate, setHasRemoteUpdate] = useState(false);
   const [conflictServerProject, setConflictServerProject] = useState<Project | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
   const [compactCompleted, setCompactCompleted] = useState(true);
   const [expandedStepIndices, setExpandedStepIndices] = useState<Record<number, boolean>>({});
   const [isTitleExpanded, setIsTitleExpanded] = useState(false);
@@ -174,8 +187,7 @@ export function ProjectModal({
         setShowOtherSectionsPics(false);
         setRecordHandoverLog(true);
         setHandoverReason('');
-        setShowDeleteConfirm(false);
-        setSavedNotice(false);
+        setShowUnsavedConfirm(false);
         setActiveTab('timeline');
         setCompactCompleted(true);
         setExpandedStepIndices({});
@@ -227,7 +239,6 @@ export function ProjectModal({
     patch: Partial<Project>,
     forcedStatus?: Project['status'] | 'Recalculate'
   ) => {
-    setSavedNotice(false);
     setSaveError('');
     setIsDirty(true);
     setDraft((prev) => {
@@ -237,7 +248,6 @@ export function ProjectModal({
   };
 
   const updateDraftField = (patch: Partial<Project>) => {
-    setSavedNotice(false);
     setSaveError('');
     setIsDirty(true);
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
@@ -305,7 +315,6 @@ export function ProjectModal({
     if (lockedPicKey && upper === lockedPicKey.trim().toUpperCase()) return;
     setPicError('');
     setSaveError('');
-    setSavedNotice(false);
     setIsDirty(true);
     setDraft((prev) => {
       if (!prev) return prev;
@@ -427,8 +436,12 @@ export function ProjectModal({
       setHasRemoteUpdate(false);
       setConflictServerProject(null);
       setShowUnsavedConfirm(false);
-      setSavedNotice(true);
-      window.setTimeout(() => setSavedNotice(false), 2000);
+      showToast({
+        tone: 'success',
+        title: 'Perubahan project berhasil disimpan',
+        description: `${finalDraft.kodeProject} — ${finalDraft.namaProject}`,
+      });
+      onClose();
     } catch (err) {
       isDirtyRef.current = true;
       if (isProjectConflictError(err)) {
@@ -460,8 +473,6 @@ export function ProjectModal({
         e.preventDefault();
         if (showUnsavedConfirm) {
           setShowUnsavedConfirm(false);
-        } else if (showDeleteConfirm) {
-          setShowDeleteConfirm(false);
         } else {
           requestClose();
         }
@@ -469,17 +480,29 @@ export function ProjectModal({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [project, isDirty, isSaving, showUnsavedConfirm, showDeleteConfirm]);
+  }, [project, isDirty, isSaving, showUnsavedConfirm]);
 
-  const handleToggleHoldCancel = () => {
+  const handleToggleHoldCancel = async () => {
     if (!draft) return;
-    const nextForcedStatus = draft.status === 'Hold/Cancel' ? 'Recalculate' : 'Hold/Cancel';
+    const turningOnHold = draft.status !== 'Hold/Cancel';
+    if (turningOnHold) {
+      const ok = await confirm({
+        tone: 'warning',
+        title: 'Ubah Status ke Hold/Cancel?',
+        description:
+          'Proyek dengan status Hold/Cancel akan dihentikan sementara/dibatalkan dan dikeluarkan dari perhitungan proyek aktif pada KPI.\n\nSetelah ini, klik "Simpan Perubahan" untuk menerapkan ke database.',
+        detail: `${draft.kodeProject} — ${draft.namaProject}`,
+        confirmLabel: 'Ya, Tandai Hold/Cancel',
+        cancelLabel: 'Batal',
+      });
+      if (!ok) return;
+    }
+    const nextForcedStatus = turningOnHold ? 'Hold/Cancel' : 'Recalculate';
     updateDraftRecalculated({}, nextForcedStatus);
   };
 
   const handleTargetCompletionChange = (val: string) => {
     if (!draft || !val) return;
-    setSavedNotice(false);
     setSaveError('');
     setIsDirty(true);
     setDraft((prev) => (prev ? applyTargetDateChange(prev, val) : prev));
@@ -487,6 +510,8 @@ export function ProjectModal({
 
   const handleDateChange = (index: number, val: string) => {
     if (!draft) return;
+    // Keep the edited step expanded so native date pickers never unmount mid-selection (e.g. when changing month)
+    setExpandedStepIndices((prev) => keepTimelineStepExpanded(prev, index));
     const nextDates = { ...normalizeActualDates(draft.actualDates) };
     if (val) nextDates[index] = val;
     else delete nextDates[index];
@@ -498,6 +523,7 @@ export function ProjectModal({
 
   const handleTargetDateChange = (index: number, val: string) => {
     if (!draft) return;
+    setExpandedStepIndices((prev) => keepTimelineStepExpanded(prev, index));
     const prevStageDate = draft.targetDates?.[index] || targetDates[index];
     const shouldSnapshotStage =
       Boolean(draft.extendedSteps?.[index]) &&
@@ -519,6 +545,7 @@ export function ProjectModal({
 
   const handleToggleSkip = (index: number) => {
     if (!draft) return;
+    setExpandedStepIndices((prev) => keepTimelineStepExpanded(prev, index));
     const nextSkipped = { ...(draft.skippedSteps || {}) };
     nextSkipped[index] = !nextSkipped[index];
     updateDraftRecalculated({ skippedSteps: nextSkipped });
@@ -556,6 +583,11 @@ export function ProjectModal({
     const nextSteps = [...draft.steps];
     nextSteps[index] = !nextSteps[index];
 
+    if (nextSteps[index]) {
+      // Keep step expanded after clicking Mark Done so user can adjust Actual Date immediately
+      setExpandedStepIndices((prev) => keepTimelineStepExpanded(prev, index));
+    }
+
     const nextDates = { ...normalizeActualDates(draft.actualDates) };
     if (!nextSteps[index]) {
       delete nextDates[index];
@@ -563,6 +595,36 @@ export function ProjectModal({
       nextDates[index] = getWibTodayISO();
     }
     updateDraftRecalculated({ actualDates: nextDates, steps: nextSteps });
+  };
+
+  const handleRequestDeleteProject = async () => {
+    if (!onDeleteProject || !project || !draft || isSaving) return;
+    const ok = await confirm({
+      tone: 'danger',
+      title: 'Hapus Project Permanen?',
+      description:
+        'Tindakan ini tidak dapat dibatalkan. Data project, timeline SLA, dan kontribusinya pada perhitungan KPI akan dihapus permanen dari database.',
+      detail: `${draft.kodeProject} — ${draft.namaProject}`,
+      confirmLabel: 'Ya, Hapus Project',
+      cancelLabel: 'Batal',
+    });
+    if (!ok) return;
+
+    setIsSaving(true);
+    setSaveError('');
+    try {
+      await onDeleteProject(project.id);
+      showToast({
+        tone: 'success',
+        title: 'Project berhasil dihapus',
+        description: `${draft.kodeProject} — ${draft.namaProject}`,
+      });
+      onClose();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Gagal menghapus proyek.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   if (!project || !draft) return null;
@@ -615,9 +677,16 @@ export function ProjectModal({
             id="edit-section"
             value={effectiveEditSection}
             disabled={Boolean(lockedSection)}
-            onChange={(e) =>
-              updateDraftField({ section: e.target.value as Exclude<Section, 'All'> })
-            }
+            onChange={(e) => {
+              const nextSec = e.target.value as Exclude<Section, 'All'>;
+              const currentSg = draft.sheetGroup || classifySheetGroup(draft);
+              updateDraftField({
+                section: nextSec,
+                ...(nextSec !== 'IMP' && currentSg === 'ADDITIONAL_PANEL_MI'
+                  ? { sheetGroup: 'ADDITIONAL' }
+                  : {}),
+              });
+            }}
             className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
           >
             {WORK_SECTIONS.map((s) => (
@@ -643,7 +712,39 @@ export function ProjectModal({
           className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
         />
       </div>
-      <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
+        <div>
+          <label
+            htmlFor="edit-sheet-group"
+            className="block text-[11px] font-semibold text-slate-500 mb-1"
+          >
+            Kelompok Project
+          </label>
+          <select
+            id="edit-sheet-group"
+            data-testid="edit-sheet-group-select"
+            value={draft.sheetGroup || classifySheetGroup(draft)}
+            onChange={(e) => {
+              const nextSg = e.target.value as ProjectSheetGroup;
+              updateDraftField({
+                sheetGroup: nextSg,
+                ...(nextSg === 'ADDITIONAL_PANEL_MI'
+                  ? { projectGroup: 'C. ADDITIONAL PANEL MENU INNOVATION (MI)' }
+                  : draft.projectGroup === 'C. ADDITIONAL PANEL MENU INNOVATION (MI)'
+                  ? { projectGroup: undefined }
+                  : {}),
+              });
+            }}
+            className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E]"
+          >
+            <option value="MAIN">Main Project</option>
+            <option value="ADDITIONAL">Additional Project</option>
+            {(effectiveEditSection === 'IMP' ||
+              (draft.sheetGroup || classifySheetGroup(draft)) === 'ADDITIONAL_PANEL_MI') && (
+              <option value="ADDITIONAL_PANEL_MI">Additional Panel MI</option>
+            )}
+          </select>
+        </div>
         <div>
           <label
             htmlFor="edit-kategori"
@@ -999,8 +1100,12 @@ export function ProjectModal({
             }
 
             const isCollapsibleStep = isCompleted || isSkipped;
-            const isCollapsed =
-              compactCompleted && isCollapsibleStep && !expandedStepIndices[index];
+            const isCollapsed = shouldCollapseTimelineStep({
+              compactCompleted,
+              isCompleted,
+              isSkipped,
+              isExpanded: Boolean(expandedStepIndices[index]),
+            });
             const delayDaysCount =
               !isSkipped && status === 'delayed'
                 ? getWorkingDaysDelayed(targetDate, actualDate)
@@ -1250,9 +1355,14 @@ export function ProjectModal({
                     </div>
 
                     {!isSkipped && status === 'delayed' && (
-                      <div className="mt-2 text-[11px] font-semibold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-lg inline-flex items-center gap-1.5 border border-rose-200 tabular-nums">
+                      <div className="mt-2 text-[11px] font-semibold text-rose-700 bg-rose-50 px-2.5 py-1.5 rounded-lg inline-flex flex-wrap items-center gap-1.5 border border-rose-200 tabular-nums">
                         <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                        Delay: {delayDaysCount} Hari Kerja
+                        <span>
+                          Delay: {delayDaysCount} Hari Kerja
+                          <span className="font-normal text-rose-600">
+                            {' '}— pastikan bulan &amp; tanggal aktual sudah sesuai
+                          </span>
+                        </span>
                       </div>
                     )}
                   </div>
@@ -1710,7 +1820,7 @@ export function ProjectModal({
                     type="checkbox"
                     aria-label="Hold or Cancel Project"
                     checked={draft.status === 'Hold/Cancel'}
-                    onChange={handleToggleHoldCancel}
+                    onChange={() => void handleToggleHoldCancel()}
                     className="sr-only peer"
                   />
                   <div className="w-8 sm:w-9 h-4.5 sm:h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 sm:after:h-4 sm:after:w-4 after:transition-all peer-checked:bg-slate-600" />
@@ -1929,54 +2039,21 @@ export function ProjectModal({
         {/* Footer with Explicit Save (1 Write per Save) */}
         <div className="px-3.5 sm:px-5 py-2.5 sm:py-3.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-slate-200/90 bg-white flex items-center justify-between gap-2 shrink-0">
           <div>
-            {onDeleteProject &&
-              (showDeleteConfirm ? (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={async () => {
-                      setIsSaving(true);
-                      try {
-                        await onDeleteProject(project.id);
-                        onClose();
-                      } catch (err) {
-                        setSaveError(
-                          err instanceof Error ? err.message : 'Gagal menghapus proyek.'
-                        );
-                      } finally {
-                        setIsSaving(false);
-                      }
-                    }}
-                    className="px-2.5 sm:px-3 py-1.5 bg-rose-600 text-white text-xs font-semibold rounded-lg hover:bg-rose-700 disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    Hapus
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowDeleteConfirm(false)}
-                    className="px-2.5 sm:px-3 py-1.5 bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-200 transition-colors cursor-pointer"
-                  >
-                    Batal
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setShowDeleteConfirm(true)}
-                  className="px-2.5 sm:px-3 py-1.5 bg-rose-50 text-rose-600 text-xs font-semibold rounded-lg hover:bg-rose-100 transition-colors cursor-pointer"
-                >
-                  Hapus
-                </button>
-              ))}
+            {onDeleteProject && (
+              <button
+                type="button"
+                disabled={isSaving}
+                data-testid="project-delete-btn"
+                onClick={() => void handleRequestDeleteProject()}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-rose-50 text-rose-600 text-xs font-semibold rounded-lg hover:bg-rose-100 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Hapus</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
-            {savedNotice && !isDirty && (
-              <span className="text-xs font-semibold text-emerald-600 flex items-center gap-1 mr-1">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Tersimpan
-              </span>
-            )}
             <button
               type="button"
               onClick={requestClose}

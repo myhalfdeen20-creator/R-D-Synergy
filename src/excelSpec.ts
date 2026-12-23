@@ -1,18 +1,124 @@
-// Section 10 Excel Layout Specification constants (from timeline_sla_mtpp_2026 MD)
+// Standardized Project Hub Excel Layout Specification constants (B..AG + SLA + REKAP CLOSED PROJECT)
+import type { ProjectSheetGroup, Section } from './types';
 
 export const SECTION10_COL_WIDTHS_MAIN: number[] = [
   2.2, 21.0, 10.7, 19.7, 94.3, 25.8, 20.2, 30.3,
   36.2, 34.7, 35.2, 34.2, 33.7, 35.3, 25.5, 34.2,
   32.7, 25.5, 37.3, 31.2, 31.7, 32.8, 32.7,
-  34.2, 30.8, 16.8, 17.0, 16.7, 12.5, 14.3, 16.5, 93.7,
+  34.2, 30.8, 16.8, 17.0, 16.7, 12.5, 14.3, 16.5, 93.7, 16.0,
 ];
 
 export const SECTION10_COL_WIDTHS_ADDITIONAL: number[] = [
   3.2, 17.8, 10.3, 22.8, 121.8, 23.3, 18.3, 40.2,
   43.5, 36.2, 35.2, 39.8, 34.8, 36.7, 31.7, 37.3,
   31.2, 35.2, 42.0, 34.0, 30.2, 39.3, 42.0,
-  38.3, 40.8, 12.2, 13.5, 15.8, 13.2, 12.0, 13.0, 64.3,
+  38.3, 40.8, 12.2, 13.5, 15.8, 13.2, 12.0, 13.0, 64.3, 16.0,
 ];
+
+export interface SectionExcelMetadata {
+  code: Section;
+  shortLabel: string;
+  bannerTitle: string;
+  mainGroupLabel: string;
+  additionalGroupLabel: string;
+  panelMiGroupLabel?: string;
+  hasPanelMiTab: boolean;
+  rekapMetric1Header: string;
+  rekapMetric2Header: string;
+  rekapMetric2Format: 'currency' | 'percent' | 'count';
+}
+
+export const SECTION_EXCEL_METADATA: Record<Section, SectionExcelMetadata> = {
+  NPL: {
+    code: 'NPL',
+    shortLabel: 'NPL',
+    bannerTitle: 'SECTION NEW PRODUCT LAUNCH (NPL)',
+    mainGroupLabel: 'NPL MAIN',
+    additionalGroupLabel: 'NPL ADDITIONAL',
+    hasPanelMiTab: false,
+    rekapMetric1Header: 'Menu NPL Launch',
+    rekapMetric2Header: 'Total Cost Trial (Rp)',
+    rekapMetric2Format: 'currency',
+  },
+  IMP: {
+    code: 'IMP',
+    shortLabel: 'IMP',
+    bannerTitle: 'SECTION PRODUCT IMPROVEMENT (IMP)',
+    mainGroupLabel: 'A. PRODUCT IMPROVEMENT',
+    additionalGroupLabel: 'A. PRODUCT IMPROVEMENT',
+    panelMiGroupLabel: 'C. ADDITIONAL PANEL MENU INNOVATION (MI)',
+    hasPanelMiTab: true,
+    rekapMetric1Header: 'Project PPRI Closed',
+    rekapMetric2Header: 'Rata-rata Benefit (%)',
+    rekapMetric2Format: 'percent',
+  },
+  RTL: {
+    code: 'RTL',
+    shortLabel: 'RTL',
+    bannerTitle: 'SECTION READY TO LAUNCH (RTL)',
+    mainGroupLabel: 'RTL MAIN',
+    additionalGroupLabel: 'RTL ADDITIONAL',
+    hasPanelMiTab: false,
+    rekapMetric1Header: 'Menu RTL Closed',
+    rekapMetric2Header: 'Total Cost Trial (Rp)',
+    rekapMetric2Format: 'currency',
+  },
+  MTPP: {
+    code: 'MTPP',
+    shortLabel: 'MTPP',
+    bannerTitle: 'SECTION MACHINE, TOOLS & PACKAGING (MTPP)',
+    mainGroupLabel: 'MTP',
+    additionalGroupLabel: 'MTADD',
+    hasPanelMiTab: false,
+    rekapMetric1Header: 'Project MTPP Closed',
+    rekapMetric2Header: 'Total Cost Trial (Rp)',
+    rekapMetric2Format: 'currency',
+  },
+  LAB: {
+    code: 'LAB',
+    shortLabel: 'LAB',
+    bannerTitle: 'SECTION LABORATORY (LAB)',
+    mainGroupLabel: 'LAB MAIN',
+    additionalGroupLabel: 'LAB ADDITIONAL',
+    hasPanelMiTab: false,
+    rekapMetric1Header: 'Project LAB Closed',
+    rekapMetric2Header: 'Total Cost Trial (Rp)',
+    rekapMetric2Format: 'currency',
+  },
+  ADM: {
+    code: 'ADM',
+    shortLabel: 'ADM',
+    bannerTitle: 'SECTION ADMINISTRATION (ADM)',
+    mainGroupLabel: 'ADM MAIN',
+    additionalGroupLabel: 'ADM ADDITIONAL',
+    hasPanelMiTab: false,
+    rekapMetric1Header: 'Project ADM Closed',
+    rekapMetric2Header: 'Total Cost Trial (Rp)',
+    rekapMetric2Format: 'currency',
+  },
+  All: {
+    code: 'All',
+    shortLabel: 'ALL SECTIONS',
+    bannerTitle: 'ALL SECTIONS — PRODUCT RESEARCH SUB DEPT.',
+    mainGroupLabel: 'MAIN PROJECT',
+    additionalGroupLabel: 'ADDITIONAL PROJECT',
+    panelMiGroupLabel: 'C. ADDITIONAL PANEL MENU INNOVATION (MI)',
+    hasPanelMiTab: false,
+    rekapMetric1Header: 'Project Selesai',
+    rekapMetric2Header: 'Total Cost Trial (Rp)',
+    rekapMetric2Format: 'currency',
+  },
+};
+
+export function getSectionExcelMetadata(section: Section): SectionExcelMetadata {
+  return SECTION_EXCEL_METADATA[section] || SECTION_EXCEL_METADATA.All;
+}
+
+export function getProjectSheetGroupLabel(sheetGroup?: ProjectSheetGroup): string {
+  if (sheetGroup === 'ADDITIONAL_PANEL_MI') return 'Additional Panel MI';
+  if (sheetGroup === 'ADDITIONAL') return 'Additional Project';
+  return 'Main Project';
+}
 
 export function getSection10HeaderRow9(isMain: boolean): Record<string, string> {
   return {
@@ -48,6 +154,7 @@ export function getSection10HeaderRow9(isMain: boolean): Record<string, string> 
     AD9: 'Actual Proses',
     AE9: 'Progress (%)',
     AF9: 'PROGRESS',
+    AG9: 'STATUS PROJECT',
   };
 }
 

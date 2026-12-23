@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Complexity, Project, Section, SLA_STEPS, UserAccount, WorkSection } from '../types';
+import {
+  Complexity,
+  Project,
+  ProjectSheetGroup,
+  Section,
+  SLA_STEPS,
+  UserAccount,
+  WorkSection,
+} from '../types';
 import {
   USER_ACCOUNTS,
   WORK_SECTIONS,
@@ -46,6 +54,8 @@ export function NewProjectModal({
   const [namaProject, setNamaProject] = useState('');
   const [section, setSection] = useState<WorkSection>(lockedSection);
   const [sectionManuallySet, setSectionManuallySet] = useState(false);
+  const [sheetGroup, setSheetGroup] = useState<ProjectSheetGroup>('MAIN');
+  const [sheetGroupManuallySet, setSheetGroupManuallySet] = useState(false);
   const [kategori, setKategori] = useState<Complexity>('Medium');
   const [requestBy, setRequestBy] = useState('Management');
   const [selectedPics, setSelectedPics] = useState<string[]>(
@@ -61,6 +71,8 @@ export function NewProjectModal({
     if (isOpen) {
       setSection(lockedSection);
       setSectionManuallySet(false);
+      setSheetGroup('MAIN');
+      setSheetGroupManuallySet(false);
       setSelectedPics(isPicRole ? [currentUser.picKey] : []);
       setShowOtherSectionsPics(false);
       setErrorMsg('');
@@ -68,6 +80,12 @@ export function NewProjectModal({
   }, [isOpen, lockedSection, isPicRole, currentUser.picKey]);
 
   const effectiveSection: WorkSection = isSectionLocked ? lockedSection : section;
+
+  useEffect(() => {
+    if (effectiveSection !== 'IMP' && sheetGroup === 'ADDITIONAL_PANEL_MI') {
+      setSheetGroup('ADDITIONAL');
+    }
+  }, [effectiveSection, sheetGroup]);
 
   const activeSectionMembers = useMemo(() => {
     return teamUsers
@@ -97,14 +115,23 @@ export function NewProjectModal({
   const handleKodeChange = (val: string) => {
     setKodeProject(val);
     setErrorMsg('');
+    const upper = val.trim().toUpperCase();
     if (!isSectionLocked && !sectionManuallySet) {
-      const upper = val.trim().toUpperCase();
       if (upper.startsWith('RTL')) setSection('RTL');
-      else if (upper.startsWith('IMP')) setSection('IMP');
+      else if (upper.startsWith('IMP') || /PANEL[-_\s/]*MI/i.test(upper)) setSection('IMP');
       else if (upper.startsWith('MTPP')) setSection('MTPP');
       else if (upper.startsWith('LAB')) setSection('LAB');
       else if (upper.startsWith('ADM')) setSection('ADM');
       else if (upper.startsWith('NPL')) setSection('NPL');
+    }
+    if (!sheetGroupManuallySet) {
+      if (/PANEL[-_\s/]*MI/i.test(upper)) {
+        setSheetGroup('ADDITIONAL_PANEL_MI');
+      } else if (/(\bAP[/-]|ADD\b|MTADD|PACKADD|NUTFACTS)/i.test(upper)) {
+        setSheetGroup('ADDITIONAL');
+      } else if (/(\bMP[/-]|MAIN\b)/i.test(upper)) {
+        setSheetGroup('MAIN');
+      }
     }
   };
 
@@ -160,12 +187,21 @@ export function NewProjectModal({
         return;
       }
 
+      const resolvedSheetGroup: ProjectSheetGroup =
+        effectiveSection !== 'IMP' && sheetGroup === 'ADDITIONAL_PANEL_MI'
+          ? 'ADDITIONAL'
+          : sheetGroup;
+
       const newProject: Project = {
         id: generateUniqueProjectId(),
         kodeProject: kodeUpper,
         namaProject: namaProject.trim(),
         section: effectiveSection,
         year: targetYear,
+        sheetGroup: resolvedSheetGroup,
+        ...(resolvedSheetGroup === 'ADDITIONAL_PANEL_MI'
+          ? { projectGroup: 'C. ADDITIONAL PANEL MENU INNOVATION (MI)' }
+          : {}),
         kategori,
         requestBy: requestBy.trim() || 'INTERNAL',
         pic: effectivePics.join(', '),
@@ -185,6 +221,8 @@ export function NewProjectModal({
       setNamaProject('');
       setSection(lockedSection);
       setSectionManuallySet(false);
+      setSheetGroup('MAIN');
+      setSheetGroupManuallySet(false);
       setKategori('Medium');
       setRequestBy('Management');
       setSelectedPics(isPicRole ? [currentUser.picKey] : []);
@@ -315,13 +353,42 @@ export function NewProjectModal({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label
+                htmlFor="new-sheet-group"
+                className="block text-[11px] font-semibold text-slate-600 mb-1"
+              >
+                Kelompok Project *
+              </label>
+              <select
+                id="new-sheet-group"
+                data-testid="new-sheet-group-select"
+                value={
+                  effectiveSection !== 'IMP' && sheetGroup === 'ADDITIONAL_PANEL_MI'
+                    ? 'ADDITIONAL'
+                    : sheetGroup
+                }
+                onChange={(e) => {
+                  setSheetGroup(e.target.value as ProjectSheetGroup);
+                  setSheetGroupManuallySet(true);
+                }}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors bg-white"
+              >
+                <option value="MAIN">Main Project</option>
+                <option value="ADDITIONAL">Additional Project</option>
+                {effectiveSection === 'IMP' && (
+                  <option value="ADDITIONAL_PANEL_MI">Additional Panel MI</option>
+                )}
+              </select>
+            </div>
+
             <div>
               <label
                 htmlFor="new-kategori"
                 className="block text-[11px] font-semibold text-slate-600 mb-1"
               >
-                Kategori Kompleksitas *
+                Kompleksitas *
               </label>
               <select
                 id="new-kategori"
@@ -329,8 +396,8 @@ export function NewProjectModal({
                 onChange={(e) => setKategori(e.target.value as Complexity)}
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/15 focus:border-[#D9232E] transition-colors bg-white"
               >
-                <option value="Heavy">Heavy (Tingkat Tinggi)</option>
-                <option value="Medium">Medium (Tingkat Menengah)</option>
+                <option value="Heavy">Heavy (Tinggi)</option>
+                <option value="Medium">Medium (Menengah)</option>
                 <option value="Easy">Easy (Sederhana)</option>
               </select>
             </div>

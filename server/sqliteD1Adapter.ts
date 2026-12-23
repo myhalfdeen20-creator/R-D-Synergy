@@ -72,12 +72,35 @@ export function createNodeSqliteD1Adapter(sqlite: DatabaseSync): D1Database {
       return { count: 1, duration: 0 };
     },
     async batch<T = Record<string, unknown>>(statements: D1PreparedStatement[]) {
+      if (statements.length === 0) return [];
       const results: Array<{ results?: T[]; success: boolean }> = [];
-      for (const stmt of statements) {
-        const res = await stmt.run();
-        results.push({ success: res.success });
+      let startedTx = false;
+      try {
+        sqlite.exec('BEGIN IMMEDIATE');
+        startedTx = true;
+      } catch {
+        // Already inside an outer transaction
+        startedTx = false;
       }
-      return results;
+      try {
+        for (const stmt of statements) {
+          const res = await stmt.run();
+          results.push({ success: res.success });
+        }
+        if (startedTx) {
+          sqlite.exec('COMMIT');
+        }
+        return results;
+      } catch (err) {
+        if (startedTx) {
+          try {
+            sqlite.exec('ROLLBACK');
+          } catch {
+            // Ignore rollback error if transaction already aborted
+          }
+        }
+        throw err;
+      }
     },
   };
 }

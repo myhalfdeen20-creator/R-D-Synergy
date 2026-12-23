@@ -16,6 +16,7 @@ import {
 } from './rtlStaffKpi';
 import { writeSynergyMetaSheet } from './ippHelpers';
 import { CLEAN_THIN_BORDER, CLEAN_TOTAL_BORDER, safeMergeCells } from './ippExcelTheme';
+import { sanitizeWorkbookForExport } from './utils/excelSanitize';
 
 export interface RtlStaffExportOptions {
   projects: Project[];
@@ -1862,6 +1863,7 @@ export async function buildRtlStaffIPPWorkbook(
     }))
   );
 
+  sanitizeWorkbookForExport(wb);
   const safeName = fullName.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   const filename = `IPP_PR_RTL_Sr_Staff_${year}_${safeName}.xlsx`;
   return { workbook: wb, filename };

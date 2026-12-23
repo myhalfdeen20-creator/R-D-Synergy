@@ -13,6 +13,7 @@ import {
   UserAccount,
 } from './types';
 import { MONTHS, getMonthSupportData } from './utils';
+import { sanitizeWorkbookForExport } from './utils/excelSanitize';
 import {
   NPL_AUDIT_PERIODS,
   NPL_DEFAULT_WORKING_DAYS,
@@ -1816,6 +1817,7 @@ export async function buildNplStaffIPPWorkbook(
   wsMeta.getCell('A6').value = 'upToMonth';
   wsMeta.getCell('B6').value = upToMonth;
 
+  sanitizeWorkbookForExport(wb);
   return wb;
 }
 

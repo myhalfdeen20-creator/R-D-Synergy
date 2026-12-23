@@ -1490,7 +1490,12 @@ export function applyYearlyBackup(
   currentProjects: Project[],
   currentKPIs: Record<string, EmployeeSupportData>,
   payload: YearlyBackupPayload,
-  mode: RestoreMode
+  mode: RestoreMode,
+  options?: {
+    deleteProjectIds?: string[];
+    deleteKpiDocIds?: string[];
+    linkToExistingMap?: Record<string, string>;
+  }
 ): {
   projects: Project[];
   manualKPIs: Record<string, EmployeeSupportData>;
@@ -1508,6 +1513,47 @@ export function applyYearlyBackup(
       );
       nextProjects = [...otherYearProjects, ...normalizeProjects(payload.projects)];
     }
+  } else if (mode === 'sync') {
+    const byId = new Map<string, Project>();
+    const existingByScopeCode = new Map<string, string>();
+    currentProjects.forEach((p) => {
+      const norm = normalizeProject(p);
+      byId.set(norm.id, norm);
+      const yr = extractYearFromDate(norm.targetPenyelesaian) || norm.year || '';
+      const codeKey = `${norm.section}|${yr}|${norm.kodeProject.trim().toUpperCase()}`;
+      if (norm.kodeProject.trim() && !existingByScopeCode.has(codeKey)) {
+        existingByScopeCode.set(codeKey, norm.id);
+      }
+    });
+
+    const linkMap = options?.linkToExistingMap || {};
+    normalizeProjects(payload.projects).forEach((inc) => {
+      const explicitTargetId = linkMap[inc.id];
+      const yr = extractYearFromDate(inc.targetPenyelesaian) || inc.year || '';
+      const codeKey = `${inc.section}|${yr}|${inc.kodeProject.trim().toUpperCase()}`;
+      const matchedId =
+        (explicitTargetId && byId.has(explicitTargetId) ? explicitTargetId : undefined) ||
+        (byId.has(inc.id) ? inc.id : undefined) ||
+        (inc.kodeProject.trim() ? existingByScopeCode.get(codeKey) : undefined);
+
+      if (matchedId) {
+        const merged = normalizeProject({ ...inc, id: matchedId });
+        byId.set(matchedId, merged);
+      } else {
+        byId.set(inc.id, inc);
+      }
+    });
+
+    const deleteSet = new Set((options?.deleteProjectIds || []).filter(Boolean));
+    for (const delId of deleteSet) {
+      const cand = byId.get(delId);
+      if (!cand) continue;
+      const candYr = extractYearFromDate(cand.targetPenyelesaian) || cand.year || '';
+      if (targetYear === 'All' || candYr === targetYear) {
+        byId.delete(delId);
+      }
+    }
+    nextProjects = Array.from(byId.values());
   } else {
     const byId = new Map<string, Project>();
     currentProjects.forEach((p) => byId.set(p.id, p));
@@ -1522,12 +1568,25 @@ export function applyYearlyBackup(
       nextKPIs[emp] = { ...empData };
     });
   } else {
-    // Copy existing KPIs, stripping targetYear entries if mode === 'replace'
+    const deleteKpiSet = new Set(
+      (options?.deleteKpiDocIds || []).map((id) => id.trim().toUpperCase()).filter(Boolean)
+    );
+    // Copy existing KPIs, stripping targetYear entries if mode === 'replace' or user-selected docs in 'sync'
     Object.entries(currentKPIs).forEach(([emp, empData]) => {
+      const normEmp = emp.trim().toUpperCase();
       const kept: EmployeeSupportData = {};
       Object.entries(empData || {}).forEach(([monthKey, mData]) => {
         if (mode === 'replace' && monthKey.startsWith(`${targetYear}-`)) {
           return;
+        }
+        if (mode === 'sync') {
+          const m = monthKey.match(/^(\d{4})-/);
+          const yr = m ? m[1] : '';
+          if (yr && (targetYear === 'All' || yr === targetYear)) {
+            if (deleteKpiSet.has(`${normEmp}__${yr}`)) {
+              return;
+            }
+          }
         }
         kept[monthKey] = mData;
       });
@@ -1694,7 +1753,7 @@ export function deleteYearData(
   };
 }
 
-export type ExcelImportMode = 'merge' | 'replace';
+export type ExcelImportMode = 'merge' | 'sync' | 'replace';
 
 function normalizeHubMergeNameKey(value: string): string {
   return String(value || '')
@@ -1792,8 +1851,10 @@ export function applyExcelImport(
     year: string;
     /** Optional map of incomingProject.id -> existingHubProject.id to merge duplicate/AUTO rows in-place */
     linkToExistingMap?: Record<string, string>;
+    /** Optional user-approved existing project IDs to delete in `sync` mode (strictly scoped to section & year) */
+    deleteExistingIds?: string[];
   }
-): { projects: Project[]; added: number; updated: number; removedGhostIds: string[] } {
+): { projects: Project[]; added: number; updated: number; removedGhostIds: string[]; removedIds?: string[] } {
   const normalizedImported = importedProjects.map((p) =>
     normalizeProject({
       ...p,
@@ -1861,11 +1922,17 @@ export function applyExcelImport(
       return merged;
     });
 
+    const finalImportedIds = new Set(enrichedImported.map((p) => p.id));
+    const removedIds = replacedScope
+      .map((p) => p.id)
+      .filter((id) => !finalImportedIds.has(id));
+
     return {
       projects: [...kept, ...enrichedImported],
       added: enrichedImported.length,
       updated: 0,
       removedGhostIds: [],
+      removedIds,
     };
   }
 
@@ -2018,9 +2085,25 @@ export function applyExcelImport(
     }
   });
 
+  // In `sync` mode, also remove ONLY explicitly user-approved obsolete project IDs within target section & year
+  const removedApprovedIdSet = new Set<string>();
+  if (options.mode === 'sync' && Array.isArray(options.deleteExistingIds) && options.deleteExistingIds.length > 0) {
+    const requestedDeleteSet = new Set(
+      options.deleteExistingIds.map((id) => String(id || '').trim()).filter(Boolean)
+    );
+    for (const proj of result) {
+      if (!requestedDeleteSet.has(proj.id)) continue;
+      if (proj.section !== options.section) continue;
+      const pYear = extractYearFromDate(proj.targetPenyelesaian) || proj.year || '';
+      if (options.year !== 'All' && pYear && pYear !== options.year) continue;
+      removedApprovedIdSet.add(proj.id);
+    }
+  }
+
+  const allRemovedIdSet = new Set<string>([...removedGhostIdSet, ...removedApprovedIdSet]);
   const finalProjects =
-    removedGhostIdSet.size > 0
-      ? result.filter((p) => !removedGhostIdSet.has(p.id))
+    allRemovedIdSet.size > 0
+      ? result.filter((p) => !allRemovedIdSet.has(p.id))
       : result;
 
   return {
@@ -2028,6 +2111,7 @@ export function applyExcelImport(
     added,
     updated,
     removedGhostIds: Array.from(removedGhostIdSet),
+    removedIds: Array.from(allRemovedIdSet),
   };
 }
 

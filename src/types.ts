@@ -111,6 +111,16 @@ export interface ReportDocumentEntry {
   revisions: number;
 }
 
+export type ProjectSheetGroup = 'MAIN' | 'ADDITIONAL' | 'ADDITIONAL_PANEL_MI';
+
+export interface ImportedSlaEntry {
+  month: string; // 'Jan'..'Dec'
+  date?: string; // ISO YYYY-MM-DD or ''
+  pic: string; // normalized PIC key
+  activity: string;
+  rowNumber?: number;
+}
+
 export interface Project {
   id: string;
   kodeProject: string;
@@ -130,9 +140,9 @@ export interface Project {
   completedDate?: string;
   /** Optional text note when target date is empty (e.g. 'Planning 2027', 'Inisiasi Trial in 2026') */
   targetNote?: string;
-  /** Optional sheet classification for official 2-sheet Excel export */
-  sheetGroup?: 'MAIN' | 'ADDITIONAL';
-  /** Optional project sub-group code (e.g. MTP, PACK, MTADD, PACKADD, NUTFACTS) */
+  /** Optional sheet classification for standardized Excel export (4-tab or 5-tab for IMP) */
+  sheetGroup?: ProjectSheetGroup;
+  /** Optional project sub-group code (e.g. MTP, PACK, MTADD, PACKADD, NUTFACTS, IMP A/B/C) */
   projectGroup?: string;
   /** Indexed 4-digit year derived from targetPenyelesaian or explicit project year */
   year?: string;
@@ -669,7 +679,16 @@ export interface YearsMetadataDoc {
   updatedAt: string;
 }
 
-export type RestoreMode = 'replace' | 'merge';
+export type RestoreMode = 'replace' | 'merge' | 'sync';
+
+export interface BackupRestoreOptions {
+  /** Selected existing project IDs to remove during smart sync mode */
+  deleteProjectIds?: string[];
+  /** Selected existing KPI doc IDs (PIC__YEAR) to remove during smart sync mode */
+  deleteKpiDocIds?: string[];
+  /** Optional map of incomingBackupProjectId -> existingDbProjectId to prevent code duplicates */
+  linkToExistingMap?: Record<string, string>;
+}
 
 export interface YearlyBackupPayload {
   schemaVersion: 1;

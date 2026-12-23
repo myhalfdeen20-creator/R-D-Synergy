@@ -16,6 +16,8 @@ export function buildCorsHeaders(request: Request, env: CloudflareEnv): Record<s
   const origin = request.headers.get('Origin');
   const headers: Record<string, string> = {
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
     Vary: 'Origin',
   };
   if (origin) {
@@ -177,11 +179,25 @@ export function getClientIp(request: Request): string {
   return 'local';
 }
 
+const DEFAULT_MAX_JSON_BODY_BYTES = 4 * 1024 * 1024;
+
 export async function readJsonBody<T = Record<string, unknown>>(
-  request: Request
+  request: Request,
+  maxBytes = DEFAULT_MAX_JSON_BODY_BYTES
 ): Promise<T | null> {
   try {
-    const data = await request.json();
+    const contentLengthHeader = request.headers.get('Content-Length');
+    if (contentLengthHeader) {
+      const declaredBytes = Number(contentLengthHeader);
+      if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+        return null;
+      }
+    }
+    const rawText = await request.text();
+    if (new TextEncoder().encode(rawText).byteLength > maxBytes) {
+      return null;
+    }
+    const data = JSON.parse(rawText);
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
       return null;
     }

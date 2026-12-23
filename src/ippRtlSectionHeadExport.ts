@@ -16,6 +16,7 @@ import {
   buildRtlSectionHeadMonthlyKPI,
   selectRtlSectionHeadProjects,
 } from './rtlSectionHeadKpi';
+import { sanitizeWorkbookForExport } from './utils/excelSanitize';
 
 import {
   CLEAN_THIN_BORDER,
@@ -1614,6 +1615,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
     fitToHeight: 0,
   };
 
+  sanitizeWorkbookForExport(wb);
   const safeName = fullName.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   const filename = `IPP_PR_RTL_SH_${year}_${safeName}.xlsx`;
   return { workbook: wb, filename };

@@ -1,5 +1,6 @@
 import {
   ActivityLogEntry,
+  BackupRestoreOptions,
   EmployeeSupportData,
   EmployeeYearKPIDoc,
   HandoverResult,
@@ -166,7 +167,8 @@ export interface DataStoreAdapter {
   deleteYear(year: string): Promise<{ removedProjects: number; removedKPIEntries: number }>;
   restoreYearlyBackup(
     payload: YearlyBackupPayload,
-    mode: RestoreMode
+    mode: RestoreMode,
+    options?: BackupRestoreOptions
   ): Promise<{ projects: Project[]; manualKPIs: Record<string, EmployeeSupportData> }>;
   importProjects(
     importedProjects: Project[],
@@ -175,8 +177,15 @@ export interface DataStoreAdapter {
       section: WorkSection;
       year: string;
       linkToExistingMap?: Record<string, string>;
+      deleteExistingIds?: string[];
     }
-  ): Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }>;
+  ): Promise<{
+    added: number;
+    updated: number;
+    total: number;
+    removedGhostCount?: number;
+    removedCount?: number;
+  }>;
   importIPPData(payload: IPPImportPayload): Promise<IPPImportResultSummary>;
   /** Persists yearly JSON backup timestamps in shared backend metadata so backup status syncs across devices */
   recordBackupHistory?(year: string, availableYears?: string[]): Promise<Record<string, string>>;
@@ -1186,11 +1195,12 @@ export function createLocalDataStore(
 
     async restoreYearlyBackup(
       payload: YearlyBackupPayload,
-      mode: RestoreMode
+      mode: RestoreMode,
+      options?: BackupRestoreOptions
     ): Promise<{ projects: Project[]; manualKPIs: Record<string, EmployeeSupportData> }> {
       const currentProjects = Object.values(await readAllProjectsMapAsync());
       const currentKPIs = kpiDocsToRecord(Object.values(readAllKPIDocsMap()));
-      const next = applyYearlyBackup(currentProjects, currentKPIs, payload, mode);
+      const next = applyYearlyBackup(currentProjects, currentKPIs, payload, mode, options);
 
       const nextProjectsMap: Record<string, Project> = {};
       next.projects.forEach((p) => {
@@ -1229,8 +1239,15 @@ export function createLocalDataStore(
         section: WorkSection;
         year: string;
         linkToExistingMap?: Record<string, string>;
+        deleteExistingIds?: string[];
       }
-    ): Promise<{ added: number; updated: number; total: number; removedGhostCount?: number }> {
+    ): Promise<{
+      added: number;
+      updated: number;
+      total: number;
+      removedGhostCount?: number;
+      removedCount?: number;
+    }> {
       const currentProjects = Object.values(await readAllProjectsMapAsync());
       const result = applyExcelImport(currentProjects, importedProjects, options);
 
@@ -1268,6 +1285,7 @@ export function createLocalDataStore(
         updated: result.updated,
         total: importedProjects.length,
         removedGhostCount: result.removedGhostIds.length,
+        removedCount: result.removedIds.length,
       };
     },
 

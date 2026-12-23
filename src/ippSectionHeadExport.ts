@@ -19,6 +19,7 @@ import {
   resolveProjectKpiDate,
 } from './utils';
 import { IPP_MONTHS_ID, writeSynergyMetaSheet } from './ippHelpers';
+import { sanitizeWorkbookForExport } from './utils/excelSanitize';
 import {
   SectionHeadMetricKey,
   SectionHeadMonthlyKPI,
@@ -2397,6 +2398,7 @@ export async function buildSectionHeadIPPWorkbook(
     })
   );
 
+  sanitizeWorkbookForExport(wb);
   return { workbook: wb, filename };
 }
 

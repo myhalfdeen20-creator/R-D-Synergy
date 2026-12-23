@@ -296,6 +296,21 @@ export function Header({
           </button>
         )}
 
+        {/* Direct Mobile Trigger for Panduan (< sm) */}
+        {onOpenGuide && (
+          <button
+            type="button"
+            onClick={onOpenGuide}
+            data-tour="mobile-help-btn"
+            data-testid="mobile-header-guide-btn"
+            aria-label="Buka panduan dan tur aplikasi"
+            title="Panduan & Tur Aplikasi"
+            className="sm:hidden w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200/80 bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] text-[#D9232E] transition-colors shrink-0 cursor-pointer"
+          >
+            <CircleHelp className="w-4 h-4 shrink-0" />
+          </button>
+        )}
+
         <div className="relative mr-0.5 sm:mr-0" ref={notifMenuRef}>
           <button
             type="button"

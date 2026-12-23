@@ -11,6 +11,7 @@ import {
 import { EmployeeSupportData, Project, UserAccount } from '../types';
 import { MONTHS, getMonthSupportData } from '../utils';
 import { formatEmployeeLabel, getUserByPicKey } from '../auth/users';
+import { useFeedback } from './FeedbackProvider';
 import {
   IPP_MONTHS_ID,
   computeMonthlyCostTrialTotals,
@@ -125,6 +126,7 @@ export function KPIExportModal({
   initialEmployee,
   teamUsers,
 }: KPIExportModalProps) {
+  const { showToast } = useFeedback();
   const resolvedYear =
     selectedYear && selectedYear !== 'All' ? selectedYear : String(new Date().getFullYear());
 
@@ -499,6 +501,11 @@ export function KPIExportModal({
         });
         setExportedFile(filename);
       }
+      showToast({
+        tone: 'success',
+        title: 'Export Excel IPP berhasil diunduh',
+        description: `${activeEmployee?.fullName || selectedPic} · Tahun ${resolvedYear}`,
+      });
     } catch (err) {
       setExportError(
         err instanceof Error

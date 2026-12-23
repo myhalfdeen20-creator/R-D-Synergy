@@ -39,5 +39,12 @@
     "typescript": "~5.8.2",
     "vite-plugin-pwa": "^2.0.0",
     "wrangler": "^4.173.1"
+  },
+  "overrides": {
+    "unzipper": "^0.12.5",
+    "image-size": "^2.0.3",
+    "uuid": "^11.1.1",
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.8"
   }
 }

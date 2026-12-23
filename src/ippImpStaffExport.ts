@@ -11,6 +11,8 @@ import {
 } from './types';
 import { MONTHS, getMonthSupportData, isValidISODate } from './utils';
 import { IPP_MONTHS_ID, writeSynergyMetaSheet } from './ippHelpers';
+import { sanitizeWorkbookForExport } from './utils/excelSanitize';
+import { classifySheetGroup } from './utils/dashboardAnalytics';
 import {
   IMP_COMPLIANCE_STAGES,
   ImpResolvedProject,
@@ -870,7 +872,7 @@ export async function buildImpStaffIPPWorkbook(
       '%-Ach',
       'Indeks',
       'Achievement\nper bulan',
-      'Keterangan (Main vs Additional)',
+      'Keterangan (Main / Additional / Panel MI)',
       'Act Performance\n(YTD)',
     ]
   );
@@ -879,8 +881,9 @@ export async function buildImpStaffIPPWorkbook(
     const r = prodStartRow + m;
     const mProjs = projectsByMonth[m];
     const count = mProjs.length;
-    const mainCount = mProjs.filter((p) => p.project.sheetGroup === 'MAIN').length;
-    const addCount = count - mainCount;
+    const mainCount = mProjs.filter((p) => classifySheetGroup(p.project) === 'MAIN').length;
+    const panelMiCount = mProjs.filter((p) => classifySheetGroup(p.project) === 'ADDITIONAL_PANEL_MI').length;
+    const addCount = count - mainCount - panelMiCount;
     const metric = kpiByMonth[MONTHS[m]].metrics.productivity;
     const mRatio = metric.monthlyPct !== null ? metric.monthlyPct / 100 : null;
     const yRatio = metric.actualPct !== null ? metric.actualPct / 100 : null;
@@ -888,7 +891,7 @@ export async function buildImpStaffIPPWorkbook(
 
     wsS2.getCell(r, 2).value = m + 1;
     wsS2.getCell(r, 3).value = IPP_MONTHS_ID[m];
-    wsS2.getCell(r, 4).value = 'Jumlah Project Closed per Bulan (Main & Additional Project)';
+    wsS2.getCell(r, 4).value = 'Jumlah Project Closed per Bulan (Main, Additional & Panel MI)';
     wsS2.getCell(r, 5).value = shortPicLabel;
     wsS2.getCell(r, 6).value = 1;
     wsS2.getCell(r, 7).value =
@@ -904,9 +907,13 @@ export async function buildImpStaffIPPWorkbook(
       result: mRatio !== null ? mRatio : '',
     };
     wsS2.getCell(r, 10).value = { formula: `IF(I${r}="","",I${r})`, result: mRatio !== null ? mRatio : '' };
+    const breakdownText =
+      panelMiCount > 0
+        ? `${mainCount} Main, ${addCount} Additional & ${panelMiCount} Panel MI`
+        : `${mainCount} Main Project & ${addCount} Additional Project`;
     wsS2.getCell(r, 11).value =
       count > 0
-        ? `Closed project sebanyak ${count} project, terdiri dari:\n${mainCount} Main Project & ${addCount} Additional Project`
+        ? `Closed project sebanyak ${count} project, terdiri dari:\n${breakdownText}`
         : `Menunggu input closed project ${IPP_MONTHS_ID[m]} ${year}`;
     wsS2.getCell(r, 12).value = {
       formula: `IF(J${r}="","",AVERAGE($J$${prodStartRow}:J${r}))`,
@@ -2471,6 +2478,7 @@ export async function buildImpStaffIPPWorkbook(
     }))
   );
 
+  sanitizeWorkbookForExport(wb);
   const rawBuffer: unknown = await wb.xlsx.writeBuffer();
   const buffer: ArrayBuffer =
     rawBuffer instanceof ArrayBuffer

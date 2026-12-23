@@ -241,7 +241,7 @@ export function getSpotlightStepsForUser(
       category: 'Navigasi Utama',
       title: `Menu Sesuai Peran (${user.role})`,
       description: `Navigasi ini otomatis menyesuaikan hak akses Anda untuk ${sectionLabel}. Berpindah antara Dashboard, Projects Hub, Performance KPI, dan Support Data cukup satu klik.`,
-      tip: 'Di desktop, bagian bawah sidebar menampilkan On-Time SLA Rate; di ponsel, menu Panduan & Ganti Sandi tersedia di ikon avatar kanan atas.',
+      tip: 'Di desktop, bagian bawah sidebar menampilkan On-Time SLA Rate; di ponsel, tombol Panduan (?) tersedia langsung di bilah atas dan menu Ganti Sandi ada di ikon avatar.',
       preferredPlacement: 'right',
     },
     {
@@ -340,7 +340,7 @@ export function getSpotlightStepsForUser(
       id: 'help-replay',
       view: 'kpi',
       anchorDesktop: 'header-help-btn',
-      anchorMobile: 'mobile-account-btn',
+      anchorMobile: 'mobile-help-btn',
       category: 'Pusat Panduan',
       title: 'Buka Panduan Ringkas Kapan Saja',
       description:

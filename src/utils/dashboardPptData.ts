@@ -1,6 +1,7 @@
 import {
   EmployeeSupportData,
   Project,
+  ProjectSheetGroup,
   Role,
   SLA_STEPS,
   Section,
@@ -181,6 +182,7 @@ export const PPT_SCOPE_LABELS: Record<DashboardScopeFilter, string> = {
   ALL: 'Semua Project (Main & Additional)',
   MAIN: 'Main Project',
   ADDITIONAL: 'Additional Project',
+  ADDITIONAL_PANEL_MI: 'Additional Panel MI',
 };
 
 export type PptWatchlistMode = 'concise' | 'full';
@@ -420,7 +422,7 @@ export interface PicProjectDetailRow {
   namaProject: string;
   section: Section;
   kategori: Project['kategori'];
-  sheetGroup: 'MAIN' | 'ADDITIONAL';
+  sheetGroup: ProjectSheetGroup;
   requestBy: string;
   activeStageLabel: string;
   completedSteps: number;
@@ -510,6 +512,7 @@ export interface DashboardPptReportData {
   onTimeSlaRate: number;
   mainCount: number;
   additionalCount: number;
+  panelMiCount: number;
   watchlist: ActionWatchlistResult;
   teamWorkload: TeamWorkloadRow[];
   sectionScorecard: SectionHealthRow[];
@@ -1423,8 +1426,11 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
 
   let mainCount = 0;
   let additionalCount = 0;
+  let panelMiCount = 0;
   filteredProjects.forEach((p) => {
-    if (classifySheetGroup(p) === 'ADDITIONAL') additionalCount += 1;
+    const sg = classifySheetGroup(p);
+    if (sg === 'ADDITIONAL_PANEL_MI') panelMiCount += 1;
+    else if (sg === 'ADDITIONAL') additionalCount += 1;
     else mainCount += 1;
   });
 
@@ -1463,7 +1469,8 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     activePICs,
     input.kpiTrendMode,
     referenceDate,
-    input.periodFilter
+    input.periodFilter,
+    input.teamUsers
   );
 
   const bottleneckRows = buildStageBottleneckAnalysis(filteredProjects);
@@ -1747,6 +1754,7 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     onTimeSlaRate,
     mainCount,
     additionalCount,
+    panelMiCount,
     watchlist,
     teamWorkload,
     sectionScorecard,
