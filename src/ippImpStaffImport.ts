@@ -24,6 +24,11 @@ import {
   matchSynergyMetaEntry,
   readSynergyMetaSheet,
 } from './ippHelpers';
+import {
+  IPP_HEADER_PATTERNS,
+  isLikelyDetailHeaderRow,
+  resolveHeaderColumns,
+} from './ippHeaderDetect';
 
 export interface ImpStaffIPPParseResult {
   format: 'imp-staff';
@@ -178,6 +183,11 @@ function normalizeMatchKey(text: string): string {
     .trim();
 }
 
+function extractLeadingProjectCode(note: string): string {
+  const m = note.trim().match(/^\[([A-Z0-9][A-Z0-9\-_/]{2,32})\]/i);
+  return m ? m[1].trim() : '';
+}
+
 function createEmptyImpMonth(): MonthData {
   return {
     kaizenEntries: [],
@@ -236,13 +246,34 @@ function resolvePicKeyFromMetadata(
   return (fallbackPicKey || 'RUBI').trim().toUpperCase();
 }
 
+function sheetContainsKeyword(ws: ExcelJS.Worksheet, keywords: string[], maxRows = 35): boolean {
+  const lim = Math.min(ws.rowCount || 0, maxRows);
+  for (let r = 1; r <= lim; r++) {
+    for (let c = 1; c <= 14; c++) {
+      const txt = cellText(ws, r, c).toLowerCase();
+      if (!txt) continue;
+      if (keywords.some((kw) => txt.includes(kw))) return true;
+    }
+  }
+  return false;
+}
+
 function findVisibleSheetByMatcher(
   wb: ExcelJS.Workbook,
-  predicate: (nameLower: string, ws: ExcelJS.Worksheet) => boolean
+  predicate: (nameLower: string, ws: ExcelJS.Worksheet) => boolean,
+  contentFallback?: (ws: ExcelJS.Worksheet) => boolean
 ): ExcelJS.Worksheet | null {
   for (const ws of wb.worksheets) {
     if (ws.state === 'hidden' || ws.state === 'veryHidden') continue;
+    if (ws.name.trim().toUpperCase() === SYNERGY_META_SHEET_NAME) continue;
     if (predicate(ws.name.trim().toLowerCase(), ws)) return ws;
+  }
+  if (contentFallback) {
+    for (const ws of wb.worksheets) {
+      if (ws.state === 'hidden' || ws.state === 'veryHidden') continue;
+      if (ws.name.trim().toUpperCase() === SYNERGY_META_SHEET_NAME) continue;
+      if (contentFallback(ws)) return ws;
+    }
   }
   return null;
 }
@@ -295,9 +326,65 @@ function parseKaizenNarrativeBlock(rawText: string): {
   };
 }
 
+interface ImpDetailCols {
+  no: number;
+  month: number;
+  indicator: number;
+  pic: number;
+  target: number;
+  actual: number;
+  note: number;
+}
+
+// Default column indices matching Lampiran B 12-column B..M layout
+const DEFAULT_IMP_DETAIL_COLS: ImpDetailCols = {
+  no: 2,
+  indicator: 4,
+  pic: 5,
+  target: 6,
+  month: 7,
+  actual: 8,
+  note: 13,
+};
+
+function resolveImpTableCols(ws: ExcelJS.Worksheet, headerRow: number): ImpDetailCols {
+  return resolveHeaderColumns(
+    ws,
+    headerRow,
+    [
+      { key: 'no', patterns: [...IPP_HEADER_PATTERNS.no], fallback: DEFAULT_IMP_DETAIL_COLS.no },
+      { key: 'month', patterns: [...IPP_HEADER_PATTERNS.month], fallback: DEFAULT_IMP_DETAIL_COLS.month },
+      {
+        key: 'indicator',
+        patterns: [...IPP_HEADER_PATTERNS.indicator],
+        fallback: DEFAULT_IMP_DETAIL_COLS.indicator,
+      },
+      { key: 'pic', patterns: [...IPP_HEADER_PATTERNS.pic], fallback: DEFAULT_IMP_DETAIL_COLS.pic },
+      { key: 'target', patterns: [...IPP_HEADER_PATTERNS.target], fallback: DEFAULT_IMP_DETAIL_COLS.target },
+      {
+        key: 'actual',
+        patterns: [...IPP_HEADER_PATTERNS.actual],
+        exclude: [/\bachievement\s*per\s*(bulan|kuartal)\b/i],
+        fallback: DEFAULT_IMP_DETAIL_COLS.actual,
+      },
+      { key: 'note', patterns: [...IPP_HEADER_PATTERNS.note], fallback: DEFAULT_IMP_DETAIL_COLS.note },
+    ],
+    { minCol: 1, maxCol: 16 }
+  );
+}
+
+function getRowBannerUpper(ws: ExcelJS.Worksheet, r: number): string {
+  const parts: string[] = [];
+  for (let c = 1; c <= 5; c++) {
+    const t = cellText(ws, r, c);
+    if (t) parts.push(t);
+  }
+  return parts.join(' ').toUpperCase();
+}
+
 /**
- * Parses a 6-sheet IMP PPRI IPP workbook (such as Rubiyatun's 2026 R_02 file or any
- * workbook exported by `buildImpStaffIPPWorkbook`) into normalized Projects + MonthData (with `impStaff`).
+ * Parses a 6-sheet IMP PPRI IPP workbook (Lampiran B 12-col B..M, legacy 11-col B..L, or
+ * header-shifted custom layouts) into normalized Projects + MonthData (with `impStaff`).
  */
 export async function parseImpStaffIPPWorkbook(
   buffer: ArrayBuffer | Uint8Array,
@@ -321,26 +408,38 @@ export async function parseImpStaffIPPWorkbook(
 
   const wsScore = findVisibleSheetByMatcher(
     wb,
-    (n) => n.startsWith('ipp sr staff') || n.includes('sr staff') || n.includes('scorecard')
+    (n) => n.startsWith('ipp sr staff') || n.includes('sr staff') || n.includes('scorecard'),
+    (ws) => sheetContainsKeyword(ws, ['achievement performance', 'business result', 'behavior review'])
   );
   const wsS1 = findVisibleSheetByMatcher(
     wb,
-    (n) => n.includes('quality of ppri') || (n.startsWith('1.') && n.includes('ppri'))
+    (n) => n.includes('quality of ppri') || (n.startsWith('1.') && n.includes('ppri')),
+    (ws) => sheetContainsKeyword(ws, ['benefit of product', 'uji beda dan uji mutu hedonik', 'speed of product'])
   );
   const wsS2 = findVisibleSheetByMatcher(
     wb,
-    (n) => n.includes('productivity') && (n.includes('imp') || n.startsWith('2.'))
+    (n) => n.includes('productivity') && (n.includes('imp') || n.startsWith('2.')),
+    (ws) => sheetContainsKeyword(ws, ['productivity level', 'improvement level', 'service level agreement'])
   );
   const wsS3 = findVisibleSheetByMatcher(
     wb,
-    (n) => n.includes('maintaining ppri') || n.includes('system std') || n.startsWith('3.')
+    (n) => n.includes('maintaining ppri') || n.includes('system std') || n.startsWith('3.'),
+    (ws) => sheetContainsKeyword(ws, ['sistem compliance', 'timeline accuracy', 'report accuracy', 'documentation & filling'])
   );
-  const wsCost = findVisibleSheetByMatcher(wb, (n) => n.includes('cost trial'));
-  const wsImp = findVisibleSheetByMatcher(wb, (n) => n === 'improvement' || n.includes('kaizen'));
+  const wsCost = findVisibleSheetByMatcher(
+    wb,
+    (n) => n.includes('cost trial'),
+    (ws) => sheetContainsKeyword(ws, ['costing lab trial', 'rekap cost trial'])
+  );
+  const wsImp = findVisibleSheetByMatcher(
+    wb,
+    (n) => n === 'improvement' || n.includes('kaizen'),
+    (ws) => sheetContainsKeyword(ws, ['tabel kaizen'])
+  );
 
   if (!wsS1) {
     throw new Error(
-      'Sheet "1. Quality of PPRI" tidak ditemukan pada file Excel IPP IMP.'
+      'Sheet "1. Quality of PPRI" (atau tabel Benefit / Uji Beda / Speed) tidak ditemukan pada file Excel IPP IMP.'
     );
   }
 
@@ -359,7 +458,15 @@ export async function parseImpStaffIPPWorkbook(
   if (wsScore) {
     for (let r = 1; r <= 12; r++) {
       const label = cellText(wsScore, r, 2).toUpperCase();
-      const val = cellText(wsScore, r, 6).replace(/^:\s*/, '').trim();
+      // Scan columns 3..8 for the value cell next to the label
+      let val = '';
+      for (const vc of [6, 5, 4, 3, 7]) {
+        const candidate = cellText(wsScore, r, vc).replace(/^:\s*/, '').trim();
+        if (candidate && candidate.toUpperCase() !== label) {
+          val = candidate;
+          break;
+        }
+      }
       if (label === 'NAME' || label.startsWith('NAMA')) {
         if (val) detectedName = val;
       } else if (label.includes('DEPARTMENT') || label.includes('POSITION') || label.includes('JABATAN')) {
@@ -398,7 +505,7 @@ export async function parseImpStaffIPPWorkbook(
     months[m] = createEmptyImpMonth();
   });
 
-  // 2. Parse Scorecard totals & Behavior scores
+  // 2. Parse Scorecard totals & Behavior scores (dynamic month-column & label scan)
   const scorecardTotals: Record<string, number | null> = {};
   MONTHS.forEach((m) => {
     scorecardTotals[m] = null;
@@ -407,10 +514,32 @@ export async function parseImpStaffIPPWorkbook(
 
   if (wsScore) {
     const parseSemester = (
+      headerSearchStart: number,
+      headerSearchEnd: number,
       totalRowHint: number,
       behStartHint: number,
       monthOffset: number
     ) => {
+      // Detect month column starts dynamically (fallback 9 + i*3)
+      const monthBaseCols: number[] = Array.from({ length: 6 }, (_, i) => 9 + i * 3);
+      for (let r = headerSearchStart; r <= Math.min(wsScore.rowCount, headerSearchEnd); r++) {
+        const found: { mIdx: number; col: number }[] = [];
+        for (let c = 6; c <= Math.min(wsScore.columnCount || 30, 32); c++) {
+          const mNum = parseMonthNumber(wsScore.getCell(r, c).value);
+          if (mNum !== null && mNum >= monthOffset + 1 && mNum <= monthOffset + 6) {
+            if (!found.some((x) => x.mIdx === mNum - 1 - monthOffset)) {
+              found.push({ mIdx: mNum - 1 - monthOffset, col: c });
+            }
+          }
+        }
+        if (found.length >= 4) {
+          found.forEach((f) => {
+            monthBaseCols[f.mIdx] = f.col;
+          });
+          break;
+        }
+      }
+
       // Find actual TOTAL IPP row dynamically around hint
       let totalRow = totalRowHint;
       for (let r = Math.max(1, totalRowHint - 5); r <= Math.min(wsScore.rowCount, totalRowHint + 5); r++) {
@@ -427,30 +556,43 @@ export async function parseImpStaffIPPWorkbook(
         }
       }
       for (let i = 0; i < 6; i++) {
-        const valCol = 9 + i * 3 + 2;
+        const valCol = monthBaseCols[i] + 2;
         const tot = cellNumber(wsScore, totalRow, valCol);
         scorecardTotals[MONTHS[monthOffset + i]] = tot !== null ? Number(tot.toFixed(2)) : null;
       }
 
-      // Behavior 5 rows (Responsiveness..Teamwork)
-      const behMap: (keyof BehaviorScores)[] = ['resp', 'pos', 'exc', 'compas', 'team'];
-      for (let bIdx = 0; bIdx < 5; bIdx++) {
-        const r = behStartHint + bIdx;
-        if (r > wsScore.rowCount) continue;
+      // Behavior 5 rows (locate by label or fallback to behStartHint)
+      const behSpecs: { key: keyof BehaviorScores; pattern: RegExp; offset: number }[] = [
+        { key: 'resp', pattern: /responsiveness/i, offset: 0 },
+        { key: 'pos', pattern: /positivity/i, offset: 1 },
+        { key: 'exc', pattern: /excellence/i, offset: 2 },
+        { key: 'compas', pattern: /compassion/i, offset: 3 },
+        { key: 'team', pattern: /teamwork/i, offset: 4 },
+      ];
+      for (const spec of behSpecs) {
+        let rowFound = behStartHint + spec.offset;
+        for (let r = Math.max(1, behStartHint - 3); r <= Math.min(wsScore.rowCount, behStartHint + 8); r++) {
+          const lbl = `${cellText(wsScore, r, 5)} ${cellText(wsScore, r, 6)}`;
+          if (spec.pattern.test(lbl)) {
+            rowFound = r;
+            break;
+          }
+        }
+        if (rowFound > wsScore.rowCount) continue;
         for (let i = 0; i < 6; i++) {
-          const actCol = 9 + i * 3;
-          const rawAct = cellNumber(wsScore, r, actCol);
+          const actCol = monthBaseCols[i];
+          const rawAct = cellNumber(wsScore, rowFound, actCol);
           if (rawAct !== null && rawAct > 0) {
             scorecardBehaviorPopulated = true;
             const pct = rawAct <= 1 ? Math.round(rawAct * 100) : Math.round(rawAct);
-            months[MONTHS[monthOffset + i]].behavior![behMap[bIdx]] = Math.max(0, Math.min(100, pct));
+            months[MONTHS[monthOffset + i]].behavior![spec.key] = Math.max(0, Math.min(100, pct));
           }
         }
       }
     };
 
-    parseSemester(36, 30, 0);
-    parseSemester(66, 60, 6);
+    parseSemester(8, 13, 36, 30, 0);
+    parseSemester(38, 44, 66, 60, 6);
   }
 
   // 3. Parse Sheet 1: 1. Quality of PPRI (Tabel A Benefit, Tabel B Uji Beda, Tabel C Speed)
@@ -459,6 +601,7 @@ export async function parseImpStaffIPPWorkbook(
     monthNum: number;
     monthKey: string;
     namaProject: string;
+    kodeProjectHint?: string;
     benefitResult: string;
     speedStdDays?: number;
     speedActualDays?: number;
@@ -472,68 +615,80 @@ export async function parseImpStaffIPPWorkbook(
   const draftByNameMonth = new Map<string, ParsedImpProjectDraft>();
 
   let s1Section: 'none' | 'benefit' | 'sensory' | 'speed' = 'none';
+  let s1Cols: ImpDetailCols = { ...DEFAULT_IMP_DETAIL_COLS };
   let sensoryTotal = 0;
 
   for (let r = 1; r <= wsS1.rowCount; r++) {
     const bTxt = cellText(wsS1, r, 2);
     const bUpper = bTxt.toUpperCase();
-    const cTxt = cellText(wsS1, r, 3);
-    const dTxt = cellText(wsS1, r, 4);
+    const bannerUpper = getRowBannerUpper(wsS1, r);
 
-    if (bUpper.startsWith('A. BENEFIT')) {
+    if (bUpper.startsWith('A. BENEFIT') || bannerUpper.includes('A. BENEFIT OF')) {
       s1Section = 'benefit';
+      s1Cols = { ...DEFAULT_IMP_DETAIL_COLS };
       continue;
     }
-    if (bUpper.startsWith('B. UJI BEDA') || bUpper.includes('UJI MUTU HEDONIK')) {
+    if (bUpper.startsWith('B. UJI BEDA') || bannerUpper.includes('UJI MUTU HEDONIK LEVEL')) {
       s1Section = 'sensory';
+      s1Cols = { ...DEFAULT_IMP_DETAIL_COLS };
       continue;
     }
-    if (bUpper.startsWith('C. SPEED')) {
+    if (bUpper.startsWith('C. SPEED') || bannerUpper.includes('C. SPEED OF')) {
       s1Section = 'speed';
+      s1Cols = { ...DEFAULT_IMP_DETAIL_COLS };
+      continue;
+    }
+    if (s1Section !== 'none' && isLikelyDetailHeaderRow(wsS1, r, 1, 16)) {
+      s1Cols = resolveImpTableCols(wsS1, r);
       continue;
     }
     if (bUpper === 'NO' || bUpper.startsWith('DEFINISI:') || bUpper.startsWith('KETERANGAN:')) {
       continue;
     }
 
-    const seqNum = cellNumber(wsS1, r, 2);
-    const mNum = parseMonthNumber(cTxt);
+    const seqNum = cellNumber(wsS1, r, s1Cols.no);
+    const mNum = parseMonthNumber(wsS1.getCell(r, s1Cols.month).value);
+    const indTxt = cellText(wsS1, r, s1Cols.indicator);
 
-    if (s1Section === 'benefit' && seqNum !== null && mNum !== null && dTxt) {
+    if (s1Section === 'benefit' && seqNum !== null && mNum !== null && indTxt) {
       const mKey = MONTHS[mNum - 1];
+      const ket = cellText(wsS1, r, s1Cols.note);
+      const kodeHint = extractLeadingProjectCode(ket);
       const draft: ParsedImpProjectDraft = {
         seqNo: Math.round(seqNum),
         monthNum: mNum,
         monthKey: mKey,
-        namaProject: dTxt,
-        benefitResult: cellText(wsS1, r, 11),
+        namaProject: indTxt,
+        ...(kodeHint ? { kodeProjectHint: kodeHint } : {}),
+        benefitResult: ket,
         targetDates: {},
         actualDates: {},
       };
       projectDrafts.push(draft);
       draftBySeq.set(draft.seqNo, draft);
-      draftByNameMonth.set(`${mNum}::${normalizeMatchKey(dTxt)}`, draft);
-    } else if (s1Section === 'sensory' && mNum !== null && dTxt) {
-      const rawRes = cellText(wsS1, r, 7);
+      draftByNameMonth.set(`${mNum}::${normalizeMatchKey(indTxt)}`, draft);
+    } else if (s1Section === 'sensory' && mNum !== null && indTxt) {
+      const rawRes = cellText(wsS1, r, s1Cols.actual);
       const normRes = normalizeImpSensoryResult(rawRes);
       if (normRes) {
         const mKey = MONTHS[mNum - 1];
+        const noteTxt = cellText(wsS1, r, s1Cols.note);
         const entry: ImpSensoryEntry = {
           id: `imp-sens-${detectedYear}-${mKey}-${(months[mKey].impStaff!.sensoryEntries!.length || 0) + 1}`,
-          testName: dTxt,
+          testName: indTxt,
           result: normRes,
-          ...(cellText(wsS1, r, 11) ? { note: cellText(wsS1, r, 11) } : {}),
+          ...(noteTxt ? { note: noteTxt } : {}),
         };
         months[mKey].impStaff!.sensoryEntries!.push(entry);
         sensoryTotal += 1;
       }
-    } else if (s1Section === 'speed' && dTxt) {
+    } else if (s1Section === 'speed' && indTxt) {
       const targetDraft =
         (seqNum !== null ? draftBySeq.get(Math.round(seqNum)) : undefined) ||
-        (mNum !== null ? draftByNameMonth.get(`${mNum}::${normalizeMatchKey(dTxt)}`) : undefined);
+        (mNum !== null ? draftByNameMonth.get(`${mNum}::${normalizeMatchKey(indTxt)}`) : undefined);
       if (targetDraft) {
-        const stdDays = cellNumber(wsS1, r, 6);
-        const actDays = cellNumber(wsS1, r, 7);
+        const stdDays = cellNumber(wsS1, r, s1Cols.target);
+        const actDays = cellNumber(wsS1, r, s1Cols.actual);
         if (stdDays !== null) targetDraft.speedStdDays = Math.round(stdDays);
         if (actDays !== null) targetDraft.speedActualDays = Math.round(actDays);
       }
@@ -546,41 +701,55 @@ export async function parseImpStaffIPPWorkbook(
 
   if (wsS2) {
     let s2Section: 'none' | 'prod' | 'kaizen' | 'sla' = 'none';
+    let s2Cols: ImpDetailCols = { ...DEFAULT_IMP_DETAIL_COLS };
     for (let r = 1; r <= wsS2.rowCount; r++) {
       const bUpper = cellText(wsS2, r, 2).toUpperCase();
-      if (bUpper.startsWith('A. PRODUCTIVITY')) {
+      const bannerUpper = getRowBannerUpper(wsS2, r);
+      if (bUpper.startsWith('A. PRODUCTIVITY') || bannerUpper.includes('A. PRODUCTIVITY LEVEL')) {
         s2Section = 'prod';
+        s2Cols = { ...DEFAULT_IMP_DETAIL_COLS };
         continue;
       }
-      if (bUpper.startsWith('B. IMPROVEMENT')) {
+      if (bUpper.startsWith('B. IMPROVEMENT') || bannerUpper.includes('B. IMPROVEMENT LEVEL')) {
         s2Section = 'kaizen';
+        s2Cols = { ...DEFAULT_IMP_DETAIL_COLS };
         continue;
       }
-      if (bUpper.startsWith('C. SERVICE LEVEL') || bUpper.startsWith('C. SLA')) {
+      if (
+        bUpper.startsWith('C. SERVICE LEVEL') ||
+        bUpper.startsWith('C. SLA') ||
+        bannerUpper.includes('C. SERVICE LEVEL') ||
+        bannerUpper.includes('C. SLA')
+      ) {
         s2Section = 'sla';
+        s2Cols = { ...DEFAULT_IMP_DETAIL_COLS };
+        continue;
+      }
+      if (s2Section !== 'none' && isLikelyDetailHeaderRow(wsS2, r, 1, 16)) {
+        s2Cols = resolveImpTableCols(wsS2, r);
         continue;
       }
       if (bUpper === 'NO' || bUpper.startsWith('DEFINISI:') || bUpper.startsWith('KETERANGAN:')) {
         continue;
       }
 
-      const mNum = parseMonthNumber(cellText(wsS2, r, 3));
-      const dTxt = cellText(wsS2, r, 4);
-      if (mNum === null || !dTxt) continue;
+      const mNum = parseMonthNumber(wsS2.getCell(r, s2Cols.month).value);
+      const indTxt = cellText(wsS2, r, s2Cols.indicator);
+      if (mNum === null || !indTxt) continue;
       const mKey = MONTHS[mNum - 1];
 
       if (s2Section === 'kaizen') {
         const entry: KaizenEntry = {
           id: `kz-imp-${detectedYear}-${mKey}-${months[mKey].kaizenEntries.length + 1}`,
-          desc: dTxt,
-          impact: cellText(wsS2, r, 11) || 'Completed',
+          desc: indTxt,
+          impact: cellText(wsS2, r, s2Cols.note) || 'Completed',
         };
         months[mKey].kaizenEntries.push(entry);
         kaizenTotal += 1;
       } else if (s2Section === 'sla') {
         const entry: SLAEntry = {
           id: `sla-imp-${detectedYear}-${mKey}-${months[mKey].slaEntries.length + 1}`,
-          desc: dTxt,
+          desc: indTxt,
         };
         months[mKey].slaEntries.push(entry);
         slaTotal += 1;
@@ -594,101 +763,124 @@ export async function parseImpStaffIPPWorkbook(
 
   if (wsS3) {
     let s3Section: 'none' | 'compliance' | 'timeline' | 'report' | 'doc' = 'none';
+    let s3Cols: ImpDetailCols = { ...DEFAULT_IMP_DETAIL_COLS };
     let currentCompDraft: ParsedImpProjectDraft | null = null;
     const stageByLetter = new Map(IMP_COMPLIANCE_STAGES.map((st) => [st.letter, st]));
 
     for (let r = 1; r <= wsS3.rowCount; r++) {
       const bTxt = cellText(wsS3, r, 2);
       const bUpper = bTxt.toUpperCase();
-      const cTxt = cellText(wsS3, r, 3);
-      const dTxt = cellText(wsS3, r, 4);
+      const bannerUpper = getRowBannerUpper(wsS3, r);
 
-      if (bUpper.startsWith('A. SISTEM COMPLIANCE')) {
+      const isNumericDataRow =
+        cellNumber(wsS3, r, 2) !== null || cellNumber(wsS3, r, 1) !== null;
+
+      if (bUpper.startsWith('A. SISTEM COMPLIANCE') || bannerUpper.includes('A. SISTEM COMPLIANCE')) {
         s3Section = 'compliance';
+        s3Cols = { ...DEFAULT_IMP_DETAIL_COLS };
         currentCompDraft = null;
         continue;
       }
-      if (bUpper.startsWith('B1.') || bUpper.includes('TIMELINE ACCURACY')) {
+      if (
+        bUpper.startsWith('B1.') ||
+        bannerUpper.includes('B1.') ||
+        (!isNumericDataRow && bannerUpper.includes('TIMELINE ACCURACY'))
+      ) {
         s3Section = 'timeline';
+        s3Cols = { ...DEFAULT_IMP_DETAIL_COLS };
         currentCompDraft = null;
         continue;
       }
-      if (bUpper.startsWith('B2.') || bUpper.includes('REPORT ACCURACY')) {
+      if (
+        bUpper.startsWith('B2.') ||
+        bannerUpper.includes('B2.') ||
+        (!isNumericDataRow && bannerUpper.includes('REPORT ACCURACY'))
+      ) {
         s3Section = 'report';
+        s3Cols = { ...DEFAULT_IMP_DETAIL_COLS };
         continue;
       }
-      if (bUpper.startsWith('C. DOCUMENTATION')) {
+      if (bUpper.startsWith('C. DOCUMENTATION') || bannerUpper.includes('C. DOCUMENTATION')) {
         s3Section = 'doc';
+        s3Cols = { ...DEFAULT_IMP_DETAIL_COLS };
+        continue;
+      }
+      if (s3Section !== 'none' && isLikelyDetailHeaderRow(wsS3, r, 1, 16)) {
+        s3Cols = resolveImpTableCols(wsS3, r);
         continue;
       }
       if (bUpper === 'NO' || bUpper.startsWith('DEFINISI:') || bUpper.startsWith('KETERANGAN:')) {
         continue;
       }
 
+      const monthTxt = cellText(wsS3, r, s3Cols.month);
+      const indTxt = cellText(wsS3, r, s3Cols.indicator);
+
       if (s3Section === 'compliance') {
-        const seqNum = cellNumber(wsS3, r, 2);
-        const mNum = parseMonthNumber(cTxt);
-        if (seqNum !== null && dTxt) {
+        const seqNum = cellNumber(wsS3, r, s3Cols.no);
+        const mNum = parseMonthNumber(monthTxt);
+        if (seqNum !== null && indTxt) {
           currentCompDraft =
             draftBySeq.get(Math.round(seqNum)) ||
-            (mNum !== null ? draftByNameMonth.get(`${mNum}::${normalizeMatchKey(dTxt)}`) : undefined) ||
+            (mNum !== null ? draftByNameMonth.get(`${mNum}::${normalizeMatchKey(indTxt)}`) : undefined) ||
             null;
           continue;
         }
-        if (currentCompDraft && dTxt) {
-          const letterMatch = dTxt.match(/^([a-l])\.\s*/i);
+        if (currentCompDraft && indTxt) {
+          const letterMatch = indTxt.match(/^([a-l])\.\s*/i);
           if (letterMatch) {
             const stDef = stageByLetter.get(letterMatch[1].toLowerCase());
             if (stDef) {
-              const tIso = parseExcelDateCell(wsS3, r, 6);
-              const aIso = parseExcelDateCell(wsS3, r, 7);
+              const tIso = parseExcelDateCell(wsS3, r, s3Cols.target);
+              const aIso = parseExcelDateCell(wsS3, r, s3Cols.actual);
               if (tIso) currentCompDraft.targetDates[stDef.stepIndex] = tIso;
               if (aIso) currentCompDraft.actualDates[stDef.stepIndex] = aIso;
             }
           }
         }
       } else if (s3Section === 'timeline') {
-        const seqNum = cellNumber(wsS3, r, 2);
-        const mNum = parseMonthNumber(cTxt);
-        if (!dTxt) continue;
+        const seqNum = cellNumber(wsS3, r, s3Cols.no);
+        const mNum = parseMonthNumber(monthTxt);
+        if (!indTxt) continue;
         const targetDraft =
           (seqNum !== null ? draftBySeq.get(Math.round(seqNum)) : undefined) ||
-          (mNum !== null ? draftByNameMonth.get(`${mNum}::${normalizeMatchKey(dTxt)}`) : undefined);
+          (mNum !== null ? draftByNameMonth.get(`${mNum}::${normalizeMatchKey(indTxt)}`) : undefined);
         if (targetDraft) {
-          const tEnd = parseExcelDateCell(wsS3, r, 6);
-          const aEnd = parseExcelDateCell(wsS3, r, 7);
+          const tEnd = parseExcelDateCell(wsS3, r, s3Cols.target);
+          const aEnd = parseExcelDateCell(wsS3, r, s3Cols.actual);
           if (tEnd) targetDraft.targetEndDate = tEnd;
           if (aEnd) targetDraft.actualEndDate = aEnd;
         }
       } else if (s3Section === 'report') {
-        const mNum = parseMonthNumber(cTxt);
-        if (mNum === null || !dTxt) continue;
-        const revNum = cellNumber(wsS3, r, 7);
+        const mNum = parseMonthNumber(monthTxt);
+        if (mNum === null || !indTxt) continue;
+        const revNum = cellNumber(wsS3, r, s3Cols.actual);
         if (revNum === null) continue;
         const mKey = MONTHS[mNum - 1];
+        const noteTxt = cellText(wsS3, r, s3Cols.note);
         const entry: ImpReportAccuracyEntry = {
           id: `imp-rep-${detectedYear}-${mKey}-${(months[mKey].impStaff!.reportAccuracyEntries!.length || 0) + 1}`,
-          documentName: dTxt,
+          documentName: indTxt,
           revisions: Math.max(0, Math.round(revNum)),
-          ...(cellText(wsS3, r, 11) ? { note: cellText(wsS3, r, 11) } : {}),
+          ...(noteTxt ? { note: noteTxt } : {}),
         };
         months[mKey].impStaff!.reportAccuracyEntries!.push(entry);
         reportDocTotal += 1;
       } else if (s3Section === 'doc') {
-        const cUp = cTxt.toUpperCase();
-        const qMatch = cUp.match(/Q([1-4])/);
+        const pUp = monthTxt.toUpperCase();
+        const qMatch = pUp.match(/Q([1-4])/);
         let qNum: number | null = qMatch ? Number(qMatch[1]) : null;
         if (qNum === null) {
-          if (cUp.includes('JAN') && cUp.includes('MAR')) qNum = 1;
-          else if (cUp.includes('APR') && cUp.includes('JUN')) qNum = 2;
-          else if (cUp.includes('JUL') && cUp.includes('SEP')) qNum = 3;
-          else if ((cUp.includes('OKT') || cUp.includes('OCT')) && (cUp.includes('DES') || cUp.includes('DEC'))) qNum = 4;
+          if (pUp.includes('JAN') && pUp.includes('MAR')) qNum = 1;
+          else if (pUp.includes('APR') && pUp.includes('JUN')) qNum = 2;
+          else if (pUp.includes('JUL') && pUp.includes('SEP')) qNum = 3;
+          else if ((pUp.includes('OKT') || pUp.includes('OCT')) && (pUp.includes('DES') || pUp.includes('DEC'))) qNum = 4;
         }
         if (qNum === null) continue;
         const qMonthIndices = [(qNum - 1) * 3, (qNum - 1) * 3 + 1, (qNum - 1) * 3 + 2];
-        const actualAudit = cellNumber(wsS3, r, 7);
-        const subject = dTxt;
-        const note = cellText(wsS3, r, 11);
+        const actualAudit = cellNumber(wsS3, r, s3Cols.actual);
+        const subject = indTxt;
+        const note = cellText(wsS3, r, s3Cols.note);
 
         if (actualAudit !== null) {
           const pct = actualAudit <= 1 ? Math.round(actualAudit * 100) : Math.round(actualAudit);
@@ -701,7 +893,6 @@ export async function parseImpStaffIPPWorkbook(
             if (note) months[mKey].impStaff!.docAuditNote = note;
           });
         } else {
-          // Empty quarter stays null / 0 so Apr-Nov max = 72.00
           qMonthIndices.forEach((mIdx) => {
             const mKey = MONTHS[mIdx];
             months[mKey].docScore = 0;
@@ -714,12 +905,13 @@ export async function parseImpStaffIPPWorkbook(
     }
   }
 
-  // 6. Parse Sheet 5: Cost Trial (only populated material rows)
+  // 6. Parse Sheet 5: Cost Trial (dynamic material table header detection)
   let costTrialTotalParsed = 0;
   if (wsCost) {
     let activeMonthNum: number | null = null;
     let activeProjectName = '';
     let activeMaterials: CostTrialMaterial[] = [];
+    let costCols = { no: 1, name: 2, qty: 3, unit: 4, unitPrice: 5, total: 6, note: 7 };
 
     const flushCostProject = () => {
       if (activeMonthNum !== null && activeProjectName && activeMaterials.length > 0) {
@@ -753,20 +945,37 @@ export async function parseImpStaffIPPWorkbook(
         flushCostProject();
         continue;
       }
+      if (/^no\.?$/i.test(aTxt) && cellText(wsCost, r, 2).toLowerCase().includes('bahan')) {
+        costCols = resolveHeaderColumns(
+          wsCost,
+          r,
+          [
+            { key: 'no', patterns: [/^no\.?$/i], fallback: 1 },
+            { key: 'name', patterns: [/bahan\s*baku|material|item/i], fallback: 2 },
+            { key: 'qty', patterns: [/jumlah|qty/i], fallback: 3 },
+            { key: 'unit', patterns: [/satuan|unit/i], fallback: 4 },
+            { key: 'unitPrice', patterns: [/harga\s*\/\s*satuan|unit\s*price/i], fallback: 5 },
+            { key: 'total', patterns: [/^harga$|total\s*harga|biaya/i], fallback: 6 },
+            { key: 'note', patterns: [/keterangan|catatan|note/i], fallback: 7 },
+          ],
+          { minCol: 1, maxCol: 8 }
+        );
+        continue;
+      }
       const projHeaderMatch = aTxt.match(/^\d+\.\s+(.+)$/);
       if (projHeaderMatch && !projHeaderMatch[1].startsWith('(Slot Project')) {
         flushCostProject();
         activeProjectName = projHeaderMatch[1].trim();
         continue;
       }
-      const itemNo = cellNumber(wsCost, r, 1);
+      const itemNo = cellNumber(wsCost, r, costCols.no);
       if (itemNo !== null && activeProjectName) {
-        const matName = cellText(wsCost, r, 2);
-        const qtyStr = cellText(wsCost, r, 3);
-        const unit = cellText(wsCost, r, 4);
-        const unitPrice = cellNumber(wsCost, r, 5);
-        const totalPrice = cellNumber(wsCost, r, 6);
-        const note = cellText(wsCost, r, 7);
+        const matName = cellText(wsCost, r, costCols.name);
+        const qtyStr = cellText(wsCost, r, costCols.qty);
+        const unit = cellText(wsCost, r, costCols.unit);
+        const unitPrice = cellNumber(wsCost, r, costCols.unitPrice);
+        const totalPrice = cellNumber(wsCost, r, costCols.total);
+        const note = cellText(wsCost, r, costCols.note);
         if (matName || (totalPrice !== null && totalPrice > 0)) {
           const safeTotal = totalPrice !== null && totalPrice >= 0 ? Math.round(totalPrice) : 0;
           costTrialTotalParsed += safeTotal;
@@ -785,21 +994,24 @@ export async function parseImpStaffIPPWorkbook(
     flushCostProject();
   }
 
-  // 7. Parse Sheet 6: Improvement (horizontal row 12 -> enrich Kaizen contoh & tujuan)
+  // 7. Parse Sheet 6: Improvement (horizontal row -> enrich Kaizen contoh & tujuan)
   if (wsImp) {
-    // Locate month header row (usually row 11) and narrative row directly below (row 12)
     let monthHdrRow = 11;
-    for (let r = 8; r <= Math.min(16, wsImp.rowCount); r++) {
-      const cVal = parseMonthNumber(wsImp.getCell(r, 3).value);
-      const dVal = parseMonthNumber(wsImp.getCell(r, 4).value);
-      if (cVal === 1 && dVal === 2) {
-        monthHdrRow = r;
-        break;
+    let firstMonthCol = 3;
+    outer: for (let r = 6; r <= Math.min(18, wsImp.rowCount); r++) {
+      for (let c = 2; c <= 6; c++) {
+        const cVal = parseMonthNumber(wsImp.getCell(r, c).value);
+        const dVal = parseMonthNumber(wsImp.getCell(r, c + 1).value);
+        if (cVal === 1 && dVal === 2) {
+          monthHdrRow = r;
+          firstMonthCol = c;
+          break outer;
+        }
       }
     }
     const narrativeRow = monthHdrRow + 1;
     if (narrativeRow <= wsImp.rowCount) {
-      for (let c = 3; c <= 14; c++) {
+      for (let c = firstMonthCol; c < firstMonthCol + 12; c++) {
         const mNum = parseMonthNumber(wsImp.getCell(monthHdrRow, c).value);
         if (mNum === null) continue;
         const mKey = MONTHS[mNum - 1];
@@ -831,7 +1043,6 @@ export async function parseImpStaffIPPWorkbook(
     const targetEnd = draft.targetEndDate || `${detectedYear}-${mm}-28`;
     const actualEnd = draft.actualEndDate || targetEnd;
 
-    // Ensure at least one actual date reflects actualEndDate if SOP stages didn't carry it
     const actualDates = { ...draft.actualDates };
     const targetDates = { ...draft.targetDates };
     const skippedSteps: Record<number, boolean> = {};
@@ -868,7 +1079,9 @@ export async function parseImpStaffIPPWorkbook(
         metaMatch?.projectId ||
         `ipp-imp-${detectedYear}-${detectedPicKey.toLowerCase()}-${String(draft.seqNo).padStart(3, '0')}`,
       kodeProject:
-        metaMatch?.kodeProject || `IMP-${detectedYear}-${String(draft.seqNo).padStart(3, '0')}`,
+        metaMatch?.kodeProject ||
+        draft.kodeProjectHint ||
+        `IMP-${detectedYear}-${String(draft.seqNo).padStart(3, '0')}`,
       namaProject: draft.namaProject,
       section: targetSection,
       kategori: 'Medium',

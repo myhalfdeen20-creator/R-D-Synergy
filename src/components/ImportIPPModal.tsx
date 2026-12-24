@@ -106,12 +106,14 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
   onConfirmImport,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadedBufferRef = useRef<ArrayBuffer | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [fileName, setFileName] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [selectedFormatMode, setSelectedFormatMode] = useState<'auto' | IPPImportScope>('auto');
   const [importScope, setImportScope] = useState<IPPImportScope>('staff');
   const [parsed, setParsed] = useState<IPPParseResult | null>(null);
   const [shParsed, setShParsed] = useState<SectionHeadIPPParseResult | null>(null);
@@ -155,9 +157,11 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    loadedBufferRef.current = null;
     setParseError(null);
     setSaveError(null);
     setFileName('');
+    setSelectedFormatMode('auto');
     setImportScope('staff');
     setParsed(null);
     setShParsed(null);
@@ -232,30 +236,28 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
     }
   };
 
-  const processFile = async (file: File) => {
+  const parseBufferWithFormat = async (
+    buffer: ArrayBuffer,
+    sourceName: string,
+    formatMode: 'auto' | IPPImportScope
+  ) => {
     setParseError(null);
     setSaveError(null);
-
-    if (!file.name.toLowerCase().endsWith('.xlsx')) {
-      setParseError('Format file harus berupa Excel .xlsx (file IPP resmi).');
-      return;
-    }
-    if (file.size > MAX_FILE_BYTES) {
-      setParseError('Ukuran file melebihi batas maksimum 15 MB.');
-      return;
-    }
-
     setIsParsing(true);
-    setFileName(file.name);
     setProjectSyncMode('kpi-only');
     setReconcileFilter('all-diffs');
     setHubLinkMap({});
     try {
-      const buffer = await file.arrayBuffer();
       const { detectIPPWorkbookFormat, parseSectionHeadIPPWorkbook } = await import(
         '../ippSectionHeadImport'
       );
-      const format = await detectIPPWorkbookFormat(buffer);
+      const format: IPPImportScope =
+        formatMode === 'auto'
+          ? await detectIPPWorkbookFormat(buffer, {
+              fallbackSection: targetSection,
+              fallbackRole: currentUser.role,
+            })
+          : formatMode;
 
       if (format === 'rtl-section-head') {
         if (currentUser.role === 'PIC / Staff') {
@@ -272,7 +274,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
         }
         const { parseRtlSectionHeadIPPWorkbook } = await import('../ippRtlImport');
         const rtlShResult = await parseRtlSectionHeadIPPWorkbook(buffer, {
-          fileName: file.name,
+          fileName: sourceName,
           fallbackPicKey: defaultPic,
           fallbackSection: 'RTL',
           fallbackYear: targetYear,
@@ -292,7 +294,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       if (format === 'rtl-staff') {
         const { parseRtlStaffIPPWorkbook } = await import('../ippRtlImport');
         const rtlStaffResult = await parseRtlStaffIPPWorkbook(buffer, {
-          fileName: file.name,
+          fileName: sourceName,
           fallbackPicKey: defaultPic,
           fallbackSection: 'RTL',
           fallbackYear: targetYear,
@@ -316,7 +318,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       if (format === 'npl-staff') {
         const { parseNplStaffIPPWorkbook } = await import('../ippNplStaffImport');
         const nplResult = await parseNplStaffIPPWorkbook(buffer, {
-          fileName: file.name,
+          fileName: sourceName,
           fallbackPicKey: defaultPic,
           fallbackYear: targetYear,
           teamUsers,
@@ -350,7 +352,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
           return;
         }
         const shResult = await parseSectionHeadIPPWorkbook(buffer, {
-          fileName: file.name,
+          fileName: sourceName,
           fallbackPicKey: defaultPic,
           fallbackSection: targetSection,
           fallbackYear: targetYear,
@@ -370,7 +372,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       if (format === 'imp-staff') {
         const { parseImpStaffIPPWorkbook } = await import('../ippImpStaffImport');
         const impResult = await parseImpStaffIPPWorkbook(buffer, {
-          fileName: file.name,
+          fileName: sourceName,
           fallbackPicKey: defaultPic,
           fallbackSection: 'IMP',
           fallbackYear: targetYear,
@@ -389,7 +391,7 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
 
       const { parseIPPWorkbook } = await import('../ippImport');
       const result = await parseIPPWorkbook(buffer, {
-        fileName: file.name,
+        fileName: sourceName,
         fallbackPicKey: defaultPic,
         fallbackSection: targetSection,
         fallbackYear: targetYear,
@@ -418,6 +420,32 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       );
     } finally {
       setIsParsing(false);
+    }
+  };
+
+  const processFile = async (file: File) => {
+    setParseError(null);
+    setSaveError(null);
+
+    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+      setParseError('Format file harus berupa Excel .xlsx (file IPP resmi).');
+      return;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      setParseError('Ukuran file melebihi batas maksimum 15 MB.');
+      return;
+    }
+
+    setFileName(file.name);
+    const buffer = await file.arrayBuffer();
+    loadedBufferRef.current = buffer;
+    await parseBufferWithFormat(buffer, file.name, selectedFormatMode);
+  };
+
+  const handleFormatModeChange = (nextMode: 'auto' | IPPImportScope) => {
+    setSelectedFormatMode(nextMode);
+    if (loadedBufferRef.current && fileName) {
+      void parseBufferWithFormat(loadedBufferRef.current, fileName, nextMode);
     }
   };
 
@@ -1233,6 +1261,41 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
                 <span>{hasParsedWorkbook ? 'Ganti File' : 'Pilih File .xlsx'}</span>
               </button>
             </div>
+          </div>
+
+          {/* Template Format Mode Selector (Auto-Detect + Manual Override for non-standard files) */}
+          <div className="rounded-lg border border-slate-200/80 bg-white px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <label
+                htmlFor="import-ipp-format-select"
+                className="block text-xs font-semibold text-slate-800"
+              >
+                Template Format IPP &amp; Deteksi Kolom Dinamis
+              </label>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Otomatis membaca nama tab, isi indikator, dan judul kolom header. Ubah manual jika file Anda menggunakan nama tab kustom.
+              </p>
+            </div>
+            <select
+              id="import-ipp-format-select"
+              data-testid="import-ipp-format-select"
+              value={selectedFormatMode}
+              onChange={(e) => handleFormatModeChange(e.target.value as 'auto' | IPPImportScope)}
+              disabled={isParsing || isSaving}
+              className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#D9232E]/20 focus:border-[#D9232E] shrink-0"
+            >
+              <option value="auto">Deteksi Otomatis (Sesuai File &amp; Section)</option>
+              <option value="imp-staff">Staff / PIC IMP (PPRI · 6 Tab)</option>
+              <option value="staff">Staff / PIC MTPP (MTRI · 5 Tab)</option>
+              <option value="npl-staff">Staff / PIC NPL (7 Tab)</option>
+              <option value="rtl-staff">Staff / PIC RTL (4 Tab)</option>
+              {currentUser.role !== 'PIC / Staff' && (
+                <>
+                  <option value="section-head">Section Head (MTPP / NPL / IMP · 1 Tab SH)</option>
+                  <option value="rtl-section-head">Section Head RTL (1 Tab · 12 Indikator)</option>
+                </>
+              )}
+            </select>
           </div>
 
           {parseError && (

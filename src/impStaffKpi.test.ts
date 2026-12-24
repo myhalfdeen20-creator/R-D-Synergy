@@ -11,8 +11,10 @@ import {
 } from './impStaffKpi';
 import { buildImpStaffIPPWorkbook } from './ippImpStaffExport';
 import { parseImpStaffIPPWorkbook } from './ippImpStaffImport';
-import { detectIPPWorkbookFormat } from './ippSectionHeadImport';
-import { EmployeeSupportData, ImpSensoryResult, Project, SLA_STEPS } from './types';
+import { parseIPPWorkbook } from './ippImport';
+import { parseNplStaffIPPWorkbook } from './ippNplStaffImport';
+import { detectIPPWorkbookFormat, parseSectionHeadIPPWorkbook } from './ippSectionHeadImport';
+import { EmployeeSupportData, ImpSensoryEntry, ImpSensoryResult, Project, SLA_STEPS } from './types';
 import { MONTHS, getSupportMonthKey } from './utils';
 
 function makeRubiProject(
@@ -492,20 +494,20 @@ test('IMP Excel import + KPI engine enforces MAIN+ADD merge, DUPLICATE skip, Hol
     else if (colB.includes('B. UJI BEDA')) currentSection = 'sensory';
     else if (colB.includes('C. SPEED OF PRODUCT')) currentSection = 'speed';
 
-    const bulanText = String(row.getCell(3).value || '');
+    const bulanText = String(row.getCell(7).value || '');
     const projName = String(row.getCell(4).value || '').trim();
-    const hVal = row.getCell(8).value as { formula?: string; result?: unknown } | null;
-    if (hVal && typeof hVal === 'object' && typeof hVal.formula === 'string') {
+    const pctAchVal = row.getCell(9).value as { formula?: string; result?: unknown } | null;
+    if (pctAchVal && typeof pctAchVal === 'object' && typeof pctAchVal.formula === 'string') {
       if (currentSection === 'benefit' && bulanText === 'Desember' && !projName) {
         decEmptySlotCount++;
       }
       if (
         currentSection === 'speed' &&
-        hVal.formula.includes('IF(G') &&
-        hVal.formula.includes('=0,IF(F') &&
+        pctAchVal.formula.includes('IF(H') &&
+        pctAchVal.formula.includes('=0,IF(F') &&
         row.getCell(6).value === 0 &&
-        row.getCell(7).value === 0 &&
-        hVal.result === 1
+        row.getCell(8).value === 0 &&
+        pctAchVal.result === 1
       ) {
         foundZeroZeroFormula = true;
       }
@@ -514,15 +516,42 @@ test('IMP Excel import + KPI engine enforces MAIN+ADD merge, DUPLICATE skip, Hol
   assert.equal(foundZeroZeroFormula, true, 'Speed 0/0 days must use zero-safe formula yielding result=1');
   assert.equal(decEmptySlotCount, 0, 'Empty December must render 0 empty placeholder slots (filled projects only)');
 
-  // Verify IMP Staff Scorecard styling and Rubiyatun 2026 labels
+  // Verify Lampiran B 12-col B..M detail headers (Row 7 under Row 5 title + Row 6 Definisi), rose palette #E6B9B8, Calibri 12, and column widths
+  assert.equal(speedWs.getCell('B7').value, 'No');
+  assert.equal(speedWs.getCell('C7').value, 'Goals (Section)');
+  assert.equal(speedWs.getCell('D7').value, 'Indikator');
+  assert.equal(speedWs.getCell('E7').value, 'PIC');
+  assert.equal(speedWs.getCell('F7').value, 'Standard/Target');
+  assert.equal(speedWs.getCell('G7').value, 'Bulan');
+  assert.equal(speedWs.getCell('H7').value, 'Achievement');
+  assert.equal(speedWs.getCell('I7').value, '%-Ach');
+  assert.equal(speedWs.getCell('J7').value, 'Indeks');
+  assert.equal(speedWs.getCell('K7').value, 'Rata-rata Indeks');
+  assert.equal(speedWs.getCell('L7').value, 'Act Performance');
+  assert.equal(speedWs.getCell('M7').value, 'Keterangan');
+  const detailHdrFill = speedWs.getCell('B7').fill as { fgColor?: { argb?: string } } | undefined;
+  assert.equal(detailHdrFill?.fgColor?.argb, 'FFE6B9B8', 'IMP detail table header must use rose #E6B9B8');
+  assert.equal(speedWs.getCell('B7').font?.name, 'Calibri');
+  assert.equal(speedWs.getCell('B7').font?.size, 12);
+  assert.equal(speedWs.getColumn(4).width, 50);
+  assert.equal(speedWs.getColumn(13).width, 52);
+
+  // Verify IMP Staff Scorecard Lampiran A & B styling, rose palette #D99694 / #F2DCDB, and MIN(1,...) cap
   const scoreWs = outWb.getWorksheet('IPP Sr Staff 2026')!;
   const headerFill = scoreWs.getCell('B10').fill as { fgColor?: { argb?: string } } | undefined;
-  assert.equal(headerFill?.fgColor?.argb, 'FF8EB4E3', 'IMP Scorecard header must use light blue #8EB4E3');
+  assert.equal(headerFill?.fgColor?.argb, 'FFD99694', 'IMP Scorecard header must use Lampiran B rose #D99694');
+  assert.equal(scoreWs.getCell('B10').font?.name, 'Calibri');
+  assert.equal(scoreWs.getCell('B10').font?.size, 12);
   const titleFill = scoreWs.getCell('B3').fill as { fgColor?: { argb?: string } } | undefined;
   assert.equal(titleFill?.fgColor?.argb, 'FFFFFFFF', 'IMP Scorecard title must sit on clean white background');
   assert.equal(scoreWs.getCell('B3').alignment?.horizontal, 'center', 'IMP Scorecard title must be centered');
   assert.equal(scoreWs.getCell('I14').alignment?.horizontal, 'center', 'IMP Scorecard Actual cells must be centered');
   assert.equal(scoreWs.getCell('K14').alignment?.horizontal, 'center', 'IMP Scorecard Value cells must be centered');
+  const achFormula = scoreWs.getCell('J14').value as { formula?: string } | null;
+  assert.ok(
+    achFormula && typeof achFormula.formula === 'string' && achFormula.formula.includes('MIN(1,'),
+    'Scorecard % Ach must enforce Lampiran A MIN(1, Actual/Target) cap'
+  );
   assert.equal(scoreWs.getCell('B28').value, 'SUBTOTAL GOALS (Max 80,00)');
   assert.equal(scoreWs.getCell('B35').value, 'SUBTOTAL BEHAVIOR REVIEW (Max 20,00)');
   assert.equal(scoreWs.getCell('E36').value, 'TOTAL SKOR IPP (GOALS + BEHAVIOR)');
@@ -530,6 +559,443 @@ test('IMP Excel import + KPI engine enforces MAIN+ADD merge, DUPLICATE skip, Hol
   assert.equal(scoreWs.getCell('L69').value, 'DIPERIKSA OLEH');
   assert.equal(scoreWs.getCell('Q69').value, 'DISETUJUI OLEH');
   const totalFill = scoreWs.getCell('B36').fill as { fgColor?: { argb?: string } } | undefined;
-  assert.equal(totalFill?.fgColor?.argb, 'FFD9E1F2', 'IMP Scorecard TOTAL row must use soft accent blue, not dark navy');
+  assert.equal(totalFill?.fgColor?.argb, 'FFF2DCDB', 'IMP Scorecard TOTAL row must use Lampiran B soft rose #F2DCDB');
+
+  // Verify Productivity COUNTIFS references col $G$ (Bulan) & $D$ (Indikator) of Sheet 1 (Row 8 = Januari)
+  const prodWs = outWb.getWorksheet('2. Productivity & Imp. Level')!;
+  const prodJanActual = prodWs.getCell('H8').value as { formula?: string } | null;
+  assert.ok(
+    prodJanActual &&
+      typeof prodJanActual.formula === 'string' &&
+      prodJanActual.formula.includes("'1. Quality of PPRI'!$G$") &&
+      prodJanActual.formula.includes("'1. Quality of PPRI'!$D$"),
+    '4a Productivity COUNTIFS must reference $G$ (Bulan) and $D$ (Indikator) of 1. Quality of PPRI'
+  );
+
+  // Verify Cost Trial & Improvement Lampiran B rose headers (#E6B9B8) and Calibri 11
+  const costWs = outWb.getWorksheet('Cost Trial')!;
+  const costHdrFill = costWs.getCell('I2').fill as { fgColor?: { argb?: string } } | undefined;
+  assert.equal(costHdrFill?.fgColor?.argb, 'FFE6B9B8', 'Cost Trial header must use Lampiran B rose #E6B9B8');
+  assert.equal(costWs.getCell('I2').font?.name, 'Calibri');
+  assert.equal(costWs.getCell('I2').font?.size, 11);
+
+  const impWs = outWb.getWorksheet('Improvement')!;
+  const impHdrFill = impWs.getCell('B10').fill as { fgColor?: { argb?: string } } | undefined;
+  assert.equal(impHdrFill?.fgColor?.argb, 'FFE6B9B8', 'Improvement header must use Lampiran B rose #E6B9B8');
+  assert.equal(impWs.getCell('B10').font?.name, 'Calibri');
+  assert.equal(impWs.getCell('B10').font?.size, 11);
 });
+
+test('Rubiyatun 2026 full 38-project dataset matches exact verified monthly totals and round-trips losslessly', async () => {
+  // Monthly project counts per IPP_2026_Rubiyatun_PR_Sr_Staff.md:
+  // Jan=2, Feb=5, Mar=6, Apr=7, Mei=7, Jun=2, Jul=2, Agu=1, Sep=2, Okt=2, Nov=2, Des=0 (Total 38)
+  const monthlyProjectCounts = [2, 5, 6, 7, 7, 2, 2, 1, 2, 2, 2, 0];
+  const projects: Project[] = [];
+  let seq = 1;
+
+  for (let mIdx = 0; mIdx < 12; mIdx++) {
+    const count = monthlyProjectCounts[mIdx];
+    const mNum = mIdx + 1;
+    const mm = String(mNum).padStart(2, '0');
+    for (let k = 0; k < count; k++) {
+      const pNo = seq++;
+      const isP35 = pNo === 35; // Oct P35: 9 active stages, 2 late (indices 3 & 4) -> 7/9 = 78%
+      const isP36 = pNo === 36; // Oct P36: 4 active stages, all on time -> 4/4 = 100%
+
+      const steps = Array(SLA_STEPS.length).fill(false);
+      const skippedSteps: Record<number, boolean> = {};
+      const targetDates: Record<number, string> = {};
+      const actualDates: Record<number, string> = {};
+
+      if (isP35) {
+        // 9 active IMP_COMPLIANCE_STAGES: a(1),b(3),c(4),d(5),e(6),f(7),g(8),h(9),i(12) with d(5) & e(6) late -> 7/9
+        const active = [1, 3, 4, 5, 6, 7, 8, 9, 12];
+        for (let s = 0; s < SLA_STEPS.length; s++) {
+          if (active.includes(s)) {
+            steps[s] = true;
+            skippedSteps[s] = false;
+            targetDates[s] = `2026-${mm}-10`;
+            actualDates[s] = s === 5 || s === 6 ? `2026-${mm}-15` : `2026-${mm}-10`;
+          } else {
+            skippedSteps[s] = true;
+          }
+        }
+      } else if (isP36) {
+        // 4 active IMP_COMPLIANCE_STAGES: a(1),b(3),d(5),h(9) all on time -> 4/4
+        const active = [1, 3, 5, 9];
+        for (let s = 0; s < SLA_STEPS.length; s++) {
+          if (active.includes(s)) {
+            steps[s] = true;
+            skippedSteps[s] = false;
+            targetDates[s] = `2026-${mm}-12`;
+            actualDates[s] = `2026-${mm}-12`;
+          } else {
+            skippedSteps[s] = true;
+          }
+        }
+      } else {
+        // Default 3 on-time IMP_COMPLIANCE_STAGES: a(1),d(5),h(9)
+        const active = [1, 5, 9];
+        for (let s = 0; s < SLA_STEPS.length; s++) {
+          if (active.includes(s)) {
+            steps[s] = true;
+            skippedSteps[s] = false;
+            targetDates[s] = `2026-${mm}-10`;
+            actualDates[s] = `2026-${mm}-10`;
+          } else {
+            skippedSteps[s] = true;
+          }
+        }
+      }
+
+      projects.push(
+        makeRubiProject(pNo, mNum, `Project Rubi P${String(pNo).padStart(2, '0')}`, {
+          steps,
+          skippedSteps,
+          targetDates,
+          initialTargetDates: { ...targetDates },
+          actualDates,
+          reportDocuments: [
+            { id: `d-${pNo}-1`, name: `LHP P${pNo}`, revisions: 1 },
+            ...(pNo <= 10 ? [{ id: `d-${pNo}-2`, name: `SI P${pNo}`, revisions: 0 }] : []),
+          ],
+        })
+      );
+    }
+  }
+
+  assert.equal(projects.length, 38);
+
+  // Build exact 31 sensory entries matching Rubiyatun 2026 monthly pass ratios:
+  // Jan 2/2, Feb 2/3, Mar 5/6, Apr 4/4, Mei 3/3, Jun 2/2, Jul 2/2, Agu 2/3, Sep 1/1, Okt 1/1, Nov 2/3, Des 1/1
+  const sensorySpec: Array<[number, number]> = [
+    [2, 2],
+    [2, 3],
+    [5, 6],
+    [4, 4],
+    [3, 3],
+    [2, 2],
+    [2, 2],
+    [2, 3],
+    [1, 1],
+    [1, 1],
+    [2, 3],
+    [1, 1],
+  ];
+  const slaCounts = [2, 1, 2, 1, 2, 1, 1, 1, 1, 1, 2, 1]; // Total 16 SLA
+
+  const manualKPIs: Record<string, EmployeeSupportData> = { RUBI: {} };
+  MONTHS.forEach((m, idx) => {
+    const [passCnt, totalCnt] = sensorySpec[idx];
+    const sensoryEntries: ImpSensoryEntry[] = Array.from({ length: totalCnt }, (_, i) => ({
+      id: `sens-${m}-${i + 1}`,
+      testName: `Sampel ${m} #${i + 1}`,
+      result: (i < passCnt ? 'Sama dengan Standar' : 'Tidak sama dengan standar') as ImpSensoryResult,
+      note: i < passCnt ? 'OK' : 'Perlu perbaikan',
+    }));
+
+    manualKPIs.RUBI[getSupportMonthKey('2026', m)] = {
+      kaizenEntries: [{ id: `kz-${m}-1`, desc: `Improvement ${m} 2026`, impact: 'Efisiensi PPRI' }],
+      slaEntries: Array.from({ length: slaCounts[idx] }, (_, i) => ({
+        id: `sla-${m}-${i + 1}`,
+        desc: `Support SLA ${m} #${i + 1}`,
+      })),
+      docScore: idx < 3 ? 100 : 0, // Q1 = 100%, Q2-Q4 blank/0
+      behavior: { resp: 0, pos: 0, exc: 0, compas: 0, team: 0 },
+      costTrials: [],
+      impStaff: {
+        sensoryEntries,
+        docAuditScore: idx < 3 ? 100 : null,
+        docAuditNote: idx < 3 ? 'Audit Q1 2026' : undefined,
+      },
+    };
+  });
+
+  const kpi = buildImpStaffMonthlyKPI(projects, 'RUBI', manualKPIs, '2026', MONTHS);
+
+  // Exact verified monthly totals from IPP_2026_Rubiyatun_PR_Sr_Staff.md
+  const expectedTotals: Record<string, number> = {
+    Jan: 80.0,
+    Feb: 78.67,
+    Mar: 78.67,
+    Apr: 71.0,
+    May: 71.2,
+    Jun: 71.33,
+    Jul: 71.43,
+    Aug: 71.17,
+    Sep: 71.26,
+    Oct: 71.15,
+    Nov: 70.98,
+    Dec: 19.22,
+  };
+
+  for (const m of MONTHS) {
+    assert.equal(
+      Number(kpi[m].totalScore.toFixed(2)),
+      expectedTotals[m],
+      `Rubiyatun ${m} totalScore must equal ${expectedTotals[m]} (got ${kpi[m].totalScore})`
+    );
+  }
+
+  // Spot-check Oct stage-weighted Sistem Compliance (11/13 = 84.62% monthly -> 98.46% YTD -> 11.82 val)
+  assert.equal(Number((kpi.Oct.metrics.compliance.monthlyPct ?? 0).toFixed(2)), 84.62);
+  assert.equal(Number((kpi.Oct.metrics.compliance.actualPct ?? 0).toFixed(2)), 98.46);
+  assert.equal(Number((kpi.Oct.metrics.compliance.value ?? 0).toFixed(2)), 11.82);
+
+  // Spot-check Dec sensory YTD = 90.28% -> Value 7.22; Dec Kaizen 4 + SLA 8 + Sensory 7.22 = 19.22
+  assert.equal(Number((kpi.Dec.metrics.sensory.actualPct ?? 0).toFixed(2)), 90.28);
+  assert.equal(Number((kpi.Dec.metrics.sensory.value ?? 0).toFixed(2)), 7.22);
+
+  // Export and round-trip re-import
+  const rubiUser = USER_ACCOUNTS.find((u) => u.picKey === 'RUBI')!;
+  const exported = await buildImpStaffIPPWorkbook({
+    projects,
+    manualKPIs,
+    picKey: 'RUBI',
+    year: '2026',
+    upToMonth: 12,
+    employee: rubiUser,
+    teamUsers: USER_ACCOUNTS,
+  });
+
+  const detected = await detectIPPWorkbookFormat(exported.buffer);
+  assert.equal(detected, 'imp-staff');
+
+  const reimported = await parseImpStaffIPPWorkbook(exported.buffer, {
+    fileName: exported.filename,
+    fallbackPicKey: 'RUBI',
+    fallbackSection: 'IMP',
+    fallbackYear: '2026',
+    teamUsers: USER_ACCOUNTS,
+  });
+
+  assert.equal(reimported.projects.length, 38);
+  assert.equal(reimported.sensoryTotal, 31);
+  assert.equal(reimported.kaizenTotal, 12);
+  assert.equal(reimported.slaTotal, 16);
+  assert.equal(reimported.reportDocTotal, 48);
+  assert.equal(reimported.scorecardTotals.Oct, 71.15);
+  assert.equal(reimported.scorecardTotals.Nov, 70.98);
+  assert.equal(reimported.scorecardTotals.Dec, 19.22);
+});
+
+test('Multi-layer format detection identifies renamed sheets by content and context hint', async () => {
+  // 1. IMP Staff workbook whose sheet names were renamed to generic Sheet1..Sheet4
+  const wbImp = new ExcelJS.Workbook();
+  const ws1 = wbImp.addWorksheet('Ringkasan');
+  ws1.getCell('B3').value = 'INDIVIDUAL PERFORMANCE PLAN (IPP)';
+  ws1.getCell('C14').value = 'Quality of PPRI';
+  ws1.getCell('F15').value = 'Uji beda dan uji mutu hedonik';
+  const bufImp = (await wbImp.xlsx.writeBuffer()) as ArrayBuffer;
+  assert.equal(await detectIPPWorkbookFormat(bufImp), 'imp-staff');
+
+  // 2. NPL Staff workbook with renamed sheets detected via indicator content
+  const wbNpl = new ExcelJS.Workbook();
+  const wsN = wbNpl.addWorksheet('TabUtama');
+  wsN.getCell('B2').value = '1. NPL Dev Project';
+  wsN.getCell('C5').value = 'Number of Complain';
+  const bufNpl = (await wbNpl.xlsx.writeBuffer()) as ArrayBuffer;
+  assert.equal(await detectIPPWorkbookFormat(bufNpl), 'npl-staff');
+
+  // 3. Ambiguous generic workbook falls back cleanly to active section & role hint
+  const wbGeneric = new ExcelJS.Workbook();
+  const wsG = wbGeneric.addWorksheet('Data1');
+  wsG.getCell('B2').value = 'Custom Sheet';
+  const bufGeneric = (await wbGeneric.xlsx.writeBuffer()) as ArrayBuffer;
+  assert.equal(
+    await detectIPPWorkbookFormat(bufGeneric, { fallbackSection: 'IMP', fallbackRole: 'PIC / Staff' }),
+    'imp-staff'
+  );
+  assert.equal(
+    await detectIPPWorkbookFormat(bufGeneric, { fallbackSection: 'NPL', fallbackRole: 'PIC / Staff' }),
+    'npl-staff'
+  );
+  assert.equal(
+    await detectIPPWorkbookFormat(bufGeneric, { fallbackSection: 'RTL', fallbackRole: 'Section Head' }),
+    'rtl-section-head'
+  );
+  assert.equal(
+    await detectIPPWorkbookFormat(bufGeneric, { fallbackSection: 'MTPP', fallbackRole: 'Section Head' }),
+    'section-head'
+  );
+});
+
+test('Dynamic header-based column mapping parses reordered/shifted columns across IMP, MTPP, NPL, and Section Head', async () => {
+  // A. IMP Staff with renamed sheets AND reordered columns (Bulan moved to col C, Indikator to col E, Achievement to col G, Keterangan to col I)
+  const wbImp = new ExcelJS.Workbook();
+  const scImp = wbImp.addWorksheet('Ringkasan Utama');
+  scImp.getCell('B5').value = 'NAME';
+  scImp.getCell('D5').value = ': Rubiyatun';
+  scImp.getCell('B7').value = 'NIK';
+  scImp.getCell('D7').value = ': 2230571';
+
+  const qImp = wbImp.addWorksheet('Data Kualitas');
+  qImp.getCell('B3').value = 'A. BENEFIT OF PRODUCT IMPROVEMENT (3a)';
+  // Reordered header row!
+  qImp.getRow(4).values = [
+    undefined,
+    'No',
+    'Bulan',
+    'PIC',
+    'Indikator',
+    'Standard / Target',
+    'Achievement',
+    '%-Ach',
+    'Keterangan',
+  ];
+  qImp.getRow(5).values = [
+    undefined,
+    1,
+    'Januari',
+    'RUBI',
+    'Optimasi Creamer Custom',
+    'Applicable dan acceptable',
+    'Applicable dan acceptable',
+    1,
+    '[IMP26-99] OK',
+  ];
+
+  qImp.getCell('B8').value = 'B. UJI BEDA DAN UJI MUTU HEDONIK (3b)';
+  qImp.getRow(9).values = [undefined, 'No', 'Bulan', 'Indikator', 'Achievement', 'Keterangan'];
+  qImp.getRow(10).values = [
+    undefined,
+    1,
+    'Februari',
+    'Sampel Custom Rotiboy',
+    'Sama dengan Standar',
+    'Lolos uji',
+  ];
+
+  qImp.getCell('B13').value = 'C. SPEED OF PRODUCT IMPROVEMENT (3c)';
+  qImp.getRow(14).values = [undefined, 'No', 'Bulan', 'Indikator', 'Standard / Target', 'Achievement'];
+  qImp.getRow(15).values = [undefined, 1, 'Januari', 'Optimasi Creamer Custom', 30, 18];
+
+  const bufImp = (await wbImp.xlsx.writeBuffer()) as ArrayBuffer;
+  const parsedImp = await parseImpStaffIPPWorkbook(bufImp, {
+    fileName: 'Custom_IMP_2026.xlsx',
+    fallbackPicKey: 'RUBI',
+    fallbackYear: '2026',
+    teamUsers: USER_ACCOUNTS,
+  });
+  assert.equal(parsedImp.projects.length, 1);
+  assert.equal(parsedImp.projects[0].namaProject, 'Optimasi Creamer Custom');
+  assert.equal(parsedImp.projects[0].kodeProject, 'IMP26-99');
+  assert.equal(parsedImp.projects[0].ippSpeedStdDays, 30);
+  assert.equal(parsedImp.projects[0].ippSpeedActualDays, 18);
+  assert.equal(parsedImp.sensoryTotal, 1);
+  assert.equal(parsedImp.months.Feb.impStaff?.sensoryEntries?.[0]?.testName, 'Sampel Custom Rotiboy');
+
+  // B. MTPP Staff with renamed tab AND swapped Bulan / Standard/Target columns
+  const wbMtpp = new ExcelJS.Workbook();
+  const scMtpp = wbMtpp.addWorksheet('Score');
+  scMtpp.getCell('B5').value = 'NAME';
+  scMtpp.getCell('E5').value = 'Yudi';
+  const qMtpp = wbMtpp.addWorksheet('TabKualitas');
+  qMtpp.getCell('B2').value = 'A. TIMELINE ACCURACY';
+  qMtpp.getRow(3).values = [
+    undefined,
+    'No',
+    'Bulan',
+    'Indikator',
+    'PIC',
+    'Standard / Target',
+    'Achievement',
+    'Indeks',
+  ];
+  qMtpp.getRow(4).values = [
+    undefined,
+    1,
+    'Maret',
+    'Trial Mesin Mixer MTRI',
+    'YUDI',
+    '2026-03-20',
+    '2026-03-18',
+    1,
+  ];
+  const bufMtpp = (await wbMtpp.xlsx.writeBuffer()) as ArrayBuffer;
+  const parsedMtpp = await parseIPPWorkbook(bufMtpp, {
+    fileName: 'Custom_MTPP_2026.xlsx',
+    fallbackPicKey: 'YUDI',
+    fallbackSection: 'MTPP',
+    fallbackYear: '2026',
+    teamUsers: USER_ACCOUNTS,
+  });
+  assert.equal(parsedMtpp.projects.length, 1);
+  assert.equal(parsedMtpp.projects[0].namaProject, 'Trial Mesin Mixer MTRI');
+  assert.equal(parsedMtpp.projects[0].ippMonth, '2026-03');
+  assert.equal(parsedMtpp.projects[0].targetPenyelesaian, '2026-03-20');
+
+  // C. NPL Staff with renamed sheet AND shifted columns
+  const wbNpl = new ExcelJS.Workbook();
+  wbNpl.addWorksheet('Ringkasan').getCell('B2').value = 'IPP NPL';
+  const devNpl = wbNpl.addWorksheet('ProyekNPL');
+  devNpl.getCell('B2').value = '2a. Timeline Accuracy';
+  devNpl.getRow(3).values = [
+    undefined,
+    'No',
+    'Bulan',
+    'Indikator',
+    'Tipe',
+    'Standard / Target',
+    'Achievement',
+    'Indeks',
+    'Keterangan',
+  ];
+  devNpl.getRow(4).values = [
+    undefined,
+    1,
+    'April',
+    'Roti Pandan Baru',
+    'Main Project',
+    '2026-04-25',
+    '2026-04-20',
+    1,
+    'On time',
+  ];
+  const bufNpl = (await wbNpl.xlsx.writeBuffer()) as ArrayBuffer;
+  const parsedNpl = await parseNplStaffIPPWorkbook(bufNpl, {
+    fileName: 'Custom_NPL_2026.xlsx',
+    fallbackPicKey: 'ESA',
+    fallbackYear: '2026',
+    teamUsers: USER_ACCOUNTS,
+  });
+  assert.equal(parsedNpl.projects.length, 1);
+  assert.equal(parsedNpl.projects[0].namaProject, 'Roti Pandan Baru');
+  assert.equal(parsedNpl.projects[0].ippMonth, '2026-04');
+  assert.equal(parsedNpl.projects[0].sheetGroup, 'MAIN');
+
+  // D. Section Head with swapped Target/Bulan columns in Project Cost detail table
+  const wbSh = new ExcelJS.Workbook();
+  const wsSh = wbSh.addWorksheet('SH');
+  wsSh.getCell('B5').value = 'NAME';
+  wsSh.getCell('D5').value = ': Melia';
+  wsSh.getCell('F14').value = 'Disciplinary & Absenteeism';
+  wsSh.getCell('F25').value = 'Reporting Skill';
+  wsSh.getCell(3, 28).value = '2. PROJECT COST';
+  // Header starts at col 28 (AB) with Bulan BEFORE Budget (swapped from official order)
+  wsSh.getCell(4, 28).value = 'No';
+  wsSh.getCell(4, 29).value = 'Indikator';
+  wsSh.getCell(4, 30).value = 'PIC';
+  wsSh.getCell(4, 31).value = 'Bulan';
+  wsSh.getCell(4, 32).value = 'Budget';
+  wsSh.getCell(4, 33).value = 'Besaran Biaya';
+  wsSh.getCell(5, 28).value = 1;
+  wsSh.getCell(5, 29).value = 'Trial Kemasan SH';
+  wsSh.getCell(5, 30).value = 'MELIA';
+  wsSh.getCell(5, 31).value = 'Mei';
+  wsSh.getCell(5, 32).value = 500000;
+  wsSh.getCell(5, 33).value = 420000;
+  const bufSh = (await wbSh.xlsx.writeBuffer()) as ArrayBuffer;
+  const parsedSh = await parseSectionHeadIPPWorkbook(bufSh, {
+    fileName: 'Custom_SH_2026.xlsx',
+    fallbackPicKey: 'MELIA',
+    fallbackSection: 'MTPP',
+    fallbackYear: '2026',
+    teamUsers: USER_ACCOUNTS,
+  });
+  assert.equal(parsedSh.projectCostCount, 1);
+  assert.equal(parsedSh.months.May.sectionHead?.projectCostItems?.[0]?.budget, 500000);
+  assert.equal(parsedSh.months.May.sectionHead?.projectCostItems?.[0]?.actualCost, 420000);
+});
+
 

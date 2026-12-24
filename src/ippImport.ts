@@ -32,6 +32,11 @@ import {
   matchSynergyMetaEntry,
   readSynergyMetaSheet,
 } from './ippHelpers';
+import {
+  IPP_HEADER_PATTERNS,
+  isLikelyDetailHeaderRow,
+  resolveHeaderColumns,
+} from './ippHeaderDetect';
 export {
   mergeIPPProjectsWithExisting,
   normalizeProjectMatchKey,
@@ -637,16 +642,47 @@ export async function parseIPPWorkbook(
     throw new Error('Workbook Excel tidak memiliki sheet yang terlihat.');
   }
 
-  const qualitySheet = visibleSheets.find(
-    (ws) => /^1\./.test(ws.name.trim()) || /quality/i.test(ws.name)
-  );
-  const productivitySheet = visibleSheets.find(
-    (ws) => /^2\./.test(ws.name.trim()) || /productiv|imp\./i.test(ws.name)
-  );
-  const systemSheet = visibleSheets.find(
-    (ws) => /^3\./.test(ws.name.trim()) || /maintain|system|std/i.test(ws.name)
-  );
-  const costTrialSheet = visibleSheets.find((ws) => /cost\s*trial/i.test(ws.name));
+  const sheetHasContent = (ws: ExcelJS.Worksheet, patterns: RegExp[]): boolean => {
+    const maxR = Math.min(ws.rowCount || 35, 35);
+    const maxC = Math.min(ws.columnCount || 10, 10);
+    const buf: string[] = [];
+    for (let r = 1; r <= maxR; r++) {
+      for (let c = 1; c <= maxC; c++) {
+        const s = unwrapString(ws.getCell(r, c).value);
+        if (s) buf.push(s);
+      }
+    }
+    const text = buf.join(' ');
+    return patterns.some((rx) => rx.test(text));
+  };
+
+  const qualitySheet =
+    visibleSheets.find((ws) => /^1\./.test(ws.name.trim()) || /quality/i.test(ws.name)) ||
+    visibleSheets.find((ws) => sheetHasContent(ws, [/\bA\.\s*TIMELINE/i, /\bB\.\s*BENEFIT/i]));
+  const productivitySheet =
+    visibleSheets.find((ws) => /^2\./.test(ws.name.trim()) || /productiv|imp\./i.test(ws.name)) ||
+    visibleSheets.find(
+      (ws) =>
+        ws !== qualitySheet &&
+        sheetHasContent(ws, [/\bA\.\s*PRODUCTIV/i, /\bB\.\s*IMPROVEMENT/i, /\bC\.\s*SLA/i])
+    );
+  const systemSheet =
+    visibleSheets.find((ws) => /^3\./.test(ws.name.trim()) || /maintain|system|std/i.test(ws.name)) ||
+    visibleSheets.find(
+      (ws) =>
+        ws !== qualitySheet &&
+        ws !== productivitySheet &&
+        sheetHasContent(ws, [/\bA\.\s*SISTEM\s*COMPLIANCE/i, /\bB\.\s*BASIC\s*PRINCIPLE/i])
+    );
+  const costTrialSheet =
+    visibleSheets.find((ws) => /cost\s*trial/i.test(ws.name)) ||
+    visibleSheets.find(
+      (ws) =>
+        ws !== qualitySheet &&
+        ws !== productivitySheet &&
+        ws !== systemSheet &&
+        sheetHasContent(ws, [/COSTING.*TRIAL/i, /REKAP.*COST\s*TRIAL/i])
+    );
 
   const detailSet = new Set<ExcelJS.Worksheet>(
     [qualitySheet, productivitySheet, systemSheet, costTrialSheet].filter(
@@ -936,49 +972,50 @@ export async function parseIPPWorkbook(
     const usedInSubSection = new Set<ParsedProjectDraft>();
     const posCountInMonth = new Map<number, number>();
     let hasMasterProjectsFrom1A = false;
+    const defaultCols1 = { no: 2, indicator: 3, pic: 4, target: 5, month: 6, actual: 7, index: 9 };
+    let cols1 = { ...defaultCols1 };
 
     for (let r = 1; r <= (qualitySheet.rowCount || 0); r++) {
       const row = qualitySheet.getRow(r);
-      const colB = unwrapString(row.getCell(2).value);
-      const colC = unwrapString(row.getCell(3).value);
-      const colD = unwrapString(row.getCell(4).value);
-      const colEVal = row.getCell(5).value;
-      const colF = unwrapString(row.getCell(6).value);
-      const colGVal = row.getCell(7).value;
-      const colIVal = row.getCell(9).value;
+      const bannerParts = [1, 2, 3, 4].map((c) => unwrapString(row.getCell(c).value));
+      const bannerText = bannerParts.join(' ').toUpperCase();
+      const firstBanner = bannerParts[1] || bannerParts[0];
 
-      const bannerText = `${colB} ${colC}`.toUpperCase();
-      if (/^A\.\s*TIMELINE/i.test(colB) || bannerText.includes('A. TIMELINE')) {
+      if (/^A\.\s*TIMELINE/i.test(firstBanner) || bannerText.includes('A. TIMELINE')) {
         section = '1A';
         currentMonthNum = 0;
+        cols1 = { ...defaultCols1 };
         seenInSectionMonth.clear();
         usedInSubSection.clear();
         posCountInMonth.clear();
         continue;
       }
-      if (/^B\.\s*BENEFIT/i.test(colB) || bannerText.includes('B. BENEFIT')) {
+      if (/^B\.\s*BENEFIT/i.test(firstBanner) || bannerText.includes('B. BENEFIT')) {
         section = '1B';
         currentMonthNum = 0;
+        cols1 = { ...defaultCols1 };
         seenInSectionMonth.clear();
         usedInSubSection.clear();
         posCountInMonth.clear();
         continue;
       }
       if (
-        /^C\.\s*SENS/i.test(colB) ||
+        /^C\.\s*SENS/i.test(firstBanner) ||
         bannerText.includes('C. SENSORY') ||
         bannerText.includes('C. SENSORIC')
       ) {
         section = '1C';
         currentMonthNum = 0;
+        cols1 = { ...defaultCols1 };
         seenInSectionMonth.clear();
         usedInSubSection.clear();
         posCountInMonth.clear();
         continue;
       }
-      if (/^D\.\s*SPEED/i.test(colB) || bannerText.includes('D. SPEED')) {
+      if (/^D\.\s*SPEED/i.test(firstBanner) || bannerText.includes('D. SPEED')) {
         section = '1D';
         currentMonthNum = 0;
+        cols1 = { ...defaultCols1 };
         seenInSectionMonth.clear();
         usedInSubSection.clear();
         posCountInMonth.clear();
@@ -987,36 +1024,72 @@ export async function parseIPPWorkbook(
 
       if (!section) continue;
 
-      // Skip table header rows
+      if (isLikelyDetailHeaderRow(qualitySheet, r, 1, 15)) {
+        cols1 = resolveHeaderColumns(
+          qualitySheet,
+          r,
+          [
+            { key: 'no', patterns: [...IPP_HEADER_PATTERNS.no], fallback: defaultCols1.no },
+            { key: 'indicator', patterns: [...IPP_HEADER_PATTERNS.indicator], fallback: defaultCols1.indicator },
+            { key: 'pic', patterns: [...IPP_HEADER_PATTERNS.pic], fallback: defaultCols1.pic },
+            { key: 'target', patterns: [...IPP_HEADER_PATTERNS.target], fallback: defaultCols1.target },
+            { key: 'month', patterns: [...IPP_HEADER_PATTERNS.month], fallback: defaultCols1.month },
+            {
+              key: 'actual',
+              patterns: [...IPP_HEADER_PATTERNS.actual],
+              fallback: defaultCols1.actual,
+              exclude: [/%-?\s*ach/i, /per\s*(bulan|kuartal)/i],
+            },
+            {
+              key: 'index',
+              patterns: [...IPP_HEADER_PATTERNS.index],
+              fallback: defaultCols1.index,
+              exclude: [/rata-?rata/i],
+            },
+          ],
+          { minCol: 1, maxCol: 15 }
+        );
+        continue;
+      }
+
+      const colNoText = unwrapString(row.getCell(cols1.no).value);
+      const colIndicator = unwrapString(row.getCell(cols1.indicator).value);
+      const colPic = unwrapString(row.getCell(cols1.pic).value);
+      const colTargetVal = row.getCell(cols1.target).value;
+      const colMonth = unwrapString(row.getCell(cols1.month).value);
+      const colActualVal = row.getCell(cols1.actual).value;
+      const colIndexVal = row.getCell(cols1.index).value;
+
+      // Skip table header rows even if minimalist
       if (
-        colB.toUpperCase() === 'NO' ||
-        colC.toUpperCase() === 'INDIKATOR' ||
-        colC.toUpperCase() === 'PROJECT' ||
-        colD.toUpperCase() === 'PIC'
+        colNoText.toUpperCase() === 'NO' ||
+        colIndicator.toUpperCase() === 'INDIKATOR' ||
+        colIndicator.toUpperCase() === 'PROJECT' ||
+        colPic.toUpperCase() === 'PIC'
       ) {
         continue;
       }
 
-      const parsedMonth = parseMonthNumber(colF);
+      const parsedMonth = parseMonthNumber(colMonth);
       if (parsedMonth) {
         currentMonthNum = parsedMonth;
       }
 
-      if (!colC || currentMonthNum < 1 || currentMonthNum > 12) continue;
+      if (!colIndicator || currentMonthNum < 1 || currentMonthNum > 12) continue;
 
       // MTPP Sr. Staff guard: ignore empty slot placeholders & partial rows with zero actual/index data
       if (isMtppSrStaff) {
-        if (/^\(?\s*slot\s*project/i.test(colC)) continue;
-        const rawActualStr = unwrapString(colGVal);
-        const rawIdxNum = unwrapNumber(colIVal);
+        if (/^\(?\s*slot\s*project/i.test(colIndicator)) continue;
+        const rawActualStr = unwrapString(colActualVal);
+        const rawIdxNum = unwrapNumber(colIndexVal);
         if (!rawActualStr && rawIdxNum === null) {
           continue;
         }
       }
 
-      if (colD) recordPicToken(colD);
+      if (colPic) recordPicToken(colPic);
 
-      const rowNo = unwrapNumber(row.getCell(2).value);
+      const rowNo = unwrapNumber(row.getCell(cols1.no).value);
       const monthPos = posCountInMonth.get(currentMonthNum) || 0;
       posCountInMonth.set(currentMonthNum, monthPos + 1);
 
@@ -1024,7 +1097,7 @@ export async function parseIPPWorkbook(
       if (isMtppSrStaff && section !== '1A' && hasMasterProjectsFrom1A) {
         draft = findExistingDraftForQualitySubSection(
           currentMonthNum,
-          colC,
+          colIndicator,
           rowNo !== null ? Math.round(rowNo) : null,
           monthPos,
           usedInSubSection
@@ -1035,36 +1108,36 @@ export async function parseIPPWorkbook(
         }
         usedInSubSection.add(draft);
       } else {
-        const occKey = `${section}__${currentMonthNum}__${normalizeProjectMatchKey(colC)}`;
+        const occKey = `${section}__${currentMonthNum}__${normalizeProjectMatchKey(colIndicator)}`;
         const occIdx = seenInSectionMonth.get(occKey) || 0;
         seenInSectionMonth.set(occKey, occIdx + 1);
         draft = findOrCreateDraft(
           currentMonthNum,
-          colC,
+          colIndicator,
           occIdx,
           rowNo !== null ? Math.round(rowNo) : null
         );
         if (section === '1A') hasMasterProjectsFrom1A = true;
       }
 
-      if (colD && !draft.pic) {
-        draft.pic = colD.trim();
+      if (colPic && !draft.pic) {
+        draft.pic = colPic.trim();
       }
 
       if (section === '1A') {
-        draft.targetDate = parseDayOrDate(colEVal, yearNum, currentMonthNum);
-        draft.actualDate = parseDayOrDate(colGVal, yearNum, currentMonthNum);
-        const idxNum = unwrapNumber(colIVal);
+        draft.targetDate = parseDayOrDate(colTargetVal, yearNum, currentMonthNum);
+        draft.actualDate = parseDayOrDate(colActualVal, yearNum, currentMonthNum);
+        const idxNum = unwrapNumber(colIndexVal);
         if (idxNum !== null) draft.timelineIndex = idxNum >= 1 ? 1 : 0;
       } else if (section === '1B') {
-        const benefitText = unwrapString(colGVal);
+        const benefitText = unwrapString(colActualVal);
         if (benefitText) draft.benefitResult = benefitText;
       } else if (section === '1C') {
-        const sensoricText = unwrapString(colGVal);
+        const sensoricText = unwrapString(colActualVal);
         if (sensoricText) draft.sensoricResult = sensoricText;
       } else if (section === '1D') {
-        const stdDays = unwrapSpeedDays(colEVal, isMtppSrStaff);
-        const actDays = unwrapSpeedDays(colGVal, isMtppSrStaff);
+        const stdDays = unwrapSpeedDays(colTargetVal, isMtppSrStaff);
+        const actDays = unwrapSpeedDays(colActualVal, isMtppSrStaff);
         if (stdDays !== null) draft.speedStdDays = stdDays;
         if (actDays !== null) draft.speedActualDays = actDays;
       }
@@ -1081,62 +1154,93 @@ export async function parseIPPWorkbook(
   if (productivitySheet) {
     let section: '2A' | '2B' | '2C' | null = null;
     let currentMonthNum = 0;
+    const defaultCols2 = { no: 2, indicator: 3, pic: 4, month: 5, target: 6, actual: 7 };
+    let cols2 = { ...defaultCols2 };
 
     for (let r = 1; r <= (productivitySheet.rowCount || 0); r++) {
       const row = productivitySheet.getRow(r);
-      const colB = unwrapString(row.getCell(2).value);
-      const colC = unwrapString(row.getCell(3).value);
-      const colD = unwrapString(row.getCell(4).value);
-      const colE = unwrapString(row.getCell(5).value);
-      const colGVal = row.getCell(7).value;
+      const bannerParts = [1, 2, 3, 4].map((c) => unwrapString(row.getCell(c).value));
+      const bannerText = bannerParts.join(' ').toUpperCase();
+      const firstBanner = bannerParts[1] || bannerParts[0];
 
-      const bannerText = `${colB} ${colC}`.toUpperCase();
-      if (/^A\.\s*PRODUCTIV/i.test(colB) || bannerText.includes('A. PRODUCTIVITY')) {
+      if (/^A\.\s*PRODUCTIV/i.test(firstBanner) || bannerText.includes('A. PRODUCTIVITY')) {
         section = '2A';
         currentMonthNum = 0;
+        cols2 = { ...defaultCols2 };
         continue;
       }
-      if (/^B\.\s*IMPROVEMENT/i.test(colB) || bannerText.includes('B. IMPROVEMENT')) {
+      if (/^B\.\s*IMPROVEMENT/i.test(firstBanner) || bannerText.includes('B. IMPROVEMENT')) {
         section = '2B';
         currentMonthNum = 0;
+        cols2 = { ...defaultCols2 };
         continue;
       }
-      if (/^C\.\s*SLA/i.test(colB) || bannerText.includes('C. SLA')) {
+      if (/^C\.\s*SLA/i.test(firstBanner) || bannerText.includes('C. SLA')) {
         section = '2C';
         currentMonthNum = 0;
+        cols2 = { ...defaultCols2 };
         continue;
       }
 
       if (!section) continue;
+
+      if (isLikelyDetailHeaderRow(productivitySheet, r, 1, 15)) {
+        cols2 = resolveHeaderColumns(
+          productivitySheet,
+          r,
+          [
+            { key: 'no', patterns: [...IPP_HEADER_PATTERNS.no], fallback: defaultCols2.no },
+            { key: 'indicator', patterns: [...IPP_HEADER_PATTERNS.indicator], fallback: defaultCols2.indicator },
+            { key: 'pic', patterns: [...IPP_HEADER_PATTERNS.pic], fallback: defaultCols2.pic },
+            { key: 'month', patterns: [...IPP_HEADER_PATTERNS.month], fallback: defaultCols2.month },
+            { key: 'target', patterns: [...IPP_HEADER_PATTERNS.target], fallback: defaultCols2.target },
+            {
+              key: 'actual',
+              patterns: [...IPP_HEADER_PATTERNS.actual],
+              fallback: defaultCols2.actual,
+              exclude: [/%-?\s*ach/i, /per\s*(bulan|kuartal)/i],
+            },
+          ],
+          { minCol: 1, maxCol: 15 }
+        );
+        continue;
+      }
+
+      const colNoText = unwrapString(row.getCell(cols2.no).value);
+      const colIndicator = unwrapString(row.getCell(cols2.indicator).value);
+      const colPic = unwrapString(row.getCell(cols2.pic).value);
+      const colMonth = unwrapString(row.getCell(cols2.month).value);
+      const colActualVal = row.getCell(cols2.actual).value;
+
       if (
-        colB.toUpperCase() === 'NO' ||
-        colC.toUpperCase() === 'INDIKATOR' ||
-        colD.toUpperCase() === 'PIC'
+        colNoText.toUpperCase() === 'NO' ||
+        colIndicator.toUpperCase() === 'INDIKATOR' ||
+        colPic.toUpperCase() === 'PIC'
       ) {
         continue;
       }
 
-      const parsedMonth = parseMonthNumber(colE);
+      const parsedMonth = parseMonthNumber(colMonth);
       if (parsedMonth) {
         currentMonthNum = parsedMonth;
       }
-      if (colD) recordPicToken(colD);
+      if (colPic) recordPicToken(colPic);
 
       if (currentMonthNum < 1 || currentMonthNum > 12) continue;
       const mShort = MONTHS[currentMonthNum - 1];
 
       if (section === '2A') {
-        const count = unwrapNumber(colGVal);
+        const count = unwrapNumber(colActualVal);
         if (count !== null && count >= 0) {
           productivityCountsFrom2A[mShort] = Math.round(count);
         }
       } else if (section === '2B') {
-        if (!colC) continue;
-        const lines = colC
+        if (!colIndicator) continue;
+        const lines = colIndicator
           .split(/\r?\n/)
           .map((l) => l.trim())
           .filter(Boolean);
-        const desc = lines[0] || colC.trim();
+        const desc = lines[0] || colIndicator.trim();
         const impact = lines.slice(1).join('\n');
         kaizenTotal += 1;
         const entry: KaizenEntry = {
@@ -1146,11 +1250,11 @@ export async function parseIPPWorkbook(
         };
         months[mShort].kaizenEntries.push(entry);
       } else if (section === '2C') {
-        if (!colC) continue;
+        if (!colIndicator) continue;
         slaTotal += 1;
         const entry: SLAEntry = {
           id: `ipp-sla-${detectedYear}-${currentMonthNum}-${months[mShort].slaEntries.length + 1}`,
-          desc: colC.trim(),
+          desc: colIndicator.trim(),
         };
         months[mShort].slaEntries.push(entry);
       }
@@ -1291,44 +1395,92 @@ export async function parseIPPWorkbook(
       return null;
     };
 
+    const defaultCols3 = {
+      no: 2,
+      indicator: 3,
+      pic: 4,
+      month: 5,
+      target: 6,
+      actual: 7,
+      pctAch: 8,
+      index: 9,
+    };
+    let cols3 = { ...defaultCols3 };
+
     for (let r = 1; r <= (systemSheet.rowCount || 0); r++) {
       const row = systemSheet.getRow(r);
-      const colB = unwrapString(row.getCell(2).value);
-      const colC = unwrapString(row.getCell(3).value);
-      const colD = unwrapString(row.getCell(4).value);
-      const colE = unwrapString(row.getCell(5).value);
-      const colFVal = row.getCell(6).value;
-      const colGVal = row.getCell(7).value;
-      const colHVal = row.getCell(8).value;
-      const colIVal = row.getCell(9).value;
+      const bannerParts = [1, 2, 3, 4].map((c) => unwrapString(row.getCell(c).value));
+      const bannerText = bannerParts.join(' ').toUpperCase();
+      const firstBanner = bannerParts[1] || bannerParts[0];
 
-      const bannerText = `${colB} ${colC}`.toUpperCase();
-      if (/^A\.\s*SISTEM/i.test(colB) || bannerText.includes('A. SISTEM COMPLIANCE')) {
+      if (/^A\.\s*SISTEM/i.test(firstBanner) || bannerText.includes('A. SISTEM COMPLIANCE')) {
         section = '3A';
         monthCursor3A = 1;
         seenCountInMonth3A = 0;
         activeDraft3A = null;
+        cols3 = { ...defaultCols3 };
         continue;
       }
-      if (/^B\.\s*BASIC/i.test(colB) || bannerText.includes('B. BASIC PRINCIPLE')) {
+      if (/^B\.\s*BASIC/i.test(firstBanner) || bannerText.includes('B. BASIC PRINCIPLE')) {
         section = '3B';
         activeDraft3A = null;
         activeDraft3B = null;
         currentMonth3B = 0;
+        cols3 = { ...defaultCols3 };
         continue;
       }
-      if (/^C\.\s*DOC/i.test(colB) || bannerText.includes('C. DOCUMENTATION')) {
+      if (/^C\.\s*DOC/i.test(firstBanner) || bannerText.includes('C. DOCUMENTATION')) {
         section = '3C';
         activeDraft3A = null;
         activeDraft3B = null;
+        cols3 = { ...defaultCols3 };
         continue;
       }
 
       if (!section) continue;
+
+      if (isLikelyDetailHeaderRow(systemSheet, r, 1, 15)) {
+        cols3 = resolveHeaderColumns(
+          systemSheet,
+          r,
+          [
+            { key: 'no', patterns: [...IPP_HEADER_PATTERNS.no], fallback: defaultCols3.no },
+            { key: 'indicator', patterns: [...IPP_HEADER_PATTERNS.indicator], fallback: defaultCols3.indicator },
+            { key: 'pic', patterns: [...IPP_HEADER_PATTERNS.pic], fallback: defaultCols3.pic },
+            { key: 'month', patterns: [...IPP_HEADER_PATTERNS.month], fallback: defaultCols3.month },
+            { key: 'target', patterns: [...IPP_HEADER_PATTERNS.target], fallback: defaultCols3.target },
+            {
+              key: 'actual',
+              patterns: [...IPP_HEADER_PATTERNS.actual],
+              fallback: defaultCols3.actual,
+              exclude: [/%-?\s*ach/i, /per\s*(bulan|kuartal)/i],
+            },
+            { key: 'pctAch', patterns: [...IPP_HEADER_PATTERNS.pctAch], fallback: defaultCols3.pctAch },
+            {
+              key: 'index',
+              patterns: [...IPP_HEADER_PATTERNS.index],
+              fallback: defaultCols3.index,
+              exclude: [/rata-?rata/i],
+            },
+          ],
+          { minCol: 1, maxCol: 15 }
+        );
+        continue;
+      }
+
+      const colNoText = unwrapString(row.getCell(cols3.no).value);
+      const colIndicator = unwrapString(row.getCell(cols3.indicator).value);
+      const colPic = unwrapString(row.getCell(cols3.pic).value);
+      const colMonth = unwrapString(row.getCell(cols3.month).value);
+      const colTargetVal = row.getCell(cols3.target).value;
+      const colActualVal = row.getCell(cols3.actual).value;
+      const colPctVal = row.getCell(cols3.pctAch).value;
+      const colIndexVal = row.getCell(cols3.index).value;
+
       if (
-        colB.toUpperCase() === 'NO' ||
-        colC.toUpperCase() === 'INDIKATOR' ||
-        colD.toUpperCase() === 'PIC'
+        colNoText.toUpperCase() === 'NO' ||
+        colIndicator.toUpperCase() === 'INDIKATOR' ||
+        colPic.toUpperCase() === 'PIC'
       ) {
         continue;
       }
@@ -1345,16 +1497,16 @@ export async function parseIPPWorkbook(
           continue;
         }
 
-        const noNum = unwrapNumber(row.getCell(2).value);
-        const isStageRow = /^[a-j]\.\s*/i.test(colC);
+        const noNum = unwrapNumber(row.getCell(cols3.no).value);
+        const isStageRow = /^[a-j]\.\s*/i.test(colIndicator);
 
         // Reset activeDraft3A when hitting an empty numbered placeholder slot (e.g. empty Dec slots)
-        if (noNum !== null && noNum >= 1 && !colC) {
+        if (noNum !== null && noNum >= 1 && !colIndicator) {
           activeDraft3A = null;
           continue;
         }
 
-        if (noNum !== null && noNum >= 1 && colC && !isStageRow) {
+        if (noNum !== null && noNum >= 1 && colIndicator && !isStageRow) {
           // MTPP Sr. Staff guard: when project numbering resets to 1 after seeing projects in current month,
           // advance monthCursor3A even if Excel stored the separator bar as a theme color.
           if (isMtppSrStaff && Math.round(noNum) === 1 && seenCountInMonth3A > 0) {
@@ -1362,14 +1514,14 @@ export async function parseIPPWorkbook(
             seenCountInMonth3A = 0;
           }
 
-          let matched = findMatchingDraftFor3A(colC, monthCursor3A, Math.round(noNum));
+          let matched = findMatchingDraftFor3A(colIndicator, monthCursor3A, Math.round(noNum));
           if (!matched) {
             if (isMtppSrStaff && hasMasterProjects) {
               // Never invent ghost projects from 3A when 1A already defines the completed project list
               activeDraft3A = null;
               continue;
             }
-            matched = findOrCreateDraft(monthCursor3A, colC, 0);
+            matched = findOrCreateDraft(monthCursor3A, colIndicator, 0);
           } else if (isMtppSrStaff && matched.monthNum > monthCursor3A) {
             monthCursor3A = matched.monthNum;
             seenCountInMonth3A = 0;
@@ -1380,19 +1532,19 @@ export async function parseIPPWorkbook(
           continue;
         }
 
-        if (activeDraft3A && colC) {
-          const stageTarget = mapComplianceStageLabel(colC, isMtppSrStaff);
+        if (activeDraft3A && colIndicator) {
+          const stageTarget = mapComplianceStageLabel(colIndicator, isMtppSrStaff);
           if (stageTarget === null) continue;
 
-          const stageMonthNum = parseMonthNumber(colE) || activeDraft3A.monthNum;
+          const stageMonthNum = parseMonthNumber(colMonth) || activeDraft3A.monthNum;
           // Resolve previous-year stages (e.g. Jan/Feb 2026 project with Briefing in Dec 2025)
           const stageYear =
             activeDraft3A.monthNum <= 3 && stageMonthNum >= 10 ? yearNum - 1 : yearNum;
 
-          const plannedDate = parseDayOrDate(colFVal, stageYear, stageMonthNum);
-          const excelIndex = unwrapNumber(colIVal);
+          const plannedDate = parseDayOrDate(colTargetVal, stageYear, stageMonthNum);
+          const excelIndex = unwrapNumber(colIndexVal);
           const actualDate = parseComplianceActualDate(
-            colGVal,
+            colActualVal,
             stageYear,
             stageMonthNum,
             plannedDate,
@@ -1409,22 +1561,22 @@ export async function parseIPPWorkbook(
           }
         }
       } else if (section === '3B') {
-        const parsedM = parseMonthNumber(colE);
+        const parsedM = parseMonthNumber(colMonth);
         if (parsedM) currentMonth3B = parsedM;
 
-        const noNum = unwrapNumber(row.getCell(2).value);
-        if (noNum !== null && noNum >= 1 && !colC) {
+        const noNum = unwrapNumber(row.getCell(cols3.no).value);
+        if (noNum !== null && noNum >= 1 && !colIndicator) {
           activeDraft3B = null;
           continue;
         }
-        if (noNum !== null && noNum >= 1 && colC) {
-          // Peek next row for month hint if current row doesn't have month in col E
+        if (noNum !== null && noNum >= 1 && colIndicator) {
+          // Peek next row for month hint if current row doesn't have month in month col
           let hintMonth = currentMonth3B;
           if (r + 1 <= (systemSheet.rowCount || 0)) {
-            const nextM = parseMonthNumber(systemSheet.getRow(r + 1).getCell(5).value);
+            const nextM = parseMonthNumber(systemSheet.getRow(r + 1).getCell(cols3.month).value);
             if (nextM) hintMonth = nextM;
           }
-          const matched = findMatchingDraftFor3B(colC, hintMonth, Math.round(noNum));
+          const matched = findMatchingDraftFor3B(colIndicator, hintMonth, Math.round(noNum));
           if (matched) {
             used3BDrafts.add(matched);
             activeDraft3B = matched;
@@ -1434,19 +1586,19 @@ export async function parseIPPWorkbook(
           continue;
         }
 
-        if (activeDraft3B && colC) {
-          const revNum = unwrapNumber(colGVal);
+        if (activeDraft3B && colIndicator) {
+          const revNum = unwrapNumber(colActualVal);
           if (revNum !== null && revNum >= 0) {
             activeDraft3B.reportDocuments.push({
               id: `ipp-doc-${activeDraft3B.monthNum}-${activeDraft3B.orderInMonth}-${activeDraft3B.reportDocuments.length + 1}`,
-              name: colC.trim(),
+              name: colIndicator.trim(),
               revisions: Math.round(revNum),
             });
           }
         }
       } else if (section === '3C') {
-        if (!colE) continue;
-        const periodUpper = colE.toUpperCase();
+        if (!colMonth) continue;
+        const periodUpper = colMonth.toUpperCase();
         let targetMonths: string[] = [];
         if (periodUpper.includes('JAN') || periodUpper.includes('MAR')) {
           targetMonths = ['Jan', 'Feb', 'Mar'];
@@ -1465,8 +1617,8 @@ export async function parseIPPWorkbook(
 
         if (targetMonths.length === 0) continue;
 
-        const rawActual = unwrapNumber(colGVal);
-        const rawPct = unwrapNumber(colHVal);
+        const rawActual = unwrapNumber(colActualVal);
+        const rawPct = unwrapNumber(colPctVal);
         const chosen = rawActual !== null ? rawActual : rawPct;
 
         if (chosen !== null && chosen > 0) {
@@ -1559,20 +1711,27 @@ export async function parseIPPWorkbook(
       activeEntry = null;
     };
 
+    const defaultCostCols = {
+      no: 1,
+      name: 2,
+      qty: 3,
+      unit: 4,
+      unitPrice: 5,
+      totalPrice: 6,
+      note: 7,
+    };
+    let costCols = { ...defaultCostCols };
+
     for (let r = 1; r <= (costTrialSheet.rowCount || 0); r++) {
       const row = costTrialSheet.getRow(r);
-      const colA = unwrapString(row.getCell(1).value);
-      const colB = unwrapString(row.getCell(2).value);
-      const colC = unwrapString(row.getCell(3).value);
-      const colD = unwrapString(row.getCell(4).value);
-      const colEVal = row.getCell(5).value;
-      const colFVal = row.getCell(6).value;
-      const colG = unwrapString(row.getCell(7).value);
+      const colA = unwrapString(row.getCell(costCols.no).value);
+      const colB = unwrapString(row.getCell(costCols.name).value);
 
       // Month banner row: "COSTING LAB TRIAL DAN PROD TRIAL JANUARI 2026"
-      if (/COSTING.*TRIAL/i.test(colA)) {
+      const bannerText = `${unwrapString(row.getCell(1).value)} ${unwrapString(row.getCell(2).value)}`;
+      if (/COSTING.*TRIAL/i.test(bannerText)) {
         finalizeBlock(null);
-        const mMatch = colA.match(
+        const mMatch = bannerText.match(
           /\b(JANUARI|FEBRUARI|PEBRUARI|MARET|APRIL|MEI|JUNI|JULI|AGUSTUS|SEPTEMBER|OKTOBER|NOVEMBER|NOPEMBER|DESEMBER)\b/i
         );
         if (mMatch) {
@@ -1591,13 +1750,30 @@ export async function parseIPPWorkbook(
 
       // Block Total row: col A === "Total"
       if (/^TOTAL$/i.test(colA)) {
-        const explicitTotal = unwrapNumber(colFVal);
+        const explicitTotal = unwrapNumber(row.getCell(costCols.totalPrice).value);
         finalizeBlock(explicitTotal);
         continue;
       }
 
-      // Skip table header row ("No.", "Bahan Baku")
-      if (/^NO\.?$/i.test(colA) && /BAHAN/i.test(colB)) {
+      // Dynamic material table header row ("No.", "Bahan Baku", "Qty", "Satuan", "Harga Satuan", "Total Harga")
+      const headerProbe = [1, 2, 3, 4, 5, 6, 7]
+        .map((c) => unwrapString(row.getCell(c).value).toLowerCase())
+        .join(' ');
+      if (/\bno\.?\b/.test(headerProbe) && /\b(bahan|material|item|kebutuhan)\b/.test(headerProbe)) {
+        costCols = resolveHeaderColumns(
+          costTrialSheet,
+          r,
+          [
+            { key: 'no', patterns: [/^no\.?$/i], fallback: defaultCostCols.no },
+            { key: 'name', patterns: [/bahan/i, /material/i, /item/i, /kebutuhan/i], fallback: defaultCostCols.name },
+            { key: 'qty', patterns: [/\bqty\b/i, /\bjumlah\b/i, /\bvolume\b/i], fallback: defaultCostCols.qty },
+            { key: 'unit', patterns: [/satuan/i, /\bunit\b/i, /\buom\b/i], fallback: defaultCostCols.unit },
+            { key: 'unitPrice', patterns: [/harga\s*satuan/i, /unit\s*price/i, /\bharga\b/i], fallback: defaultCostCols.unitPrice, exclude: [/total/i] },
+            { key: 'totalPrice', patterns: [/total\s*harga/i, /subtotal/i, /\btotal\b/i, /\bbiaya\b/i], fallback: defaultCostCols.totalPrice },
+            { key: 'note', patterns: [/keterangan/i, /catatan/i, /note/i], fallback: defaultCostCols.note },
+          ],
+          { minCol: 1, maxCol: 8 }
+        );
         continue;
       }
 
@@ -1617,7 +1793,12 @@ export async function parseIPPWorkbook(
 
       // Material row inside active block
       if (activeEntry) {
-        const rowNo = unwrapNumber(row.getCell(1).value);
+        const colC = unwrapString(row.getCell(costCols.qty).value);
+        const colD = unwrapString(row.getCell(costCols.unit).value);
+        const colEVal = row.getCell(costCols.unitPrice).value;
+        const colFVal = row.getCell(costCols.totalPrice).value;
+        const colG = unwrapString(row.getCell(costCols.note).value);
+        const rowNo = unwrapNumber(row.getCell(costCols.no).value);
         const unitPrice = unwrapNumber(colEVal);
         const totalPrice = unwrapNumber(colFVal);
         if (

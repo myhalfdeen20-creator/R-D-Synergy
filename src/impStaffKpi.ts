@@ -419,14 +419,16 @@ export function selectImpStaffClosedProjects(
       typeof p.ippSpeedActualDays === 'number' &&
       Number.isFinite(p.ippSpeedActualDays);
 
-    const stdDays = hasExplicitSpeed
+    const rawStdDays = hasExplicitSpeed
       ? p.ippSpeedStdDays!
       : diffCalendarDays(briefingDate, targetEndDate);
-    const actualDays = hasExplicitSpeed
+    const rawActualDays = hasExplicitSpeed
       ? p.ippSpeedActualDays!
       : actualEndDate
         ? diffCalendarDays(briefingDate, actualEndDate)
         : null;
+    const stdDays = rawStdDays !== null ? Math.max(0, rawStdDays) : null;
+    const actualDays = rawActualDays !== null ? Math.max(0, rawActualDays) : null;
 
     const timelineDiff =
       targetEndDate && actualEndDate ? diffCalendarDays(targetEndDate, actualEndDate) : null;
@@ -519,8 +521,10 @@ function makeMetricCell(
 ): ImpMetricCell {
   if (ytdRatio === null) return makeBlankMetricCell();
   const actualPct = ytdRatio * 100;
-  const achPct = actualPct; // Target is 100% for all 10 IMP Goals + 5 Behavior indicators
-  const value = ytdRatio * weightFraction * categoryWeight * 100;
+  // Lampiran A: % Ach = MIN(1, Actual / Target); Value = % Ach * Bobot * CategoryWeight * 100
+  const cappedRatio = Math.max(0, Math.min(1, ytdRatio));
+  const achPct = cappedRatio * 100;
+  const value = cappedRatio * weightFraction * categoryWeight * 100;
   return {
     monthlyPct: monthlyRatio !== null ? monthlyRatio * 100 : null,
     actualPct,

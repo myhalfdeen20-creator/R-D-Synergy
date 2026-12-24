@@ -23,12 +23,7 @@ import {
   resolveImpSensoryEntriesForMonth,
   selectImpStaffClosedProjects,
 } from './impStaffKpi';
-
-import {
-  CLEAN_THIN_BORDER,
-  CLEAN_TOTAL_BORDER,
-  MTPP_EXCEL_THEME,
-} from './ippExcelTheme';
+import { CLEAN_THIN_BORDER, CLEAN_TOTAL_BORDER } from './ippExcelTheme';
 
 export interface ImpStaffIPPExportOptions {
   projects: Project[];
@@ -49,31 +44,34 @@ export interface ImpStaffIPPExportResult {
   reportDocCount: number;
 }
 
-const FONT_NAME = MTPP_EXCEL_THEME.fontName;
-const NAVY_DARK = MTPP_EXCEL_THEME.textTitle;
-const HEADER_BLUE = MTPP_EXCEL_THEME.headerBg;
-const NAVY_SUB = MTPP_EXCEL_THEME.sectionStripBg;
-const TEAL_BANNER = MTPP_EXCEL_THEME.sectionStripBg;
-const AMBER_BANNER = MTPP_EXCEL_THEME.sectionStripBg;
-const GREEN_TAB = MTPP_EXCEL_THEME.headerBg;
-const ROW_ZEBRA = MTPP_EXCEL_THEME.dataWhite;
-const ROW_WHITE = MTPP_EXCEL_THEME.dataWhite;
-const ROW_SUBTOTAL = MTPP_EXCEL_THEME.totalBg;
-const ROW_GROUP = MTPP_EXCEL_THEME.sectionStripBg;
-const ROW_SECTION = MTPP_EXCEL_THEME.sectionStripBg;
-const ROW_PROJ_HDR = MTPP_EXCEL_THEME.subGroupBg;
-const ROW_CREAM = MTPP_EXCEL_THEME.emptySlotBg;
-const ROW_AMBER_SOFT = MTPP_EXCEL_THEME.default100Bg;
-const ROW_META = MTPP_EXCEL_THEME.metaBg;
-const TEXT_DARK = MTPP_EXCEL_THEME.textDark;
-const TEXT_MUTED = MTPP_EXCEL_THEME.textMuted;
-const TEXT_GREEN = MTPP_EXCEL_THEME.textGreen;
-const TEXT_AMBER = MTPP_EXCEL_THEME.textAmber;
-const TEXT_RED = MTPP_EXCEL_THEME.textRed;
+// Official IMP Staff (Rubiyatun R_05) Lampiran B Rose/Mauve Theme & Typography
+const FONT_NAME = 'Calibri';
+const FONT_SCORE_SIZE = 12;
+const FONT_DETAIL_SIZE = 12;
+const FONT_COST_SIZE = 11;
+const FONT_IMP_SIZE = 11;
+
+const HEADER_SCORECARD = 'FFD99694'; // Lampiran B: IPP Sr Staff 2026 header #D99694
+const HEADER_DETAIL = 'FFE6B9B8'; // Lampiran B: 1., 2., 3. & Cost Trial header #E6B9B8
+const ROW_SECTION = 'FFF2DCDB'; // Soft rose section banner / subtotal strip
+const ROW_GROUP = 'FFF2DCDB'; // Soft rose YTD highlight
+const ROW_PROJ_HDR = 'FFF9EFEF'; // Very soft rose project header row
+const ROW_SUBTOTAL = 'FFF2DCDB'; // Soft rose total row
+const ROW_WHITE = 'FFFFFFFF';
+const ROW_ZEBRA = 'FFFCF7F7';
+const ROW_CREAM = 'FFFFFBF0';
+const ROW_AMBER_SOFT = 'FFFFF3CD';
+const ROW_META = 'FFF5F5F5';
+
+const TITLE_DARK = 'FF3B1D1E';
+const TEXT_DARK = 'FF1F2937';
+const TEXT_MUTED = 'FF57534E';
+const TEXT_GREEN = 'FF166534';
+const TEXT_AMBER = 'FF92400E';
+const TEXT_RED = 'FF991B1B';
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = CLEAN_THIN_BORDER;
-
-const MED_BOTTOM_NAVY: Partial<ExcelJS.Borders> = CLEAN_TOTAL_BORDER;
+const MED_BOTTOM_ROSE: Partial<ExcelJS.Borders> = CLEAN_TOTAL_BORDER;
 
 const MONTH_DROPDOWN_LIST = `"${IPP_MONTHS_ID.join(',')}"`;
 const SENSORY_DROPDOWN_LIST =
@@ -122,13 +120,21 @@ function styleRange(
     alignment?: Partial<ExcelJS.Alignment>;
     border?: Partial<ExcelJS.Borders>;
     numFmt?: string;
-  }
+  },
+  defaultSize = FONT_DETAIL_SIZE
 ) {
   for (let r = r1; r <= r2; r++) {
     for (let c = c1; c <= c2; c++) {
       const cell = ws.getCell(r, c);
       if (style.fill) cell.fill = fillSolid(style.fill);
-      if (style.font) cell.font = { name: FONT_NAME, size: 9, color: { argb: TEXT_DARK }, ...style.font };
+      if (style.font) {
+        cell.font = {
+          name: FONT_NAME,
+          size: defaultSize,
+          color: { argb: TEXT_DARK },
+          ...style.font,
+        };
+      }
       if (style.alignment) cell.alignment = style.alignment;
       if (style.border) cell.border = style.border;
       if (style.numFmt) cell.numFmt = style.numFmt;
@@ -183,71 +189,127 @@ function formatKaizenNarrativeCell(entries: KaizenEntry[]): string {
     .join('\n\n');
 }
 
+function formatBenefitKeterangan(project: Project): string {
+  const base = (project.benefitResult || project.notes || 'Project di closed').trim();
+  const kode = (project.kodeProject || '').trim();
+  if (!kode) return base;
+  if (base.startsWith(`[${kode}]`) || base.toLowerCase().includes(kode.toLowerCase())) {
+    return base;
+  }
+  return `[${kode}] ${base}`;
+}
+
 function buildSheetBanner(
   ws: ExcelJS.Worksheet,
   title: string,
   subtitle: string,
-  lastCol = 12,
-  _bannerFill = HEADER_BLUE
+  lastCol = 13
 ) {
   ws.mergeCells(2, 2, 2, lastCol);
-  const titleCell = ws.getCell(2, 2);
-  titleCell.value = title;
-  styleRange(ws, 2, 2, 2, lastCol, {
-    fill: ROW_WHITE,
-    font: { size: 12, bold: true, color: { argb: NAVY_DARK } },
-    alignment: { vertical: 'middle', horizontal: 'left' },
-  });
-  ws.getRow(2).height = 24;
+  ws.getCell(2, 2).value = title;
+  styleRange(
+    ws,
+    2,
+    2,
+    2,
+    lastCol,
+    {
+      fill: ROW_WHITE,
+      font: { size: 13, bold: true, color: { argb: TITLE_DARK } },
+      alignment: { vertical: 'middle', horizontal: 'left' },
+    },
+    FONT_DETAIL_SIZE
+  );
+  ws.getRow(2).height = 26;
 
   ws.mergeCells(3, 2, 3, lastCol);
-  const subCell = ws.getCell(3, 2);
-  subCell.value = subtitle;
-  styleRange(ws, 3, 2, 3, lastCol, {
-    fill: ROW_WHITE,
-    font: { size: 8.5, italic: true, color: { argb: TEXT_MUTED } },
-    alignment: { vertical: 'middle', horizontal: 'left', wrapText: true },
-  });
-  ws.getRow(3).height = 19;
+  ws.getCell(3, 2).value = subtitle;
+  styleRange(
+    ws,
+    3,
+    2,
+    3,
+    lastCol,
+    {
+      fill: ROW_WHITE,
+      font: { size: 10, italic: true, color: { argb: TEXT_MUTED } },
+      alignment: { vertical: 'middle', horizontal: 'left', wrapText: true },
+    },
+    10
+  );
+  ws.getRow(3).height = 22;
 }
 
-function buildTableHeaderBanner(
+/**
+ * Renders the standardized 12-column (B..M) detail table header per Lampiran B:
+ * B=No, C=Goals (Section), D=Indikator, E=PIC, F=Standard/Target, G=Bulan,
+ * H=Achievement, I=%-Ach, J=Indeks, K=Rata-rata Indeks, L=Act Performance, M=Keterangan.
+ */
+function buildDetailTableHeader(
   ws: ExcelJS.Worksheet,
   row: number,
   title: string,
   definition: string,
-  headers: string[],
-  _bannerFill = NAVY_SUB
+  headers: [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+  ]
 ): number {
-  ws.mergeCells(row, 2, row, 12);
+  ws.mergeCells(row, 2, row, 13);
   ws.getCell(row, 2).value = title;
-  styleRange(ws, row, 2, row, 12, {
-    fill: ROW_SECTION,
-    font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
-    alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
-    border: THIN_BORDER,
-  });
-  ws.getRow(row).height = 21;
+  styleRange(
+    ws,
+    row,
+    2,
+    row,
+    13,
+    {
+      fill: ROW_SECTION,
+      font: { size: FONT_DETAIL_SIZE, bold: true, color: { argb: TITLE_DARK } },
+      alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
+      border: THIN_BORDER,
+    },
+    FONT_DETAIL_SIZE
+  );
+  ws.getRow(row).height = 24;
 
-  ws.mergeCells(row + 1, 2, row + 1, 12);
+  ws.mergeCells(row + 1, 2, row + 1, 13);
   ws.getCell(row + 1, 2).value = definition;
-  styleRange(ws, row + 1, 2, row + 1, 12, {
-    fill: ROW_WHITE,
-    font: { size: 8, italic: true, color: { argb: TEXT_MUTED } },
-    alignment: { vertical: 'middle', horizontal: 'left', indent: 1, wrapText: true },
-  });
-  ws.getRow(row + 1).height = 19;
+  styleRange(
+    ws,
+    row + 1,
+    2,
+    row + 1,
+    13,
+    {
+      fill: ROW_WHITE,
+      font: { size: 10, italic: true, color: { argb: TEXT_MUTED } },
+      alignment: { vertical: 'middle', horizontal: 'left', indent: 1, wrapText: true },
+    },
+    10
+  );
+  ws.getRow(row + 1).height = 22;
 
   const hdrRow = row + 2;
   headers.forEach((h, idx) => {
     const cell = ws.getCell(hdrRow, 2 + idx);
     cell.value = h;
-    cell.fill = fillSolid(HEADER_BLUE);
-    cell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: NAVY_DARK } };
+    cell.fill = fillSolid(HEADER_DETAIL);
+    cell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: TITLE_DARK } };
     cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.border = THIN_BORDER;
   });
-  ws.getRow(hdrRow).height = 28;
+  ws.getRow(hdrRow).height = 34;
   return hdrRow + 1;
 }
 
@@ -269,14 +331,14 @@ function resolveApprovers(
 }
 
 /**
- * Generates the official 6-sheet IMP PPRI Excel workbook (`Opsi A` with live cross-sheet formulas),
- * matching Rubiyatun's 2026 IPP R_02 structure:
- * 1. `IPP Sr Staff {year}` (Scorecard S1 & S2 + Pengesahan)
- * 2. `1. Quality of PPRI` (A. Benefit master, B. Uji Beda & Hedonik, C. Speed)
- * 3. `2. Productivity & Imp. Level` (A. Productivity COUNTIFS, B. Kaizen, C. SLA)
- * 4. `3. Maintaining PPRI System Std.` (A. Sistem Compliance 12 SOP, B1. Timeline, B2. Report Acc, C. Audit Q1–Q4)
- * 5. `Cost Trial` (Monthly blocks + REKAP COST TRIAL)
- * 6. `Improvement` (Horizontal Tabel Kaizen Jan–Des)
+ * Generates the official 6-sheet IMP PPRI Sr. Staff Excel workbook matching
+ * `IPP_2230571_-_RUBIYATUN_-_PR_-_SR_STAFF_-_JAN-DES_2026_-_R_05.xlsx` (Lampiran A & B):
+ * 1. `IPP Sr Staff {year}` — Scorecard Semester 1 & 2 (Calibri 12, header #D99694)
+ * 2. `1. Quality of PPRI` — 12-col B..M (Calibri 12, header #E6B9B8)
+ * 3. `2. Productivity & Imp. Level` — 12-col B..M (Calibri 12, header #E6B9B8)
+ * 4. `3. Maintaining PPRI System Std.` — 12-col B..M (Calibri 12, header #E6B9B8)
+ * 5. `Cost Trial` — Calibri 11, header #E6B9B8, 5-row forms + REKAP
+ * 6. `Improvement` — Calibri 11, horizontal Kaizen table Jan–Des
  */
 export async function buildImpStaffIPPWorkbook(
   options: ImpStaffIPPExportOptions
@@ -290,8 +352,9 @@ export async function buildImpStaffIPPWorkbook(
   const shortPicLabel = employee?.username
     ? employee.username.charAt(0).toUpperCase() + employee.username.slice(1)
     : normPic;
+  const yearShort2 = year.slice(-2);
 
-  // Build KPI model across all 12 months (respecting upToMonth by slicing projects/support where appropriate)
+  // Build KPI model synchronized 1:1 with Project Hub & Support Data
   const closedProjects = selectImpStaffClosedProjects(projects, normPic, year, clampedCutoff);
   const kpiByMonth = buildImpStaffMonthlyKPI(
     closedProjects.map((c) => c.project),
@@ -307,7 +370,7 @@ export async function buildImpStaffIPPWorkbook(
     projectsByMonth[item.monthIndex].push(item);
   });
 
-  // Build master list of rows for Sheet 1 Tabel A (1 row per filled closed project — no empty placeholder/December slots)
+  // Master rows for Sheet 1 Tabel A (filled closed projects only — no empty placeholder slots)
   interface ProjectSlot {
     monthIdx: number;
     monthNameId: string;
@@ -318,8 +381,7 @@ export async function buildImpStaffIPPWorkbook(
   const projectSlots: ProjectSlot[] = [];
   let seqCounter = 1;
   for (let m = 0; m < 12; m++) {
-    const mProjs = projectsByMonth[m];
-    mProjs.forEach((resolved) => {
+    projectsByMonth[m].forEach((resolved) => {
       projectSlots.push({
         monthIdx: m,
         monthNameId: IPP_MONTHS_ID[m],
@@ -403,31 +465,31 @@ export async function buildImpStaffIPPWorkbook(
   const s5Name = 'Improvement';
 
   const wsScore = wb.addWorksheet(scorecardSheetName, {
-    properties: { tabColor: { argb: HEADER_BLUE } },
-    views: [{ zoomScale: 85, showGridLines: true }],
+    properties: { tabColor: { argb: HEADER_SCORECARD } },
+    views: [{ zoomScale: 80, showGridLines: true }],
   });
   const wsS1 = wb.addWorksheet(s1Name, {
-    properties: { tabColor: { argb: 'FFBDD7EE' } },
-    views: [{ zoomScale: 90, showGridLines: true }],
+    properties: { tabColor: { argb: HEADER_DETAIL } },
+    views: [{ zoomScale: 80, showGridLines: true }],
   });
   const wsS2 = wb.addWorksheet(s2Name, {
-    properties: { tabColor: { argb: 'FFBDD7EE' } },
-    views: [{ zoomScale: 90, showGridLines: true }],
+    properties: { tabColor: { argb: HEADER_DETAIL } },
+    views: [{ zoomScale: 80, showGridLines: true }],
   });
   const wsS3 = wb.addWorksheet(s3Name, {
-    properties: { tabColor: { argb: 'FFBDD7EE' } },
-    views: [{ zoomScale: 90, showGridLines: true }],
+    properties: { tabColor: { argb: HEADER_DETAIL } },
+    views: [{ zoomScale: 80, showGridLines: true }],
   });
   const wsCost = wb.addWorksheet(s4Name, {
-    properties: { tabColor: { argb: 'FFD9E1F2' } },
-    views: [{ zoomScale: 90, showGridLines: true }],
+    properties: { tabColor: { argb: ROW_SECTION } },
+    views: [{ zoomScale: 85, showGridLines: true }],
   });
   const wsImp = wb.addWorksheet(s5Name, {
-    properties: { tabColor: { argb: 'FFD9E1F2' } },
+    properties: { tabColor: { argb: ROW_SECTION } },
     views: [{ zoomScale: 60, showGridLines: true }],
   });
 
-  // Track exact cell refs (column L) for Opsi A direct links into Scorecard
+  // Track exact cell refs (column L = Act Performance YTD) for direct Scorecard formulas
   const refBenefit: string[] = Array(12).fill('');
   const refSensory: string[] = Array(12).fill('');
   const refSpeed: string[] = Array(12).fill('');
@@ -439,47 +501,52 @@ export async function buildImpStaffIPPWorkbook(
   const refReport: string[] = Array(12).fill('');
   const refDoc: string[] = Array(12).fill('');
 
-  // =========================================================================
-  // SHEET 2: 1. Quality of PPRI
-  // =========================================================================
-  wsS1.columns = [
-    { width: 2.5 },
-    { width: 5.5 },
-    { width: 12.5 },
-    { width: 46 },
-    { width: 9 },
-    { width: 16 },
-    { width: 22 },
-    { width: 10.5 },
-    { width: 8.5 },
-    { width: 13 },
-    { width: 38 },
-    { width: 14 },
+  // Lampiran B exact detail sheet widths: A=5, B=7, C=32, D=50, E=10, F=22, G=13, H=24, I=11, J=10, K=18, L=18, M=52
+  const DETAIL_COL_WIDTHS: Partial<ExcelJS.Column>[] = [
+    { width: 5 },  // A
+    { width: 7 },  // B: No
+    { width: 32 }, // C: Goals (Section)
+    { width: 50 }, // D: Indikator
+    { width: 10 }, // E: PIC
+    { width: 22 }, // F: Standard/Target
+    { width: 13 }, // G: Bulan
+    { width: 24 }, // H: Achievement
+    { width: 11 }, // I: %-Ach
+    { width: 10 }, // J: Indeks
+    { width: 18 }, // K: Rata-rata Indeks
+    { width: 18 }, // L: Act Performance
+    { width: 52 }, // M: Keterangan
   ];
+
+  // =========================================================================
+  // SHEET 2: 1. Quality of PPRI (12 columns B..M per Lampiran B)
+  // =========================================================================
+  wsS1.columns = DETAIL_COL_WIDTHS;
   buildSheetBanner(
     wsS1,
     `1. QUALITY OF PRODUCT & PROCESS RESEARCH IMPROVEMENT (PPRI) — ${displayName.toUpperCase()} (${year})`,
-    `Panduan Opsi A: Input daftar project baru di Tabel A (Benefit). Tabel C (Speed), Produktivitas, Sistem Compliance, Timeline Accuracy, & Cost Trial menarik nama project secara otomatis. Kolom L (Act Performance) ditarik langsung ke dashboard ${scorecardSheetName}.`
+    `Input master daftar project pada Tabel A (Benefit). Tabel C (Speed), Productivity, Sistem Compliance, Timeline Accuracy, & Cost Trial terhubung otomatis. Kolom L (Act Performance YTD) ditarik langsung ke ${scorecardSheetName}.`
   );
 
-  // --- Tabel A: Benefit ---
-  const benStartRow = buildTableHeaderBanner(
+  // --- Tabel A: 3a. Benefit (Acceptance Level) ---
+  const benStartRow = buildDetailTableHeader(
     wsS1,
     5,
-    'A. BENEFIT OF PRODUCT & PROCESS RESEARCH IMPROVEMENT (ACCEPTANCE LEVEL) — [MASTER INPUT DAFTAR PROJECT]',
-    'Definisi: Manfaat atau keuntungan yang didapatkan dari implementasi product & process research improvement. Standar: minimal 1 closed project/bulan.',
+    'A. BENEFIT OF PRODUCT & PROCESS RESEARCH IMPROVEMENT (ACCEPTANCE LEVEL)',
+    'Definisi: Manfaat atau keuntungan dari implementasi product & process research improvement. Standar: minimal 1 closed project per bulan.',
     [
       'No',
-      'Bulan',
-      'Nama Project / Indikator\n(Input Utama)',
+      'Goals (Section)',
+      'Indikator',
       'PIC',
-      'Std/Target\n(Proj/Bln)',
-      'Status\nClosed',
-      '%-Ach\n(Item)',
-      'Indeks\n(Item)',
-      'Achievement\nper bulan',
-      'Keterangan / Keputusan',
-      'Act Performance\n(YTD)',
+      'Standard/Target',
+      'Bulan',
+      'Achievement',
+      '%-Ach',
+      'Indeks',
+      'Rata-rata Indeks',
+      'Act Performance',
+      'Keterangan',
     ]
   );
 
@@ -497,42 +564,43 @@ export async function buildImpStaffIPPWorkbook(
     const isEmpty = !slot.resolved;
     const rowFill = isEmpty ? ROW_CREAM : slot.seqNo % 2 === 0 ? ROW_ZEBRA : ROW_WHITE;
     wsS1.getCell(curRow, 2).value = slot.seqNo;
-    wsS1.getCell(curRow, 3).value = slot.monthNameId;
+    wsS1.getCell(curRow, 3).value = 'Benefit of Improvement (Acceptance Level)';
     wsS1.getCell(curRow, 4).value = slot.resolved ? slot.resolved.project.namaProject : '';
     wsS1.getCell(curRow, 5).value = shortPicLabel;
     wsS1.getCell(curRow, 6).value = 1;
-    wsS1.getCell(curRow, 7).value = slot.resolved ? 'Closed' : '';
-    wsS1.getCell(curRow, 8).value = {
+    wsS1.getCell(curRow, 7).value = slot.monthNameId;
+    wsS1.getCell(curRow, 8).value = slot.resolved ? 'Closed' : '';
+    wsS1.getCell(curRow, 9).value = {
       formula: `IF(D${curRow}="","",1)`,
       result: slot.resolved ? 1 : '',
     };
-    wsS1.getCell(curRow, 9).value = {
-      formula: `IF(D${curRow}="","",IF(H${curRow}>=1,1,0))`,
+    wsS1.getCell(curRow, 10).value = {
+      formula: `IF(D${curRow}="","",IF(I${curRow}>=1,1,0))`,
       result: slot.resolved ? 1 : '',
     };
-    wsS1.getCell(curRow, 11).value = slot.resolved
-      ? slot.resolved.project.benefitResult || slot.resolved.project.notes || 'Project di closed'
+    wsS1.getCell(curRow, 13).value = slot.resolved
+      ? formatBenefitKeterangan(slot.resolved.project)
       : '';
 
-    styleRange(wsS1, curRow, 2, curRow, 12, {
+    styleRange(wsS1, curRow, 2, curRow, 13, {
       fill: rowFill,
-      font: { size: 9 },
+      font: { size: FONT_DETAIL_SIZE },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', wrapText: true },
     });
     wsS1.getCell(curRow, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 3).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS1.getCell(curRow, 5).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS1.getCell(curRow, 6).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS1.getCell(curRow, 6).numFmt = '0';
     wsS1.getCell(curRow, 7).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS1.getCell(curRow, 8).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 8).numFmt = '0%';
     wsS1.getCell(curRow, 9).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 9).numFmt = '0';
-    wsS1.getRow(curRow).height = isEmpty ? 21 : 40;
+    wsS1.getCell(curRow, 9).numFmt = '0%';
+    wsS1.getCell(curRow, 10).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS1.getCell(curRow, 10).numFmt = '0';
+    wsS1.getRow(curRow).height = isEmpty ? 24 : 46;
 
-    wsS1.getCell(curRow, 3).dataValidation = {
+    wsS1.getCell(curRow, 7).dataValidation = {
       type: 'list',
       allowBlank: true,
       formulae: [MONTH_DROPDOWN_LIST],
@@ -548,59 +616,60 @@ export async function buildImpStaffIPPWorkbook(
     const mRatio = metric.monthlyPct !== null ? metric.monthlyPct / 100 : null;
     const yRatio = metric.actualPct !== null ? metric.actualPct / 100 : null;
     if (end > start) {
-      wsS1.mergeCells(start, 10, end, 10);
+      wsS1.mergeCells(start, 11, end, 11);
       wsS1.mergeCells(start, 12, end, 12);
     }
-    const jCell = wsS1.getCell(start, 10);
-    jCell.value = {
-      formula: `IF(COUNT(I${start}:I${end})=0,"",IF(SUM(I${start}:I${end})>=1,1,0))`,
+    const kCell = wsS1.getCell(start, 11);
+    kCell.value = {
+      formula: `IF(COUNT(J${start}:J${end})=0,"",IF(SUM(J${start}:J${end})>=1,1,0))`,
       result: mRatio !== null ? mRatio : '',
     };
-    jCell.alignment = { vertical: 'middle', horizontal: 'center' };
-    jCell.numFmt = '0.0%';
-    jCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
-    jCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
+    kCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    kCell.numFmt = '0.0%';
+    kCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
+    kCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
 
     const lCell = wsS1.getCell(start, 12);
     lCell.value = {
-      formula: `IF(J${start}="","",AVERAGE($J$${benStartRow}:J${start}))`,
+      formula: `IF(K${start}="","",AVERAGE($K$${benStartRow}:K${start}))`,
       result: yRatio !== null ? yRatio : '',
     };
     lCell.alignment = { vertical: 'middle', horizontal: 'center' };
     lCell.numFmt = '0.0%';
-    lCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
+    lCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
     lCell.fill = fillSolid(yRatio === null ? ROW_CREAM : ROW_GROUP);
     refBenefit[m] = `'${s1Name}'!L${start}`;
   }
 
-  wsS1.mergeCells(curRow, 2, curRow, 12);
+  wsS1.mergeCells(curRow, 2, curRow, 13);
   wsS1.getCell(curRow, 2).value =
     'Keterangan: Standar/Target 1 = Tersedia minimal 1 closed project yang menghasilkan benefit/keputusan LHP pada bulan berjalan; 0 = Tidak ada.';
-  styleRange(wsS1, curRow, 2, curRow, 12, {
-    font: { size: 8, italic: true, color: { argb: TEXT_MUTED } },
+  styleRange(wsS1, curRow, 2, curRow, 13, {
+    font: { size: 10, italic: true, color: { argb: TEXT_MUTED } },
     alignment: { vertical: 'middle', horizontal: 'left' },
-  });
-  wsS1.getRow(curRow).height = 18;
+  }, 10);
+  wsS1.getRow(curRow).height = 20;
   curRow += 2;
 
-  // --- Tabel B: Uji Beda & Uji Mutu Hedonik ---
-  const sensStartRow = buildTableHeaderBanner(
+  // --- Tabel B: 3b. Uji Beda dan Uji Mutu Hedonik ---
+  const sensStartRow = buildDetailTableHeader(
     wsS1,
     curRow,
     'B. UJI BEDA DAN UJI MUTU HEDONIK LEVEL',
     'Definisi: Hasil uji organoleptik atas sampel standar vs improvement. Indeks = 1 jika Sama dengan Standar / Lebih baik dari standar / Tersedia hasil analisa; Indeks = 0 jika Tidak sama dengan standar.',
     [
       'No',
-      'Bulan',
-      'Nama Project / Sampel Uji',
+      'Goals (Section)',
+      'Indikator',
       'PIC',
-      'Standard / Target',
-      'Hasil Uji\n(Dropdown)',
+      'Standard/Target',
+      'Bulan',
+      'Achievement',
       '%-Ach',
       'Indeks',
-      'Achievement\nper bulan',
-      'Keterangan Hasil Panel',
-      'Act Performance\n(YTD)',
+      'Rata-rata Indeks',
+      'Act Performance',
+      'Keterangan',
     ]
   );
 
@@ -619,44 +688,45 @@ export async function buildImpStaffIPPWorkbook(
     const idxVal = slot.entry ? getImpSensoryIndex(slot.entry.result) : null;
 
     wsS1.getCell(curRow, 2).value = slot.seqNo;
-    wsS1.getCell(curRow, 3).value = slot.monthNameId;
+    wsS1.getCell(curRow, 3).value = 'Uji Beda dan Uji Mutu Hedonik';
     wsS1.getCell(curRow, 4).value = slot.entry ? slot.entry.testName : '';
     wsS1.getCell(curRow, 5).value = shortPicLabel;
     wsS1.getCell(curRow, 6).value = 'Sama atau Lebih Baik dari Standar';
-    wsS1.getCell(curRow, 7).value = slot.entry ? slot.entry.result : '';
-    wsS1.getCell(curRow, 8).value = {
-      formula: `IF(G${curRow}="","",IF(OR(LOWER(TRIM(G${curRow}))="sama dengan standar",LOWER(TRIM(G${curRow}))="lebih baik dari standar",LOWER(TRIM(G${curRow}))="tersedia hasil analisa"),1,0))`,
-      result: idxVal !== null ? idxVal : '',
-    };
+    wsS1.getCell(curRow, 7).value = slot.monthNameId;
+    wsS1.getCell(curRow, 8).value = slot.entry ? slot.entry.result : '';
     wsS1.getCell(curRow, 9).value = {
-      formula: `IF(H${curRow}="","",H${curRow})`,
+      formula: `IF(H${curRow}="","",IF(OR(LOWER(TRIM(H${curRow}))="sama dengan standar",LOWER(TRIM(H${curRow}))="lebih baik dari standar",LOWER(TRIM(H${curRow}))="tersedia hasil analisa"),1,0))`,
       result: idxVal !== null ? idxVal : '',
     };
-    wsS1.getCell(curRow, 11).value = slot.entry?.note || '';
+    wsS1.getCell(curRow, 10).value = {
+      formula: `IF(I${curRow}="","",I${curRow})`,
+      result: idxVal !== null ? idxVal : '',
+    };
+    wsS1.getCell(curRow, 13).value = slot.entry?.note || '';
 
-    styleRange(wsS1, curRow, 2, curRow, 12, {
+    styleRange(wsS1, curRow, 2, curRow, 13, {
       fill: rowFill,
-      font: { size: 9 },
+      font: { size: FONT_DETAIL_SIZE },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', wrapText: true },
     });
     wsS1.getCell(curRow, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 3).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS1.getCell(curRow, 5).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 6).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 7).alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-    wsS1.getCell(curRow, 8).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 8).numFmt = '0%';
+    wsS1.getCell(curRow, 6).alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    wsS1.getCell(curRow, 7).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS1.getCell(curRow, 8).alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     wsS1.getCell(curRow, 9).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 9).numFmt = '0';
-    wsS1.getRow(curRow).height = isEmpty ? 21 : 46;
+    wsS1.getCell(curRow, 9).numFmt = '0%';
+    wsS1.getCell(curRow, 10).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS1.getCell(curRow, 10).numFmt = '0';
+    wsS1.getRow(curRow).height = isEmpty ? 24 : 52;
 
-    wsS1.getCell(curRow, 3).dataValidation = {
+    wsS1.getCell(curRow, 7).dataValidation = {
       type: 'list',
       allowBlank: true,
       formulae: [MONTH_DROPDOWN_LIST],
     };
-    wsS1.getCell(curRow, 7).dataValidation = {
+    wsS1.getCell(curRow, 8).dataValidation = {
       type: 'list',
       allowBlank: true,
       formulae: [SENSORY_DROPDOWN_LIST],
@@ -671,58 +741,59 @@ export async function buildImpStaffIPPWorkbook(
     const mRatio = metric.monthlyPct !== null ? metric.monthlyPct / 100 : null;
     const yRatio = metric.actualPct !== null ? metric.actualPct / 100 : null;
     if (end > start) {
-      wsS1.mergeCells(start, 10, end, 10);
+      wsS1.mergeCells(start, 11, end, 11);
       wsS1.mergeCells(start, 12, end, 12);
     }
-    const jCell = wsS1.getCell(start, 10);
-    jCell.value = {
-      formula: `IF(COUNT(I${start}:I${end})=0,"",AVERAGE(I${start}:I${end}))`,
+    const kCell = wsS1.getCell(start, 11);
+    kCell.value = {
+      formula: `IF(COUNT(J${start}:J${end})=0,"",AVERAGE(J${start}:J${end}))`,
       result: mRatio !== null ? mRatio : '',
     };
-    jCell.alignment = { vertical: 'middle', horizontal: 'center' };
-    jCell.numFmt = '0.0%';
-    jCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
-    jCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
+    kCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    kCell.numFmt = '0.0%';
+    kCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
+    kCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
 
     const lCell = wsS1.getCell(start, 12);
     lCell.value = {
-      formula: `IF(J${start}="","",AVERAGE($J$${sensStartRow}:J${start}))`,
+      formula: `IF(K${start}="","",AVERAGE($K$${sensStartRow}:K${start}))`,
       result: yRatio !== null ? yRatio : '',
     };
     lCell.alignment = { vertical: 'middle', horizontal: 'center' };
     lCell.numFmt = '0.0%';
-    lCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
+    lCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
     lCell.fill = fillSolid(yRatio === null ? ROW_CREAM : ROW_GROUP);
     refSensory[m] = `'${s1Name}'!L${start}`;
   }
 
-  wsS1.mergeCells(curRow, 2, curRow, 12);
+  wsS1.mergeCells(curRow, 2, curRow, 13);
   wsS1.getCell(curRow, 2).value =
-    'Keterangan: Pilih Hasil Uji lewat dropdown kolom G. Rata-rata bulanan (J) & Act Performance YTD (L) otomatis memperbarui saat baris tambahan diisi.';
-  styleRange(wsS1, curRow, 2, curRow, 12, {
-    font: { size: 8, italic: true, color: { argb: TEXT_MUTED } },
-  });
-  wsS1.getRow(curRow).height = 18;
+    'Keterangan: Pilih Hasil Uji pada kolom H (Achievement). Kolom K menghitung rata-rata indeks per bulan & Kolom L menghitung Act Performance (YTD).';
+  styleRange(wsS1, curRow, 2, curRow, 13, {
+    font: { size: 10, italic: true, color: { argb: TEXT_MUTED } },
+  }, 10);
+  wsS1.getRow(curRow).height = 20;
   curRow += 2;
 
-  // --- Tabel C: Speed of PPRI (Auto linked from Tabel A) ---
-  const speedStartRow = buildTableHeaderBanner(
+  // --- Tabel C: 3c. Speed of PPRI (Auto linked from Tabel A) ---
+  const speedStartRow = buildDetailTableHeader(
     wsS1,
     curRow,
-    'C. SPEED OF PRODUCT & PROCESS RESEARCH IMPROVEMENT — [NAMA PROJECT & BULAN OTOMATIS DARI TABEL A]',
-    'Definisi: Kecepatan mendapatkan hasil akhir yang disetujui (dalam hari). Indeks = 1 jika Achievement (hari) ≤ Target (hari); 0 jika melebihi target.',
+    'C. SPEED OF PRODUCT & PROCESS RESEARCH IMPROVEMENT',
+    'Definisi: Kecepatan penyelesaian project (dalam hari). Lampiran A: %-Ach = target ÷ aktual (0/0 → 100%); Indeks = 1 jika aktual ≤ target.',
     [
       'No',
-      'Bulan\n(Auto)',
-      'Nama Project / Indikator\n(Auto dari Tabel A)',
-      'PIC\n(Auto)',
-      'Std / Target\n(hari)',
-      'Achievement\n(hari)',
-      '%-Ach\n(Tgt/Ach)',
+      'Goals (Section)',
+      'Indikator',
+      'PIC',
+      'Standard/Target (hari)',
+      'Bulan',
+      'Achievement (hari)',
+      '%-Ach',
       'Indeks',
-      'Achievement\nper bulan',
+      'Rata-rata Indeks',
+      'Act Performance',
       'Keterangan',
-      'Act Performance\n(YTD)',
     ]
   );
 
@@ -751,20 +822,21 @@ export async function buildImpStaffIPPWorkbook(
     const speedIdx = slot.resolved ? slot.resolved.speedIndex : null;
 
     wsS1.getCell(curRow, 2).value = { formula: `IF(D${src}="","",B${src})`, result: slot.resolved ? slot.seqNo : '' };
-    wsS1.getCell(curRow, 3).value = { formula: `IF(D${src}="","",C${src})`, result: slot.resolved ? slot.monthNameId : '' };
+    wsS1.getCell(curRow, 3).value = 'Speed of Improvement';
     wsS1.getCell(curRow, 4).value = {
       formula: `IF(D${src}="","",D${src})`,
       result: slot.resolved ? slot.resolved.project.namaProject : '',
     };
     wsS1.getCell(curRow, 5).value = { formula: `IF(D${src}="","",E${src})`, result: slot.resolved ? shortPicLabel : '' };
     wsS1.getCell(curRow, 6).value = stdDays !== null ? stdDays : '';
-    wsS1.getCell(curRow, 7).value = actDays !== null ? actDays : '';
-    wsS1.getCell(curRow, 8).value = {
-      formula: `IF(OR(F${curRow}="",G${curRow}=""),"",IF(G${curRow}=0,IF(F${curRow}>=0,1,0),F${curRow}/G${curRow}))`,
+    wsS1.getCell(curRow, 7).value = { formula: `IF(D${src}="","",G${src})`, result: slot.resolved ? slot.monthNameId : '' };
+    wsS1.getCell(curRow, 8).value = actDays !== null ? actDays : '';
+    wsS1.getCell(curRow, 9).value = {
+      formula: `IF(OR(F${curRow}="",H${curRow}=""),"",IF(H${curRow}=0,IF(F${curRow}>=0,1,0),F${curRow}/H${curRow}))`,
       result: achRatio !== null ? achRatio : '',
     };
-    wsS1.getCell(curRow, 9).value = {
-      formula: `IF(OR(F${curRow}="",G${curRow}=""),"",IF(G${curRow}<=F${curRow},1,0))`,
+    wsS1.getCell(curRow, 10).value = {
+      formula: `IF(OR(F${curRow}="",H${curRow}=""),"",IF(H${curRow}<=F${curRow},1,0))`,
       result: speedIdx !== null ? speedIdx : '',
     };
     const ketText =
@@ -775,29 +847,29 @@ export async function buildImpStaffIPPWorkbook(
             ? 'Waktu penyelesaian project sesuai dengan target'
             : 'Waktu penyelesaian project melebihi target'
         : '';
-    wsS1.getCell(curRow, 11).value = {
-      formula: `IF(OR(F${curRow}="",G${curRow}=""),"",IF(G${curRow}<F${curRow},"Waktu penyelesaian project lebih cepat dari target",IF(G${curRow}=F${curRow},"Waktu penyelesaian project sesuai dengan target","Waktu penyelesaian project melebihi target")))`,
+    wsS1.getCell(curRow, 13).value = {
+      formula: `IF(OR(F${curRow}="",H${curRow}=""),"",IF(H${curRow}<F${curRow},"Waktu penyelesaian project lebih cepat dari target",IF(H${curRow}=F${curRow},"Waktu penyelesaian project sesuai dengan target","Waktu penyelesaian project melebihi target")))`,
       result: ketText,
     };
 
-    styleRange(wsS1, curRow, 2, curRow, 12, {
+    styleRange(wsS1, curRow, 2, curRow, 13, {
       fill: rowFill,
-      font: { size: 9 },
+      font: { size: FONT_DETAIL_SIZE },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', wrapText: true },
     });
     wsS1.getCell(curRow, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 3).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS1.getCell(curRow, 5).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS1.getCell(curRow, 6).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS1.getCell(curRow, 6).numFmt = '0';
     wsS1.getCell(curRow, 7).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 7).numFmt = '0';
     wsS1.getCell(curRow, 8).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 8).numFmt = '0%';
+    wsS1.getCell(curRow, 8).numFmt = '0';
     wsS1.getCell(curRow, 9).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS1.getCell(curRow, 9).numFmt = '0';
-    wsS1.getRow(curRow).height = isEmpty ? 21 : 38;
+    wsS1.getCell(curRow, 9).numFmt = '0.0%';
+    wsS1.getCell(curRow, 10).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS1.getCell(curRow, 10).numFmt = '0';
+    wsS1.getRow(curRow).height = isEmpty ? 24 : 44;
     curRow++;
   });
 
@@ -808,72 +880,60 @@ export async function buildImpStaffIPPWorkbook(
     const mRatio = metric.monthlyPct !== null ? metric.monthlyPct / 100 : null;
     const yRatio = metric.actualPct !== null ? metric.actualPct / 100 : null;
     if (end > start) {
-      wsS1.mergeCells(start, 10, end, 10);
+      wsS1.mergeCells(start, 11, end, 11);
       wsS1.mergeCells(start, 12, end, 12);
     }
-    const jCell = wsS1.getCell(start, 10);
-    jCell.value = {
-      formula: `IF(COUNT(I${start}:I${end})=0,"",AVERAGE(I${start}:I${end}))`,
+    const kCell = wsS1.getCell(start, 11);
+    kCell.value = {
+      formula: `IF(COUNT(J${start}:J${end})=0,"",AVERAGE(J${start}:J${end}))`,
       result: mRatio !== null ? mRatio : '',
     };
-    jCell.alignment = { vertical: 'middle', horizontal: 'center' };
-    jCell.numFmt = '0.0%';
-    jCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
-    jCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
+    kCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    kCell.numFmt = '0.0%';
+    kCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
+    kCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
 
     const lCell = wsS1.getCell(start, 12);
     lCell.value = {
-      formula: `IF(J${start}="","",AVERAGE($J$${speedStartRow}:J${start}))`,
+      formula: `IF(K${start}="","",AVERAGE($K$${speedStartRow}:K${start}))`,
       result: yRatio !== null ? yRatio : '',
     };
     lCell.alignment = { vertical: 'middle', horizontal: 'center' };
     lCell.numFmt = '0.0%';
-    lCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
+    lCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
     lCell.fill = fillSolid(yRatio === null ? ROW_CREAM : ROW_GROUP);
     refSpeed[m] = `'${s1Name}'!L${start}`;
   }
 
   // =========================================================================
-  // SHEET 3: 2. Productivity & Imp. Level
+  // SHEET 3: 2. Productivity & Imp. Level (12 columns B..M per Lampiran B)
   // =========================================================================
-  wsS2.columns = [
-    { width: 2.5 },
-    { width: 5.5 },
-    { width: 12.5 },
-    { width: 48 },
-    { width: 9 },
-    { width: 14 },
-    { width: 14 },
-    { width: 10 },
-    { width: 8.5 },
-    { width: 13 },
-    { width: 38 },
-    { width: 14 },
-  ];
+  wsS2.columns = DETAIL_COL_WIDTHS;
   buildSheetBanner(
     wsS2,
     `2. PRODUCTIVITY & IMPROVEMENT LEVEL — ${displayName.toUpperCase()} (${year})`,
-    `Productivity Level menghitung jumlah project closed secara otomatis dari sheet "${s1Name}" (Tabel A). Kolom L (Act Performance) ditarik langsung ke dashboard ${scorecardSheetName}.`
+    `Productivity Level menghitung Closed Project otomatis via COUNTIFS dari Sheet "${s1Name}" (Tabel A). Kolom L (Act Performance YTD) ditarik langsung ke ${scorecardSheetName}.`
   );
 
-  // --- Tabel A: Productivity Level ---
-  const prodStartRow = buildTableHeaderBanner(
+  // --- Tabel A: 4a. Productivity Level ---
+  const prodStartRow = buildDetailTableHeader(
     wsS2,
     5,
-    `A. PRODUCTIVITY LEVEL — [ACTUAL CLOSED PROJECT OTOMATIS DARI SHEET ${s1Name.toUpperCase()}]`,
-    'Definisi: Tingkat produktivitas penyelesaian project per bulan (Main & Additional Project). Target standar: minimal 1 closed project/bulan/personil.',
+    'A. PRODUCTIVITY LEVEL',
+    'Definisi: Tingkat produktivitas penyelesaian project per bulan (Main, Additional & Panel MI). Standar: minimal 1 closed project per bulan.',
     [
       'No',
-      'Bulan',
+      'Goals (Section)',
       'Indikator',
       'PIC',
-      'Std / Target\n(Proj/Bln)',
-      'Actual Closed\n(Auto)',
+      'Standard/Target',
+      'Bulan',
+      'Achievement',
       '%-Ach',
       'Indeks',
-      'Achievement\nper bulan',
-      'Keterangan (Main / Additional / Panel MI)',
-      'Act Performance\n(YTD)',
+      'Rata-rata Indeks',
+      'Act Performance',
+      'Keterangan',
     ]
   );
 
@@ -890,90 +950,92 @@ export async function buildImpStaffIPPWorkbook(
     const rowFill = count === 0 ? ROW_CREAM : m % 2 === 1 ? ROW_ZEBRA : ROW_WHITE;
 
     wsS2.getCell(r, 2).value = m + 1;
-    wsS2.getCell(r, 3).value = IPP_MONTHS_ID[m];
-    wsS2.getCell(r, 4).value = 'Jumlah Project Closed per Bulan (Main, Additional & Panel MI)';
+    wsS2.getCell(r, 3).value = 'Productivity Level';
+    wsS2.getCell(r, 4).value = 'Jumlah Closed Project per Bulan (Main, Additional & Panel MI)';
     wsS2.getCell(r, 5).value = shortPicLabel;
     wsS2.getCell(r, 6).value = 1;
-    wsS2.getCell(r, 7).value =
+    wsS2.getCell(r, 7).value = IPP_MONTHS_ID[m];
+    wsS2.getCell(r, 8).value =
       projectSlots.length > 0
         ? {
-            formula: `IF(COUNTIFS('${s1Name}'!$C$${benStartRow}:$C$${benEndRow},C${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>")=0,"",COUNTIFS('${s1Name}'!$C$${benStartRow}:$C$${benEndRow},C${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>"))`,
+            formula: `IF(COUNTIFS('${s1Name}'!$G$${benStartRow}:$G$${benEndRow},G${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>")=0,"",COUNTIFS('${s1Name}'!$G$${benStartRow}:$G$${benEndRow},G${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>"))`,
             result: count > 0 ? count : '',
           }
         : '';
-    wsS2.getCell(r, 8).value = { formula: `IF(G${r}="","",G${r}/F${r})`, result: count > 0 ? count : '' };
-    wsS2.getCell(r, 9).value = {
-      formula: `IF(G${r}="","",IF(G${r}>=F${r},1,0))`,
+    wsS2.getCell(r, 9).value = { formula: `IF(H${r}="","",H${r}/F${r})`, result: count > 0 ? count : '' };
+    wsS2.getCell(r, 10).value = {
+      formula: `IF(H${r}="","",IF(H${r}>=F${r},1,0))`,
       result: mRatio !== null ? mRatio : '',
     };
-    wsS2.getCell(r, 10).value = { formula: `IF(I${r}="","",I${r})`, result: mRatio !== null ? mRatio : '' };
+    wsS2.getCell(r, 11).value = { formula: `IF(J${r}="","",J${r})`, result: mRatio !== null ? mRatio : '' };
     const breakdownText =
       panelMiCount > 0
-        ? `${mainCount} Main, ${addCount} Additional & ${panelMiCount} Panel MI`
+        ? `${mainCount} Main Project, ${addCount} Additional Project & ${panelMiCount} Additional Panel MI`
         : `${mainCount} Main Project & ${addCount} Additional Project`;
-    wsS2.getCell(r, 11).value =
+    wsS2.getCell(r, 13).value =
       count > 0
-        ? `Closed project sebanyak ${count} project, terdiri dari:\n${breakdownText}`
+        ? `Closed project sebanyak ${count} project (${breakdownText})`
         : `Menunggu input closed project ${IPP_MONTHS_ID[m]} ${year}`;
     wsS2.getCell(r, 12).value = {
-      formula: `IF(J${r}="","",AVERAGE($J$${prodStartRow}:J${r}))`,
+      formula: `IF(K${r}="","",AVERAGE($K$${prodStartRow}:K${r}))`,
       result: yRatio !== null ? yRatio : '',
     };
 
-    styleRange(wsS2, r, 2, r, 12, {
+    styleRange(wsS2, r, 2, r, 13, {
       fill: rowFill,
-      font: { size: 9 },
+      font: { size: FONT_DETAIL_SIZE },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', wrapText: true },
     });
     wsS2.getCell(r, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(r, 3).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(r, 5).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(r, 6).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(r, 6).numFmt = '0';
     wsS2.getCell(r, 7).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(r, 7).numFmt = '0';
     wsS2.getCell(r, 8).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(r, 8).numFmt = '0%';
+    wsS2.getCell(r, 8).numFmt = '0';
     wsS2.getCell(r, 9).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(r, 9).numFmt = '0';
+    wsS2.getCell(r, 9).numFmt = '0%';
     wsS2.getCell(r, 10).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(r, 10).numFmt = '0.0%';
-    wsS2.getCell(r, 10).font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
+    wsS2.getCell(r, 10).numFmt = '0';
+    wsS2.getCell(r, 11).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS2.getCell(r, 11).numFmt = '0.0%';
+    wsS2.getCell(r, 11).font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
     wsS2.getCell(r, 12).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(r, 12).numFmt = '0.0%';
     wsS2.getCell(r, 12).fill = fillSolid(yRatio === null ? ROW_CREAM : ROW_GROUP);
-    wsS2.getCell(r, 12).font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
-    wsS2.getRow(r).height = count > 0 ? 36 : 24;
+    wsS2.getCell(r, 12).font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
+    wsS2.getRow(r).height = count > 0 ? 40 : 28;
     refProd[m] = `'${s2Name}'!L${r}`;
   }
 
   let s2Row = prodStartRow + 12;
-  wsS2.mergeCells(s2Row, 2, s2Row, 12);
+  wsS2.mergeCells(s2Row, 2, s2Row, 13);
   wsS2.getCell(s2Row, 2).value =
-    'Keterangan: Standar/Target 1 = Tersedia minimal 1 Closed Project/bulan; 0 = Tidak tersedia. Kolom G terhitung otomatis dari Sheet 1 Tabel A.';
-  styleRange(wsS2, s2Row, 2, s2Row, 12, { font: { size: 8, italic: true, color: { argb: TEXT_MUTED } } });
-  wsS2.getRow(s2Row).height = 18;
+    'Keterangan: Standar/Target 1 = Minimal 1 Closed Project/bulan; 0 = Tidak tersedia. Kolom H terhitung otomatis via COUNTIFS dari Sheet 1 Tabel A.';
+  styleRange(wsS2, s2Row, 2, s2Row, 13, { font: { size: 10, italic: true, color: { argb: TEXT_MUTED } } }, 10);
+  wsS2.getRow(s2Row).height = 20;
   s2Row += 2;
 
-  // --- Tabel B: Improvement Level (Kaizen) ---
-  const kzStartRow = buildTableHeaderBanner(
+  // --- Tabel B: 4b. Improvement Level (Kaizen) ---
+  const kzStartRow = buildDetailTableHeader(
     wsS2,
     s2Row,
-    'B. IMPROVEMENT LEVEL (KAIZEN) — [EVIDENCE TERLAMPIR DI SHEET "Improvement"]',
-    'Definisi: Praktek-praktek improvement/Kaizen atau pengembangan kompetensi yang dijalankan tiap bulan. Target standar: minimal 1 Kaizen/bulan/personil.',
+    'B. IMPROVEMENT LEVEL (KAIZEN)',
+    'Definisi: Improvement/Kaizen atau peningkatan kompetensi per bulan. Standar: 1 Kaizen per bulan. Detail evidence terlampir di sheet "Improvement".',
     [
       'No',
-      'Bulan',
-      'Judul / Uraian Improvement (Kaizen)',
+      'Goals (Section)',
+      'Indikator',
       'PIC',
-      'Std / Target\n(Kaizen/Bln)',
-      'Actual',
+      'Standard/Target',
+      'Bulan',
+      'Achievement',
       '%-Ach',
       'Indeks',
-      'Achievement\nper bulan',
+      'Rata-rata Indeks',
+      'Act Performance',
       'Keterangan',
-      'Act Performance\n(YTD)',
     ]
   );
 
@@ -988,79 +1050,81 @@ export async function buildImpStaffIPPWorkbook(
     const rowFill = !hasKz ? ROW_CREAM : m % 2 === 1 ? ROW_ZEBRA : ROW_WHITE;
 
     wsS2.getCell(r, 2).value = m + 1;
-    wsS2.getCell(r, 3).value = IPP_MONTHS_ID[m];
+    wsS2.getCell(r, 3).value = 'Improvement Level (Kaizen)';
     wsS2.getCell(r, 4).value = validKz.map((k) => k.desc.trim()).join('\n');
     wsS2.getCell(r, 5).value = shortPicLabel;
     wsS2.getCell(r, 6).value = 1;
-    wsS2.getCell(r, 7).value = hasKz ? validKz.length : '';
-    wsS2.getCell(r, 8).value = { formula: `IF(G${r}="","",G${r}/F${r})`, result: hasKz ? validKz.length : '' };
-    wsS2.getCell(r, 9).value = {
-      formula: `IF(G${r}="","",IF(G${r}>=F${r},1,0))`,
+    wsS2.getCell(r, 7).value = IPP_MONTHS_ID[m];
+    wsS2.getCell(r, 8).value = hasKz ? validKz.length : '';
+    wsS2.getCell(r, 9).value = { formula: `IF(H${r}="","",H${r}/F${r})`, result: hasKz ? validKz.length : '' };
+    wsS2.getCell(r, 10).value = {
+      formula: `IF(H${r}="","",IF(H${r}>=F${r},1,0))`,
       result: mRatio !== null ? mRatio : '',
     };
-    wsS2.getCell(r, 10).value = { formula: `IF(I${r}="","",I${r})`, result: mRatio !== null ? mRatio : '' };
-    wsS2.getCell(r, 11).value = hasKz
-      ? validKz[0].impact?.trim() || 'Completed (Evidence terlampir)'
-      : '';
+    wsS2.getCell(r, 11).value = { formula: `IF(J${r}="","",J${r})`, result: mRatio !== null ? mRatio : '' };
     wsS2.getCell(r, 12).value = {
-      formula: `IF(J${r}="","",AVERAGE($J$${kzStartRow}:J${r}))`,
+      formula: `IF(K${r}="","",AVERAGE($K$${kzStartRow}:K${r}))`,
       result: yRatio !== null ? yRatio : '',
     };
+    wsS2.getCell(r, 13).value = hasKz
+      ? validKz[0].impact?.trim() || 'Completed (Evidence terlampir)'
+      : '';
 
-    styleRange(wsS2, r, 2, r, 12, {
+    styleRange(wsS2, r, 2, r, 13, {
       fill: rowFill,
-      font: { size: 9 },
+      font: { size: FONT_DETAIL_SIZE },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', wrapText: true },
     });
     wsS2.getCell(r, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(r, 3).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(r, 5).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(r, 6).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(r, 6).numFmt = '0';
     wsS2.getCell(r, 7).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(r, 7).numFmt = '0';
     wsS2.getCell(r, 8).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(r, 8).numFmt = '0%';
+    wsS2.getCell(r, 8).numFmt = '0';
     wsS2.getCell(r, 9).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(r, 9).numFmt = '0';
+    wsS2.getCell(r, 9).numFmt = '0%';
     wsS2.getCell(r, 10).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(r, 10).numFmt = '0.0%';
-    wsS2.getCell(r, 10).font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
+    wsS2.getCell(r, 10).numFmt = '0';
+    wsS2.getCell(r, 11).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS2.getCell(r, 11).numFmt = '0.0%';
+    wsS2.getCell(r, 11).font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
     wsS2.getCell(r, 12).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(r, 12).numFmt = '0.0%';
     wsS2.getCell(r, 12).fill = fillSolid(yRatio === null ? ROW_CREAM : ROW_GROUP);
-    wsS2.getCell(r, 12).font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
-    wsS2.getRow(r).height = hasKz ? 34 : 21;
+    wsS2.getCell(r, 12).font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
+    wsS2.getRow(r).height = hasKz ? 40 : 26;
     refImp[m] = `'${s2Name}'!L${r}`;
   }
 
   s2Row = kzStartRow + 12;
-  wsS2.mergeCells(s2Row, 2, s2Row, 12);
+  wsS2.mergeCells(s2Row, 2, s2Row, 13);
   wsS2.getCell(s2Row, 2).value =
-    'Keterangan: Standar/Target 1 = Tersedia minimal 1 Kaizen/bulan; 0 = Tidak tersedia. Detail uraian tersimpan utuh di sheet "Improvement".';
-  styleRange(wsS2, s2Row, 2, s2Row, 12, { font: { size: 8, italic: true, color: { argb: TEXT_MUTED } } });
-  wsS2.getRow(s2Row).height = 18;
+    'Keterangan: Standar/Target 1 = Tersedia minimal 1 Kaizen/bulan; 0 = Tidak tersedia. Detail uraian tersimpan di sheet "Improvement".';
+  styleRange(wsS2, s2Row, 2, s2Row, 13, { font: { size: 10, italic: true, color: { argb: TEXT_MUTED } } }, 10);
+  wsS2.getRow(s2Row).height = 20;
   s2Row += 2;
 
-  // --- Tabel C: SLA ---
-  const slaStartRow = buildTableHeaderBanner(
+  // --- Tabel C: 4c. SLA ---
+  const slaStartRow = buildDetailTableHeader(
     wsS2,
     s2Row,
     'C. SERVICE LEVEL AGREEMENT (SLA)',
-    'Definisi: Project singkat atau kegiatan support ke departemen terkait/tim lain. Target standar: minimal 1 SLA/bulan/personil.',
+    'Definisi: Kegiatan support / koordinasi ke departemen terkait/tim lain. Standar: minimal 1 SLA per bulan.',
     [
       'No',
-      'Bulan',
-      'Uraian Kegiatan SLA / Support',
+      'Goals (Section)',
+      'Indikator',
       'PIC',
-      'Std / Target\n(SLA/Bln)',
-      'Status',
-      '%-Ach\n(Item)',
-      'Indeks\n(Item)',
-      'Achievement\nper bulan',
+      'Standard/Target',
+      'Bulan',
+      'Achievement',
+      '%-Ach',
+      'Indeks',
+      'Rata-rata Indeks',
+      'Act Performance',
       'Keterangan',
-      'Act Performance\n(YTD)',
     ]
   );
 
@@ -1077,39 +1141,40 @@ export async function buildImpStaffIPPWorkbook(
     const rowFill = isEmpty ? ROW_CREAM : slot.seqNo % 2 === 0 ? ROW_ZEBRA : ROW_WHITE;
 
     wsS2.getCell(s2Row, 2).value = slot.seqNo;
-    wsS2.getCell(s2Row, 3).value = slot.monthNameId;
+    wsS2.getCell(s2Row, 3).value = 'SLA';
     wsS2.getCell(s2Row, 4).value = slot.entry ? slot.entry.desc.trim() : '';
     wsS2.getCell(s2Row, 5).value = shortPicLabel;
     wsS2.getCell(s2Row, 6).value = 1;
-    wsS2.getCell(s2Row, 7).value = slot.entry ? 'Completed' : '';
-    wsS2.getCell(s2Row, 8).value = {
+    wsS2.getCell(s2Row, 7).value = slot.monthNameId;
+    wsS2.getCell(s2Row, 8).value = slot.entry ? 'Completed' : '';
+    wsS2.getCell(s2Row, 9).value = {
       formula: `IF(D${s2Row}="","",1)`,
       result: slot.entry ? 1 : '',
     };
-    wsS2.getCell(s2Row, 9).value = {
-      formula: `IF(D${s2Row}="","",IF(H${s2Row}>=1,1,0))`,
+    wsS2.getCell(s2Row, 10).value = {
+      formula: `IF(D${s2Row}="","",IF(I${s2Row}>=1,1,0))`,
       result: slot.entry ? 1 : '',
     };
-    wsS2.getCell(s2Row, 11).value = slot.entry ? 'Completed' : '';
+    wsS2.getCell(s2Row, 13).value = slot.entry ? 'Completed' : '';
 
-    styleRange(wsS2, s2Row, 2, s2Row, 12, {
+    styleRange(wsS2, s2Row, 2, s2Row, 13, {
       fill: rowFill,
-      font: { size: 9 },
+      font: { size: FONT_DETAIL_SIZE },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', wrapText: true },
     });
     wsS2.getCell(s2Row, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(s2Row, 3).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(s2Row, 5).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(s2Row, 6).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(s2Row, 6).numFmt = '0';
     wsS2.getCell(s2Row, 7).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS2.getCell(s2Row, 8).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(s2Row, 8).numFmt = '0%';
     wsS2.getCell(s2Row, 9).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS2.getCell(s2Row, 9).numFmt = '0';
-    wsS2.getRow(s2Row).height = isEmpty ? 21 : 32;
-    wsS2.getCell(s2Row, 3).dataValidation = {
+    wsS2.getCell(s2Row, 9).numFmt = '0%';
+    wsS2.getCell(s2Row, 10).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS2.getCell(s2Row, 10).numFmt = '0';
+    wsS2.getRow(s2Row).height = isEmpty ? 24 : 38;
+    wsS2.getCell(s2Row, 7).dataValidation = {
       type: 'list',
       allowBlank: true,
       formulae: [MONTH_DROPDOWN_LIST],
@@ -1124,74 +1189,61 @@ export async function buildImpStaffIPPWorkbook(
     const mRatio = metric.monthlyPct !== null ? metric.monthlyPct / 100 : null;
     const yRatio = metric.actualPct !== null ? metric.actualPct / 100 : null;
     if (end > start) {
-      wsS2.mergeCells(start, 10, end, 10);
+      wsS2.mergeCells(start, 11, end, 11);
       wsS2.mergeCells(start, 12, end, 12);
     }
-    const jCell = wsS2.getCell(start, 10);
-    jCell.value = {
-      formula: `IF(COUNT(I${start}:I${end})=0,"",IF(SUM(I${start}:I${end})>=1,1,0))`,
+    const kCell = wsS2.getCell(start, 11);
+    kCell.value = {
+      formula: `IF(COUNT(J${start}:J${end})=0,"",IF(SUM(J${start}:J${end})>=1,1,0))`,
       result: mRatio !== null ? mRatio : '',
     };
-    jCell.alignment = { vertical: 'middle', horizontal: 'center' };
-    jCell.numFmt = '0.0%';
-    jCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
-    jCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
+    kCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    kCell.numFmt = '0.0%';
+    kCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
+    kCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
 
     const lCell = wsS2.getCell(start, 12);
     lCell.value = {
-      formula: `IF(J${start}="","",AVERAGE($J$${slaStartRow}:J${start}))`,
+      formula: `IF(K${start}="","",AVERAGE($K$${slaStartRow}:K${start}))`,
       result: yRatio !== null ? yRatio : '',
     };
     lCell.alignment = { vertical: 'middle', horizontal: 'center' };
     lCell.numFmt = '0.0%';
-    lCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
+    lCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
     lCell.fill = fillSolid(yRatio === null ? ROW_CREAM : ROW_GROUP);
     refSla[m] = `'${s2Name}'!L${start}`;
   }
 
   // =========================================================================
-  // SHEET 4: 3. Maintaining PPRI System Std.
+  // SHEET 4: 3. Maintaining PPRI System Std. (12 columns B..M per Lampiran B)
   // =========================================================================
-  wsS3.columns = [
-    { width: 2.5 },
-    { width: 5.5 },
-    { width: 13.5 },
-    { width: 46 },
-    { width: 9 },
-    { width: 14 },
-    { width: 14 },
-    { width: 10 },
-    { width: 8.5 },
-    { width: 13 },
-    { width: 38 },
-    { width: 14 },
-  ];
+  wsS3.columns = DETAIL_COL_WIDTHS;
   buildSheetBanner(
     wsS3,
     `3. MAINTAINING "PRODUCT & PROCESS RESEARCH IMPROVEMENT SYSTEM" STANDARD — ${displayName.toUpperCase()} (${year})`,
-    `Nama project & bulan pada Sistem Compliance (A) dan Timeline Accuracy (B1) ditarik otomatis dari Sheet 1. Kolom L (Act Performance) ditarik langsung ke dashboard ${scorecardSheetName}. April masuk Q2 pada Audit Dokumentasi.`
+    `Nama project & bulan pada Sistem Compliance (A) dan Timeline Accuracy (B1) ditarik otomatis dari Sheet 1. Kolom L (Act Performance YTD) ditarik langsung ke ${scorecardSheetName}.`
   );
 
-  // --- Tabel A: Sistem Compliance ---
-  const compStartRow = buildTableHeaderBanner(
+  // --- Tabel A: 5a. Sistem Compliance ---
+  const compStartRow = buildDetailTableHeader(
     wsS3,
     5,
-    `A. SISTEM COMPLIANCE — [NAMA PROJECT & BULAN OTOMATIS DARI SHEET ${s1Name.toUpperCase()}]`,
-    'Definisi: Kepatuhan terhadap tahapan SOP PPRI. Indeks = 1 jika Tanggal Actual ≤ Target; 0 jika terlambat. Kolom J = rata-rata bulanan (baris header project pertama tiap bulan), Kolom L = Act Performance YTD (month-weighted).',
+    'A. SISTEM COMPLIANCE',
+    'Definisi: Kepatuhan terhadap 12 tahapan SOP PPRI (a–l). Indeks = 1 jika Aktual ≤ Target; 0 jika terlambat. Kolom K = rata-rata indeks semua tahapan bulan itu; Kolom L = Act Performance (YTD).',
     [
       'No',
-      'Bulan\n(Auto)',
-      'Nama Project / Tahapan SOP',
+      'Goals (Section)',
+      'Indikator',
       'PIC',
-      'Target\n(Tgl SOP)',
-      'Actual\n(Tgl Pelaks.)',
+      'Standard/Target',
+      'Bulan',
+      'Achievement',
       '%-Ach',
-      'Indeks\n(Step)',
-      'Achievement\nper bulan',
-      'Keterangan / Rata-rata Proj',
-      'Act Performance\n(YTD)',
-    ],
-    TEAL_BANNER
+      'Indeks',
+      'Rata-rata Indeks',
+      'Act Performance',
+      'Keterangan',
+    ]
   );
 
   let s3Row = compStartRow;
@@ -1229,10 +1281,7 @@ export async function buildImpStaffIPPWorkbook(
       formula: `IF('${s1Name}'!D${src}="","",'${s1Name}'!B${src})`,
       result: slot.resolved ? slot.seqNo : '',
     };
-    wsS3.getCell(hdrRow, 3).value = {
-      formula: `IF('${s1Name}'!D${src}="","",'${s1Name}'!C${src})`,
-      result: slot.resolved ? slot.monthNameId : '',
-    };
+    wsS3.getCell(hdrRow, 3).value = 'Sistem Compliance';
     wsS3.getCell(hdrRow, 4).value = {
       formula: `IF('${s1Name}'!D${src}="","",'${s1Name}'!D${src})`,
       result: slot.resolved ? slot.resolved.project.namaProject : '',
@@ -1241,66 +1290,70 @@ export async function buildImpStaffIPPWorkbook(
       formula: `IF('${s1Name}'!D${src}="","",'${s1Name}'!E${src})`,
       result: slot.resolved ? shortPicLabel : '',
     };
-    wsS3.getCell(hdrRow, 11).value = {
-      formula: `IF(COUNT(I${firstStepRow}:I${lastStepRow})=0,"","Rata-rata project: "&TEXT(AVERAGE(I${firstStepRow}:I${lastStepRow}),"0.0%"))`,
-      result: projAvg !== null ? `Rata-rata project: ${(projAvg * 100).toFixed(1)}%` : '',
+    wsS3.getCell(hdrRow, 7).value = {
+      formula: `IF('${s1Name}'!D${src}="","",'${s1Name}'!G${src})`,
+      result: slot.resolved ? slot.monthNameId : '',
+    };
+    wsS3.getCell(hdrRow, 13).value = {
+      formula: `IF(COUNT(J${firstStepRow}:J${lastStepRow})=0,"","Compliance: "&TEXT(AVERAGE(J${firstStepRow}:J${lastStepRow}),"0%"))`,
+      result: projAvg !== null ? `Compliance: ${Math.round(projAvg * 100)}%` : '',
     };
 
-    styleRange(wsS3, hdrRow, 2, hdrRow, 12, {
+    styleRange(wsS3, hdrRow, 2, hdrRow, 13, {
       fill: isEmpty ? ROW_CREAM : ROW_PROJ_HDR,
-      font: { size: 9, bold: true },
+      font: { size: FONT_DETAIL_SIZE, bold: true },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', wrapText: true },
     });
     wsS3.getCell(hdrRow, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(hdrRow, 3).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(hdrRow, 5).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(hdrRow, 11).font = { name: FONT_NAME, size: 8, italic: true, color: { argb: TEXT_MUTED } };
-    wsS3.getRow(hdrRow).height = isEmpty ? 21 : 34;
+    wsS3.getCell(hdrRow, 7).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS3.getCell(hdrRow, 13).font = { name: FONT_NAME, size: 11, italic: true, color: { argb: TEXT_MUTED } };
+    wsS3.getRow(hdrRow).height = isEmpty ? 24 : 38;
 
     IMP_COMPLIANCE_STAGES.forEach((stDef, idx) => {
       const r = firstStepRow + idx;
       const check = stageMap.get(stDef.letter);
-      wsS3.getCell(r, 3).value = {
-        formula: `IF(I${r}="","",C$${hdrRow})`,
-        result: check ? slot.monthNameId : '',
-      };
       wsS3.getCell(r, 4).value = stDef.label;
       wsS3.getCell(r, 6).value = check ? isoToExcelDate(check.targetDate) : '';
-      wsS3.getCell(r, 7).value = check ? isoToExcelDate(check.actualDate) : '';
-      wsS3.getCell(r, 8).value = {
-        formula: `IF(OR(F${r}="",G${r}=""),"",IF(G${r}<=F${r},1,0))`,
+      wsS3.getCell(r, 7).value = {
+        formula: `IF(J${r}="","",G$${hdrRow})`,
+        result: check ? slot.monthNameId : '',
+      };
+      wsS3.getCell(r, 8).value = check ? isoToExcelDate(check.actualDate) : '';
+      wsS3.getCell(r, 9).value = {
+        formula: `IF(OR(F${r}="",H${r}=""),"",IF(H${r}<=F${r},1,0))`,
         result: check ? check.index : '',
       };
-      wsS3.getCell(r, 9).value = {
-        formula: `IF(H${r}="","",H${r})`,
+      wsS3.getCell(r, 10).value = {
+        formula: `IF(I${r}="","",I${r})`,
         result: check ? check.index : '',
       };
 
-      styleRange(wsS3, r, 2, r, 12, {
+      styleRange(wsS3, r, 2, r, 13, {
         fill: isEmpty ? ROW_CREAM : ROW_WHITE,
         font: {
-          size: 9,
+          size: 11,
           color: { argb: check ? TEXT_DARK : TEXT_MUTED },
         },
         border: THIN_BORDER,
         alignment: { vertical: 'middle' },
-      });
-      wsS3.getCell(r, 3).alignment = { vertical: 'middle', horizontal: 'center' };
-      wsS3.getCell(r, 3).font = { name: FONT_NAME, size: 8, italic: true, color: { argb: TEXT_MUTED } };
+      }, 11);
       wsS3.getCell(r, 6).alignment = { vertical: 'middle', horizontal: 'center' };
-      wsS3.getCell(r, 6).numFmt = 'dd-mmm-yyyy';
+      wsS3.getCell(r, 6).numFmt = 'yyyy-mm-dd';
       wsS3.getCell(r, 7).alignment = { vertical: 'middle', horizontal: 'center' };
-      wsS3.getCell(r, 7).numFmt = 'dd-mmm-yyyy';
+      wsS3.getCell(r, 7).font = { name: FONT_NAME, size: 10, italic: true, color: { argb: TEXT_MUTED } };
       wsS3.getCell(r, 8).alignment = { vertical: 'middle', horizontal: 'center' };
-      wsS3.getCell(r, 8).numFmt = '0%';
+      wsS3.getCell(r, 8).numFmt = 'yyyy-mm-dd';
       wsS3.getCell(r, 9).alignment = { vertical: 'middle', horizontal: 'center' };
-      wsS3.getCell(r, 9).numFmt = '0';
+      wsS3.getCell(r, 9).numFmt = '0%';
+      wsS3.getCell(r, 10).alignment = { vertical: 'middle', horizontal: 'center' };
+      wsS3.getCell(r, 10).numFmt = '0';
       if (check && check.index === 0) {
-        wsS3.getCell(r, 7).fill = fillSolid(ROW_AMBER_SOFT);
-        wsS3.getCell(r, 8).font = { name: FONT_NAME, size: 9, bold: true, color: { argb: TEXT_RED } };
+        wsS3.getCell(r, 8).fill = fillSolid(ROW_AMBER_SOFT);
+        wsS3.getCell(r, 9).font = { name: FONT_NAME, size: 11, bold: true, color: { argb: TEXT_RED } };
       }
-      wsS3.getRow(r).height = 18;
+      wsS3.getRow(r).height = 20;
     });
 
     s3Row = lastStepRow + 1;
@@ -1313,55 +1366,55 @@ export async function buildImpStaffIPPWorkbook(
     const mRatio = metric.monthlyPct !== null ? metric.monthlyPct / 100 : null;
     const yRatio = metric.actualPct !== null ? metric.actualPct / 100 : null;
 
-    const jCell = wsS3.getCell(firstHeaderRow, 10);
-    jCell.value = {
-      formula: `IF(COUNT(I${firstHeaderRow}:I${lastStepRow})=0,"",AVERAGE(I${firstHeaderRow}:I${lastStepRow}))`,
+    const kCell = wsS3.getCell(firstHeaderRow, 11);
+    kCell.value = {
+      formula: `IF(COUNT(J${firstHeaderRow}:J${lastStepRow})=0,"",AVERAGE(J${firstHeaderRow}:J${lastStepRow}))`,
       result: mRatio !== null ? mRatio : '',
     };
-    jCell.alignment = { vertical: 'middle', horizontal: 'center' };
-    jCell.numFmt = '0.0%';
-    jCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_SECTION);
-    jCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
+    kCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    kCell.numFmt = '0.0%';
+    kCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_SECTION);
+    kCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
 
     const lCell = wsS3.getCell(firstHeaderRow, 12);
     lCell.value = {
-      formula: `IF(J${firstHeaderRow}="","",AVERAGE($J$${compStartRow}:J${firstHeaderRow}))`,
+      formula: `IF(K${firstHeaderRow}="","",AVERAGE($K$${compStartRow}:K${firstHeaderRow}))`,
       result: yRatio !== null ? yRatio : '',
     };
     lCell.alignment = { vertical: 'middle', horizontal: 'center' };
     lCell.numFmt = '0.0%';
     lCell.fill = fillSolid(yRatio === null ? ROW_CREAM : ROW_GROUP);
-    lCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
+    lCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
     refComp[m] = `'${s3Name}'!L${firstHeaderRow}`;
   }
 
-  wsS3.mergeCells(s3Row, 2, s3Row, 12);
+  wsS3.mergeCells(s3Row, 2, s3Row, 13);
   wsS3.getCell(s3Row, 2).value =
-    'Keterangan: Standar/Target 1 = Tanggal Actual ≤ Target SOP; 0 = Terlambat.';
-  styleRange(wsS3, s3Row, 2, s3Row, 12, { font: { size: 8, italic: true, color: { argb: TEXT_MUTED } } });
-  wsS3.getRow(s3Row).height = 18;
+    'Keterangan: Standar/Target 1 = Tanggal Aktual ≤ Target SOP; 0 = Terlambat. Tahapan kosong tidak dihitung.';
+  styleRange(wsS3, s3Row, 2, s3Row, 13, { font: { size: 10, italic: true, color: { argb: TEXT_MUTED } } }, 10);
+  wsS3.getRow(s3Row).height = 20;
   s3Row += 2;
 
-  // --- Tabel B1: Timeline Accuracy ---
-  const tlStartRow = buildTableHeaderBanner(
+  // --- Tabel B1: 5b. Timeline Accuracy ---
+  const tlStartRow = buildDetailTableHeader(
     wsS3,
     s3Row,
-    'B1. BASIC PRINCIPLE OPERATIONAL COMPLIANCE — TIMELINE ACCURACY — [AUTO DARI SHEET 1]',
-    'Definisi: Tingkat kesesuaian waktu penyelesaian project terhadap target rencana. Indeks = 1 jika Tanggal Actual ≤ Target; 0 jika terlambat karena missed proses internal PR.',
+    'B1. BASIC PRINCIPLE OPERATIONAL COMPLIANCE — TIMELINE ACCURACY',
+    'Definisi: Kesesuaian tanggal selesai project terhadap target rencana. Indeks = 1 jika Aktual Selesai ≤ Target Selesai; 0 jika terlambat.',
     [
       'No',
-      'Bulan\n(Auto)',
-      'Nama Project / Indikator\n(Auto dari Sheet 1)',
-      'PIC\n(Auto)',
-      'Target\n(Tgl Selesai)',
-      'Actual\n(Tgl Selesai)',
+      'Goals (Section)',
+      'Indikator',
+      'PIC',
+      'Standard/Target',
+      'Bulan',
+      'Achievement',
       '%-Ach',
       'Indeks',
-      'Achievement\nper bulan',
-      'Keterangan (Selisih Hari)',
-      'Act Performance\n(YTD)',
-    ],
-    TEAL_BANNER
+      'Rata-rata Indeks',
+      'Act Performance',
+      'Keterangan',
+    ]
   );
 
   s3Row = tlStartRow;
@@ -1382,10 +1435,7 @@ export async function buildImpStaffIPPWorkbook(
       formula: `IF('${s1Name}'!D${src}="","",'${s1Name}'!B${src})`,
       result: slot.resolved ? slot.seqNo : '',
     };
-    wsS3.getCell(s3Row, 3).value = {
-      formula: `IF('${s1Name}'!D${src}="","",'${s1Name}'!C${src})`,
-      result: slot.resolved ? slot.monthNameId : '',
-    };
+    wsS3.getCell(s3Row, 3).value = 'Timeline Accuracy';
     wsS3.getCell(s3Row, 4).value = {
       formula: `IF('${s1Name}'!D${src}="","",'${s1Name}'!D${src})`,
       result: slot.resolved ? slot.resolved.project.namaProject : '',
@@ -1395,17 +1445,21 @@ export async function buildImpStaffIPPWorkbook(
       result: slot.resolved ? shortPicLabel : '',
     };
     wsS3.getCell(s3Row, 6).value = slot.resolved?.targetEndDate ? isoToExcelDate(slot.resolved.targetEndDate) : '';
-    wsS3.getCell(s3Row, 7).value = slot.resolved?.actualEndDate ? isoToExcelDate(slot.resolved.actualEndDate) : '';
-    wsS3.getCell(s3Row, 8).value = {
-      formula: `IF(OR(F${s3Row}="",G${s3Row}=""),"",IF(G${s3Row}<=F${s3Row},1,0))`,
-      result: slot.resolved?.targetEndDate && slot.resolved?.actualEndDate && tlIdx !== null ? tlIdx : '',
+    wsS3.getCell(s3Row, 7).value = {
+      formula: `IF('${s1Name}'!D${src}="","",'${s1Name}'!G${src})`,
+      result: slot.resolved ? slot.monthNameId : '',
     };
+    wsS3.getCell(s3Row, 8).value = slot.resolved?.actualEndDate ? isoToExcelDate(slot.resolved.actualEndDate) : '';
     wsS3.getCell(s3Row, 9).value = {
-      formula: `IF(H${s3Row}="","",H${s3Row})`,
+      formula: `IF(OR(F${s3Row}="",H${s3Row}=""),"",IF(H${s3Row}<=F${s3Row},1,0))`,
       result: slot.resolved?.targetEndDate && slot.resolved?.actualEndDate && tlIdx !== null ? tlIdx : '',
     };
-    wsS3.getCell(s3Row, 11).value = {
-      formula: `IF(OR(F${s3Row}="",G${s3Row}=""),"",IF(G${s3Row}<F${s3Row},"Lebih cepat "&(F${s3Row}-G${s3Row})&" hari",IF(G${s3Row}=F${s3Row},"Tepat waktu","Terlambat "&(G${s3Row}-F${s3Row})&" hari")))`,
+    wsS3.getCell(s3Row, 10).value = {
+      formula: `IF(I${s3Row}="","",I${s3Row})`,
+      result: slot.resolved?.targetEndDate && slot.resolved?.actualEndDate && tlIdx !== null ? tlIdx : '',
+    };
+    wsS3.getCell(s3Row, 13).value = {
+      formula: `IF(OR(F${s3Row}="",H${s3Row}=""),"",IF(H${s3Row}<F${s3Row},"Lebih cepat "&(F${s3Row}-H${s3Row})&" hari",IF(H${s3Row}=F${s3Row},"Tepat waktu","Terlambat "&(H${s3Row}-F${s3Row})&" hari")))`,
       result:
         slot.resolved?.targetEndDate && slot.resolved?.actualEndDate
           ? slot.resolved.actualEndDate < slot.resolved.targetEndDate
@@ -1416,24 +1470,24 @@ export async function buildImpStaffIPPWorkbook(
           : '',
     };
 
-    styleRange(wsS3, s3Row, 2, s3Row, 12, {
+    styleRange(wsS3, s3Row, 2, s3Row, 13, {
       fill: rowFill,
-      font: { size: 9 },
+      font: { size: FONT_DETAIL_SIZE },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', wrapText: true },
     });
     wsS3.getCell(s3Row, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(s3Row, 3).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(s3Row, 5).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(s3Row, 6).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(s3Row, 6).numFmt = 'dd-mmm-yyyy';
+    wsS3.getCell(s3Row, 6).numFmt = 'yyyy-mm-dd';
     wsS3.getCell(s3Row, 7).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(s3Row, 7).numFmt = 'dd-mmm-yyyy';
     wsS3.getCell(s3Row, 8).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(s3Row, 8).numFmt = '0%';
+    wsS3.getCell(s3Row, 8).numFmt = 'yyyy-mm-dd';
     wsS3.getCell(s3Row, 9).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(s3Row, 9).numFmt = '0';
-    wsS3.getRow(s3Row).height = isEmpty ? 21 : 34;
+    wsS3.getCell(s3Row, 9).numFmt = '0%';
+    wsS3.getCell(s3Row, 10).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS3.getCell(s3Row, 10).numFmt = '0';
+    wsS3.getRow(s3Row).height = isEmpty ? 24 : 40;
     s3Row++;
   });
 
@@ -1444,58 +1498,58 @@ export async function buildImpStaffIPPWorkbook(
     const mRatio = metric.monthlyPct !== null ? metric.monthlyPct / 100 : null;
     const yRatio = metric.actualPct !== null ? metric.actualPct / 100 : null;
     if (end > start) {
-      wsS3.mergeCells(start, 10, end, 10);
+      wsS3.mergeCells(start, 11, end, 11);
       wsS3.mergeCells(start, 12, end, 12);
     }
-    const jCell = wsS3.getCell(start, 10);
-    jCell.value = {
-      formula: `IF(COUNT(I${start}:I${end})=0,"",AVERAGE(I${start}:I${end}))`,
+    const kCell = wsS3.getCell(start, 11);
+    kCell.value = {
+      formula: `IF(COUNT(J${start}:J${end})=0,"",AVERAGE(J${start}:J${end}))`,
       result: mRatio !== null ? mRatio : '',
     };
-    jCell.alignment = { vertical: 'middle', horizontal: 'center' };
-    jCell.numFmt = '0.0%';
-    jCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
-    jCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
+    kCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    kCell.numFmt = '0.0%';
+    kCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
+    kCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
 
     const lCell = wsS3.getCell(start, 12);
     lCell.value = {
-      formula: `IF(J${start}="","",AVERAGE($J$${tlStartRow}:J${start}))`,
+      formula: `IF(K${start}="","",AVERAGE($K$${tlStartRow}:K${start}))`,
       result: yRatio !== null ? yRatio : '',
     };
     lCell.alignment = { vertical: 'middle', horizontal: 'center' };
     lCell.numFmt = '0.0%';
     lCell.fill = fillSolid(yRatio === null ? ROW_CREAM : ROW_GROUP);
-    lCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
+    lCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
     refTimeline[m] = `'${s3Name}'!L${start}`;
   }
 
-  wsS3.mergeCells(s3Row, 2, s3Row, 12);
+  wsS3.mergeCells(s3Row, 2, s3Row, 13);
   wsS3.getCell(s3Row, 2).value =
-    'Keterangan: Kolom K menghitung otomatis selisih hari selesai terhadap target rencana.';
-  styleRange(wsS3, s3Row, 2, s3Row, 12, { font: { size: 8, italic: true, color: { argb: TEXT_MUTED } } });
-  wsS3.getRow(s3Row).height = 18;
+    'Keterangan: Kolom M menghitung otomatis selisih hari selesai terhadap target rencana.';
+  styleRange(wsS3, s3Row, 2, s3Row, 13, { font: { size: 10, italic: true, color: { argb: TEXT_MUTED } } }, 10);
+  wsS3.getRow(s3Row).height = 20;
   s3Row += 2;
 
-  // --- Tabel B2: Report Accuracy ---
-  const repStartRow = buildTableHeaderBanner(
+  // --- Tabel B2: 5c. Report Accuracy ---
+  const repStartRow = buildDetailTableHeader(
     wsS3,
     s3Row,
     'B2. BASIC PRINCIPLE OPERATIONAL COMPLIANCE — REPORT ACCURACY',
-    'Definisi: Tingkat akurasi laporan teknis (LHP, Summary Report Panel, Form Lab Trial, Surat Informasi, dll). Standar: ≤ 2x revisi (Indeks = 1); > 2x revisi (Indeks = 0).',
+    'Definisi: Akurasi laporan teknis (LHP, Summary Report Panel, Form Lab Trial, Surat Informasi, dll). Standar: revisi ≤ 2 (Indeks = 1); > 2 (Indeks = 0).',
     [
       'No',
-      'Bulan',
-      'Nama Dokumen / Laporan',
+      'Goals (Section)',
+      'Indikator',
       'PIC',
-      'Standard /\nTarget',
-      'Jml Revisi\n(Actual)',
+      'Standard/Target',
+      'Bulan',
+      'Achievement',
       '%-Ach',
       'Indeks',
-      'Achievement\nper bulan',
-      'Status / Keterangan',
-      'Act Performance\n(YTD)',
-    ],
-    TEAL_BANNER
+      'Rata-rata Indeks',
+      'Act Performance',
+      'Keterangan',
+    ]
   );
 
   s3Row = repStartRow;
@@ -1513,42 +1567,43 @@ export async function buildImpStaffIPPWorkbook(
     const passIdx = rev !== null ? (rev <= 2 ? 1 : 0) : null;
 
     wsS3.getCell(s3Row, 2).value = slot.seqNo;
-    wsS3.getCell(s3Row, 3).value = slot.monthNameId;
+    wsS3.getCell(s3Row, 3).value = 'Report Accuracy';
     wsS3.getCell(s3Row, 4).value = slot.entry ? slot.entry.documentName : '';
     wsS3.getCell(s3Row, 5).value = shortPicLabel;
     wsS3.getCell(s3Row, 6).value = '≤ 2x revisi';
-    wsS3.getCell(s3Row, 7).value = rev !== null ? rev : '';
-    wsS3.getCell(s3Row, 8).value = {
-      formula: `IF(G${s3Row}="","",IF(G${s3Row}<=2,1,0))`,
-      result: passIdx !== null ? passIdx : '',
-    };
+    wsS3.getCell(s3Row, 7).value = slot.monthNameId;
+    wsS3.getCell(s3Row, 8).value = rev !== null ? rev : '';
     wsS3.getCell(s3Row, 9).value = {
-      formula: `IF(H${s3Row}="","",H${s3Row})`,
+      formula: `IF(H${s3Row}="","",IF(H${s3Row}<=2,1,0))`,
       result: passIdx !== null ? passIdx : '',
     };
-    wsS3.getCell(s3Row, 11).value = {
-      formula: `IF(G${s3Row}="","",IF(G${s3Row}<=2,"Memenuhi (≤ 2x revisi)","Perlu Revisi (> 2x)"))`,
+    wsS3.getCell(s3Row, 10).value = {
+      formula: `IF(I${s3Row}="","",I${s3Row})`,
+      result: passIdx !== null ? passIdx : '',
+    };
+    wsS3.getCell(s3Row, 13).value = {
+      formula: `IF(H${s3Row}="","",IF(H${s3Row}<=2,"Memenuhi (≤ 2x revisi)","Perlu Revisi (> 2x)"))`,
       result: passIdx === 1 ? 'Memenuhi (≤ 2x revisi)' : passIdx === 0 ? 'Perlu Revisi (> 2x)' : '',
     };
 
-    styleRange(wsS3, s3Row, 2, s3Row, 12, {
+    styleRange(wsS3, s3Row, 2, s3Row, 13, {
       fill: rowFill,
-      font: { size: 9 },
+      font: { size: FONT_DETAIL_SIZE },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', wrapText: true },
     });
     wsS3.getCell(s3Row, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(s3Row, 3).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(s3Row, 5).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(s3Row, 6).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(s3Row, 7).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(s3Row, 7).numFmt = '0';
     wsS3.getCell(s3Row, 8).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(s3Row, 8).numFmt = '0%';
+    wsS3.getCell(s3Row, 8).numFmt = '0';
     wsS3.getCell(s3Row, 9).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(s3Row, 9).numFmt = '0';
-    wsS3.getRow(s3Row).height = isEmpty ? 21 : 32;
-    wsS3.getCell(s3Row, 3).dataValidation = {
+    wsS3.getCell(s3Row, 9).numFmt = '0%';
+    wsS3.getCell(s3Row, 10).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS3.getCell(s3Row, 10).numFmt = '0';
+    wsS3.getRow(s3Row).height = isEmpty ? 24 : 38;
+    wsS3.getCell(s3Row, 7).dataValidation = {
       type: 'list',
       allowBlank: true,
       formulae: [MONTH_DROPDOWN_LIST],
@@ -1563,65 +1618,65 @@ export async function buildImpStaffIPPWorkbook(
     const mRatio = metric.monthlyPct !== null ? metric.monthlyPct / 100 : null;
     const yRatio = metric.actualPct !== null ? metric.actualPct / 100 : null;
     if (end > start) {
-      wsS3.mergeCells(start, 10, end, 10);
+      wsS3.mergeCells(start, 11, end, 11);
       wsS3.mergeCells(start, 12, end, 12);
     }
-    const jCell = wsS3.getCell(start, 10);
-    jCell.value = {
-      formula: `IF(COUNT(I${start}:I${end})=0,"",AVERAGE(I${start}:I${end}))`,
+    const kCell = wsS3.getCell(start, 11);
+    kCell.value = {
+      formula: `IF(COUNT(J${start}:J${end})=0,"",AVERAGE(J${start}:J${end}))`,
       result: mRatio !== null ? mRatio : '',
     };
-    jCell.alignment = { vertical: 'middle', horizontal: 'center' };
-    jCell.numFmt = '0.0%';
-    jCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
-    jCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
+    kCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    kCell.numFmt = '0.0%';
+    kCell.fill = fillSolid(mRatio === null ? ROW_CREAM : ROW_ZEBRA);
+    kCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(mRatio) } };
 
     const lCell = wsS3.getCell(start, 12);
     lCell.value = {
-      formula: `IF(J${start}="","",AVERAGE($J$${repStartRow}:J${start}))`,
+      formula: `IF(K${start}="","",AVERAGE($K$${repStartRow}:K${start}))`,
       result: yRatio !== null ? yRatio : '',
     };
     lCell.alignment = { vertical: 'middle', horizontal: 'center' };
     lCell.numFmt = '0.0%';
     lCell.fill = fillSolid(yRatio === null ? ROW_CREAM : ROW_GROUP);
-    lCell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
+    lCell.font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(yRatio) } };
     refReport[m] = `'${s3Name}'!L${start}`;
   }
 
-  wsS3.mergeCells(s3Row, 2, s3Row, 12);
+  wsS3.mergeCells(s3Row, 2, s3Row, 13);
   wsS3.getCell(s3Row, 2).value =
-    'Keterangan: Standar/Target 1 = ≤ 2x revisi; 0 = > 2x revisi. Input jumlah revisi (0, 1, 2, ...) di kolom G.';
-  styleRange(wsS3, s3Row, 2, s3Row, 12, { font: { size: 8, italic: true, color: { argb: TEXT_MUTED } } });
-  wsS3.getRow(s3Row).height = 18;
+    'Keterangan: Standar/Target 1 = ≤ 2x revisi; 0 = > 2x revisi. Input jumlah revisi pada kolom H (Achievement).';
+  styleRange(wsS3, s3Row, 2, s3Row, 13, { font: { size: 10, italic: true, color: { argb: TEXT_MUTED } } }, 10);
+  wsS3.getRow(s3Row).height = 20;
   s3Row += 2;
 
-  // --- Tabel C: Documentation & Filling (Audit Kuartalan Q1–Q4) ---
-  const docStartRow = buildTableHeaderBanner(
+  // --- Tabel C: 5d. Documentation & Filling (Audit Kuartalan Q1–Q4) ---
+  const docStartRow = buildDetailTableHeader(
     wsS3,
     s3Row,
-    `C. DOCUMENTATION & FILLING (AUDIT DOKUMEN KUARTALAN: Q1–Q4 ${year})`,
-    'Definisi: Q1 = Jan–Mar, Q2 = Apr–Jun (April masuk Q2), Q3 = Jul–Sep, Q4 = Okt–Des. Biarkan kolom Actual kosong bila audit belum keluar agar dashboard IPP tampil kosong (bukan 0%).',
+    `C. DOCUMENTATION & FILLING (AUDIT KUARTALAN Q1–Q4 ${year})`,
+    'Definisi: Audit dokumentasi per kuartal (Jan–Mar, Apr–Jun, Jul–Sep, Okt–Des), standar 100%. Kuartal yang belum terbit dibiarkan kosong.',
     [
       'No',
-      'Periode\nKuartal',
-      'Dokumen / Project yang Diaudit',
+      'Goals (Section)',
+      'Indikator',
       'PIC',
-      'Std / Target\n(100% = 1)',
-      'Actual Audit\n(0 s.d. 1)',
+      'Standard/Target',
+      'Bulan',
+      'Achievement',
       '%-Ach',
-      'Indeks\n(Kuartal)',
-      'Achievement\nper kuartal',
+      'Indeks',
+      'Rata-rata Indeks',
+      'Act Performance',
       'Keterangan',
-      'Act Performance\n(YTD Kuartal)',
-    ],
-    TEAL_BANNER
+    ]
   );
 
   const quarterLabels = [
-    { label: 'Q1 (Jan–Mar)', months: [0, 1, 2], defaultNote: `Audit periode Q1 Tahun ${year} (Januari - Maret)` },
-    { label: 'Q2 (Apr–Jun)', months: [3, 4, 5], defaultNote: `Audit periode Q2 Tahun ${year} (April - Juni)` },
-    { label: 'Q3 (Jul–Sep)', months: [6, 7, 8], defaultNote: `Audit periode Q3 Tahun ${year} (Juli - September)` },
-    { label: 'Q4 (Okt–Des)', months: [9, 10, 11], defaultNote: `Audit periode Q4 Tahun ${year} (Oktober - Desember)` },
+    { label: `Jan-Maret ${yearShort2}`, months: [0, 1, 2], defaultNote: `Audit periode Q1 Tahun ${year} (Januari - Maret)` },
+    { label: `April-Juni ${yearShort2}`, months: [3, 4, 5], defaultNote: `Audit periode Q2 Tahun ${year} (April - Juni)` },
+    { label: `Juli-Sept ${yearShort2}`, months: [6, 7, 8], defaultNote: `Audit periode Q3 Tahun ${year} (Juli - September)` },
+    { label: `Okt-Des ${yearShort2}`, months: [9, 10, 11], defaultNote: `Audit periode Q4 Tahun ${year} (Oktober - Desember)` },
   ];
 
   const popQVals: number[] = [];
@@ -1643,52 +1698,53 @@ export async function buildImpStaffIPPWorkbook(
 
     const rowFill = qRatio === null ? ROW_CREAM : qIdx % 2 === 1 ? ROW_ZEBRA : ROW_WHITE;
     wsS3.getCell(r, 2).value = qIdx + 1;
-    wsS3.getCell(r, 3).value = qDef.label;
+    wsS3.getCell(r, 3).value = 'Documentation & Filling';
     wsS3.getCell(r, 4).value = subject;
     wsS3.getCell(r, 5).value = shortPicLabel;
     wsS3.getCell(r, 6).value = 1;
-    wsS3.getCell(r, 7).value = qRatio !== null ? qRatio : '';
-    wsS3.getCell(r, 8).value = { formula: `IF(G${r}="","",G${r}/F${r})`, result: qRatio !== null ? qRatio : '' };
-    wsS3.getCell(r, 9).value = {
-      formula: `IF(H${r}="","",IF(H${r}>=1,1,H${r}))`,
-      result: qRatio !== null ? Math.min(1, qRatio) : '',
-    };
+    wsS3.getCell(r, 7).value = qDef.label;
+    wsS3.getCell(r, 8).value = qRatio !== null ? qRatio : '';
+    wsS3.getCell(r, 9).value = { formula: `IF(H${r}="","",H${r}/F${r})`, result: qRatio !== null ? qRatio : '' };
     wsS3.getCell(r, 10).value = {
-      formula: `IF(I${r}="","",I${r})`,
+      formula: `IF(I${r}="","",IF(I${r}>=1,1,I${r}))`,
       result: qRatio !== null ? Math.min(1, qRatio) : '',
     };
-    wsS3.getCell(r, 11).value =
-      note || (qRatio !== null ? `${qDef.defaultNote} — Selesai` : `${qDef.defaultNote} — Menunggu hasil audit`);
+    wsS3.getCell(r, 11).value = {
+      formula: `IF(J${r}="","",J${r})`,
+      result: qRatio !== null ? Math.min(1, qRatio) : '',
+    };
     wsS3.getCell(r, 12).value = {
-      formula: `IF(J${r}="","",AVERAGE($J$${docStartRow}:J${r}))`,
+      formula: `IF(K${r}="","",AVERAGE($K$${docStartRow}:K${r}))`,
       result: ytdQRatio !== null ? ytdQRatio : '',
     };
+    wsS3.getCell(r, 13).value =
+      note || (qRatio !== null ? `${qDef.defaultNote} — Selesai` : `${qDef.defaultNote} — Menunggu hasil audit`);
 
-    styleRange(wsS3, r, 2, r, 12, {
+    styleRange(wsS3, r, 2, r, 13, {
       fill: rowFill,
-      font: { size: 9 },
+      font: { size: FONT_DETAIL_SIZE },
       border: THIN_BORDER,
       alignment: { vertical: 'middle', wrapText: true },
     });
     wsS3.getCell(r, 2).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(r, 3).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(r, 5).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(r, 6).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(r, 6).numFmt = '0%';
     wsS3.getCell(r, 7).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(r, 7).numFmt = '0%';
     wsS3.getCell(r, 8).alignment = { vertical: 'middle', horizontal: 'center' };
-    wsS3.getCell(r, 8).numFmt = '0.0%';
+    wsS3.getCell(r, 8).numFmt = '0%';
     wsS3.getCell(r, 9).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(r, 9).numFmt = '0.0%';
     wsS3.getCell(r, 10).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(r, 10).numFmt = '0.0%';
-    wsS3.getCell(r, 10).font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(qRatio) } };
+    wsS3.getCell(r, 11).alignment = { vertical: 'middle', horizontal: 'center' };
+    wsS3.getCell(r, 11).numFmt = '0.0%';
+    wsS3.getCell(r, 11).font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(qRatio) } };
     wsS3.getCell(r, 12).alignment = { vertical: 'middle', horizontal: 'center' };
     wsS3.getCell(r, 12).numFmt = '0.0%';
     wsS3.getCell(r, 12).fill = fillSolid(ytdQRatio === null ? ROW_CREAM : ROW_GROUP);
-    wsS3.getCell(r, 12).font = { name: FONT_NAME, size: 9, bold: true, color: { argb: scoreColorForRatio(ytdQRatio) } };
-    wsS3.getRow(r).height = 30;
+    wsS3.getCell(r, 12).font = { name: FONT_NAME, size: FONT_DETAIL_SIZE, bold: true, color: { argb: scoreColorForRatio(ytdQRatio) } };
+    wsS3.getRow(r).height = 36;
 
     qDef.months.forEach((mIdx) => {
       refDoc[mIdx] = `'${s3Name}'!L${r}`;
@@ -1696,38 +1752,55 @@ export async function buildImpStaffIPPWorkbook(
   });
 
   // =========================================================================
-  // SHEET 5: Cost Trial
+  // SHEET 5: Cost Trial (Lampiran B: Calibri 11, #E6B9B8, exact widths)
   // =========================================================================
   wsCost.columns = [
-    { width: 6 },
-    { width: 34 },
-    { width: 10 },
-    { width: 11 },
-    { width: 15 },
-    { width: 16 },
-    { width: 26 },
-    { width: 3 },
-    { width: 14 },
-    { width: 12 },
-    { width: 20 },
+    { width: 7 },  // A: No.
+    { width: 38 }, // B: Bahan Baku
+    { width: 11 }, // C: Jumlah
+    { width: 12 }, // D: Satuan
+    { width: 17 }, // E: Harga/satuan
+    { width: 18 }, // F: Harga
+    { width: 28 }, // G: Keterangan
+    { width: 4 },  // H: spacer
+    { width: 14 }, // I: Rekap Bulan
+    { width: 14 }, // J: Rekap Jumlah Project
+    { width: 22 }, // K: Rekap Total Biaya (Rp)
   ];
+
   wsCost.mergeCells('A2:G2');
   wsCost.getCell('A2').value = `COST TRIAL LAB TRIAL & PRODUCTION TRIAL ${year} — ${displayName.toUpperCase()}`;
-  styleRange(wsCost, 2, 1, 2, 7, {
-    fill: ROW_WHITE,
-    font: { size: 12, bold: true, color: { argb: NAVY_DARK } },
-    alignment: { vertical: 'middle', horizontal: 'left' },
-  });
+  styleRange(
+    wsCost,
+    2,
+    1,
+    2,
+    7,
+    {
+      fill: ROW_WHITE,
+      font: { size: 12, bold: true, color: { argb: TITLE_DARK } },
+      alignment: { vertical: 'middle', horizontal: 'left' },
+    },
+    FONT_COST_SIZE
+  );
   wsCost.getRow(2).height = 24;
 
   wsCost.mergeCells('A3:G3');
   wsCost.getCell('A3').value =
-    `Nama project terhubung otomatis dari Sheet "${s1Name}" (Tabel A). Isi Jumlah & Harga/satuan untuk hitung Harga otomatis, atau ketik total langsung di kolom Harga.`;
-  styleRange(wsCost, 3, 1, 3, 7, {
-    fill: ROW_WHITE,
-    font: { size: 8, italic: true, color: { argb: TEXT_MUTED } },
-    alignment: { vertical: 'middle', horizontal: 'left', wrapText: true },
-  });
+    `Nama project terhubung otomatis dari Sheet "${s1Name}" (Tabel A). Isi Jumlah & Harga/satuan untuk hitung Harga otomatis.`;
+  styleRange(
+    wsCost,
+    3,
+    1,
+    3,
+    7,
+    {
+      fill: ROW_WHITE,
+      font: { size: 10, italic: true, color: { argb: TEXT_MUTED } },
+      alignment: { vertical: 'middle', horizontal: 'left', wrapText: true },
+    },
+    10
+  );
   wsCost.getRow(3).height = 20;
 
   const rupiahFmt = '"Rp "#,##0;\\-"Rp "#,##0;"-"';
@@ -1743,13 +1816,21 @@ export async function buildImpStaffIPPWorkbook(
 
     wsCost.mergeCells(cRow, 1, cRow, 7);
     wsCost.getCell(cRow, 1).value = `COSTING LAB TRIAL DAN PROD TRIAL ${mNameUpper} ${year}`;
-    styleRange(wsCost, cRow, 1, cRow, 7, {
-      fill: HEADER_BLUE,
-      font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
-      alignment: { vertical: 'middle', horizontal: 'center' },
-      border: THIN_BORDER,
-    });
-    wsCost.getRow(cRow).height = 22;
+    styleRange(
+      wsCost,
+      cRow,
+      1,
+      cRow,
+      7,
+      {
+        fill: HEADER_DETAIL,
+        font: { size: FONT_COST_SIZE, bold: true, color: { argb: TITLE_DARK } },
+        alignment: { vertical: 'middle', horizontal: 'center' },
+        border: THIN_BORDER,
+      },
+      FONT_COST_SIZE
+    );
+    wsCost.getRow(cRow).height = 24;
     cRow += mSlots.length > 0 ? 2 : 1;
 
     const projTotalRows: number[] = [];
@@ -1777,25 +1858,33 @@ export async function buildImpStaffIPPWorkbook(
             formula: `IF('${s1Name}'!D${src}="","${num}. (Slot Project ${IPP_MONTHS_ID[m]} ${num})","${num}. "&'${s1Name}'!D${src})`,
             result: `${num}. (Slot Project ${IPP_MONTHS_ID[m]} ${num})`,
           };
-      styleRange(wsCost, cRow, 1, cRow, 7, {
-        fill: ROW_SECTION,
-        font: { size: 9, bold: true, color: { argb: NAVY_DARK } },
-        border: THIN_BORDER,
-        alignment: { vertical: 'middle', wrapText: true },
-      });
-      wsCost.getRow(cRow).height = 22;
+      styleRange(
+        wsCost,
+        cRow,
+        1,
+        cRow,
+        7,
+        {
+          fill: ROW_SECTION,
+          font: { size: FONT_COST_SIZE, bold: true, color: { argb: TITLE_DARK } },
+          border: THIN_BORDER,
+          alignment: { vertical: 'middle', wrapText: true },
+        },
+        FONT_COST_SIZE
+      );
+      wsCost.getRow(cRow).height = 24;
       cRow++;
 
-      const costHeaders = ['No.', 'Bahan Baku', 'Jumlah', 'Satuan', 'Harga/satuan', 'Harga', 'Keterangan'];
+      const costHeaders = ['No', 'Bahan Baku', 'Jumlah', 'Satuan', 'Harga/satuan', 'Harga', 'Keterangan'];
       costHeaders.forEach((h, i) => {
         const cell = wsCost.getCell(cRow, i + 1);
         cell.value = h;
-        cell.fill = fillSolid(HEADER_BLUE);
-        cell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: NAVY_DARK } };
+        cell.fill = fillSolid(HEADER_DETAIL);
+        cell.font = { name: FONT_NAME, size: FONT_COST_SIZE, bold: true, color: { argb: TITLE_DARK } };
         cell.alignment = { vertical: 'middle', horizontal: 'center' };
         cell.border = THIN_BORDER;
       });
-      wsCost.getRow(cRow).height = 20;
+      wsCost.getRow(cRow).height = 22;
       cRow++;
 
       const matStart = cRow;
@@ -1827,18 +1916,26 @@ export async function buildImpStaffIPPWorkbook(
         }
         wsCost.getCell(cRow, 7).value = mat?.note || '';
 
-        styleRange(wsCost, cRow, 1, cRow, 7, {
-          fill: ROW_CREAM,
-          font: { size: 9 },
-          border: THIN_BORDER,
-          alignment: { vertical: 'middle' },
-        });
+        styleRange(
+          wsCost,
+          cRow,
+          1,
+          cRow,
+          7,
+          {
+            fill: ROW_CREAM,
+            font: { size: FONT_COST_SIZE },
+            border: THIN_BORDER,
+            alignment: { vertical: 'middle' },
+          },
+          FONT_COST_SIZE
+        );
         wsCost.getCell(cRow, 1).alignment = { vertical: 'middle', horizontal: 'center' };
         wsCost.getCell(cRow, 3).alignment = { vertical: 'middle', horizontal: 'center' };
         wsCost.getCell(cRow, 4).alignment = { vertical: 'middle', horizontal: 'center' };
         wsCost.getCell(cRow, 5).numFmt = rupiahFmt;
         wsCost.getCell(cRow, 6).numFmt = rupiahFmt;
-        wsCost.getRow(cRow).height = 18;
+        wsCost.getRow(cRow).height = 20;
         cRow++;
       }
       const matEnd = cRow - 1;
@@ -1846,14 +1943,22 @@ export async function buildImpStaffIPPWorkbook(
       wsCost.mergeCells(cRow, 1, cRow, 5);
       wsCost.getCell(cRow, 1).value = `Total Project ${num}`;
       wsCost.getCell(cRow, 6).value = { formula: `SUM(F${matStart}:F${matEnd})`, result: projSum };
-      styleRange(wsCost, cRow, 1, cRow, 7, {
-        fill: ROW_META,
-        font: { size: 9, bold: true },
-        border: THIN_BORDER,
-        alignment: { vertical: 'middle', horizontal: 'right' },
-      });
+      styleRange(
+        wsCost,
+        cRow,
+        1,
+        cRow,
+        7,
+        {
+          fill: ROW_META,
+          font: { size: FONT_COST_SIZE, bold: true },
+          border: THIN_BORDER,
+          alignment: { vertical: 'middle', horizontal: 'right' },
+        },
+        FONT_COST_SIZE
+      );
       wsCost.getCell(cRow, 6).numFmt = rupiahFmt;
-      wsCost.getRow(cRow).height = 19;
+      wsCost.getRow(cRow).height = 22;
       projTotalRows.push(cRow);
       monthSum += projSum;
       cRow += 2;
@@ -1865,14 +1970,22 @@ export async function buildImpStaffIPPWorkbook(
       formula: projTotalRows.length > 0 ? `SUM(${projTotalRows.map((r) => `F${r}`).join(',')})` : '0',
       result: monthSum,
     };
-    styleRange(wsCost, cRow, 1, cRow, 7, {
-      fill: ROW_SUBTOTAL,
-      font: { size: 9, bold: true, color: { argb: NAVY_DARK } },
-      border: THIN_BORDER,
-      alignment: { vertical: 'middle', horizontal: 'right' },
-    });
+    styleRange(
+      wsCost,
+      cRow,
+      1,
+      cRow,
+      7,
+      {
+        fill: ROW_SUBTOTAL,
+        font: { size: FONT_COST_SIZE, bold: true, color: { argb: TITLE_DARK } },
+        border: THIN_BORDER,
+        alignment: { vertical: 'middle', horizontal: 'right' },
+      },
+      FONT_COST_SIZE
+    );
     wsCost.getCell(cRow, 6).numFmt = rupiahFmt;
-    wsCost.getRow(cRow).height = 22;
+    wsCost.getRow(cRow).height = 24;
     costMonthSubtotalRows[m] = cRow;
     costMonthTotals[m] = monthSum;
     cRow += 2;
@@ -1881,17 +1994,25 @@ export async function buildImpStaffIPPWorkbook(
   // Right-side REKAP COST TRIAL table (I2:K16)
   wsCost.mergeCells('I2:K2');
   wsCost.getCell('I2').value = `REKAP COST TRIAL ${year}`;
-  styleRange(wsCost, 2, 9, 2, 11, {
-    fill: HEADER_BLUE,
-    font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
-    alignment: { vertical: 'middle', horizontal: 'center' },
-    border: THIN_BORDER,
-  });
-  ['Bulan', 'Jml Project', 'Total Biaya (Rp)'].forEach((h, i) => {
+  styleRange(
+    wsCost,
+    2,
+    9,
+    2,
+    11,
+    {
+      fill: HEADER_DETAIL,
+      font: { size: FONT_COST_SIZE, bold: true, color: { argb: TITLE_DARK } },
+      alignment: { vertical: 'middle', horizontal: 'center' },
+      border: THIN_BORDER,
+    },
+    FONT_COST_SIZE
+  );
+  ['Bulan', 'Jumlah Project', 'Total Biaya (Rp)'].forEach((h, i) => {
     const cell = wsCost.getCell(3, 9 + i);
     cell.value = h;
     cell.fill = fillSolid(ROW_SECTION);
-    cell.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: NAVY_DARK } };
+    cell.font = { name: FONT_NAME, size: FONT_COST_SIZE, bold: true, color: { argb: TITLE_DARK } };
     cell.alignment = { vertical: 'middle', horizontal: 'center' };
     cell.border = THIN_BORDER;
   });
@@ -1904,7 +2025,7 @@ export async function buildImpStaffIPPWorkbook(
     wsCost.getCell(r, 10).value =
       projectSlots.length > 0
         ? {
-            formula: `COUNTIFS('${s1Name}'!$C$${benStartRow}:$C$${benEndRow},I${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>")`,
+            formula: `COUNTIFS('${s1Name}'!$G$${benStartRow}:$G$${benEndRow},I${r},'${s1Name}'!$D$${benStartRow}:$D$${benEndRow},"<>")`,
             result: count,
           }
         : 0;
@@ -1912,12 +2033,20 @@ export async function buildImpStaffIPPWorkbook(
       formula: `F${costMonthSubtotalRows[m]}`,
       result: costMonthTotals[m],
     };
-    styleRange(wsCost, r, 9, r, 11, {
-      fill: m % 2 === 1 ? ROW_ZEBRA : ROW_WHITE,
-      font: { size: 9 },
-      border: THIN_BORDER,
-      alignment: { vertical: 'middle' },
-    });
+    styleRange(
+      wsCost,
+      r,
+      9,
+      r,
+      11,
+      {
+        fill: m % 2 === 1 ? ROW_ZEBRA : ROW_WHITE,
+        font: { size: FONT_COST_SIZE },
+        border: THIN_BORDER,
+        alignment: { vertical: 'middle' },
+      },
+      FONT_COST_SIZE
+    );
     wsCost.getCell(r, 10).alignment = { vertical: 'middle', horizontal: 'center' };
     wsCost.getCell(r, 10).numFmt = '0';
     wsCost.getCell(r, 11).alignment = { vertical: 'middle', horizontal: 'right' };
@@ -1926,27 +2055,35 @@ export async function buildImpStaffIPPWorkbook(
   wsCost.getCell(16, 9).value = `TOTAL ${year}`;
   wsCost.getCell(16, 10).value = { formula: 'SUM(J4:J15)', result: closedProjects.length };
   wsCost.getCell(16, 11).value = { formula: 'SUM(K4:K15)', result: totalCostYear };
-  styleRange(wsCost, 16, 9, 16, 11, {
-    fill: ROW_SUBTOTAL,
-    font: { size: 9, bold: true, color: { argb: NAVY_DARK } },
-    border: MED_BOTTOM_NAVY,
-    alignment: { vertical: 'middle' },
-  });
+  styleRange(
+    wsCost,
+    16,
+    9,
+    16,
+    11,
+    {
+      fill: ROW_SUBTOTAL,
+      font: { size: FONT_COST_SIZE, bold: true, color: { argb: TITLE_DARK } },
+      border: MED_BOTTOM_ROSE,
+      alignment: { vertical: 'middle' },
+    },
+    FONT_COST_SIZE
+  );
   wsCost.getCell(16, 10).alignment = { vertical: 'middle', horizontal: 'center' };
   wsCost.getCell(16, 10).numFmt = '0';
   wsCost.getCell(16, 11).alignment = { vertical: 'middle', horizontal: 'right' };
   wsCost.getCell(16, 11).numFmt = rupiahFmt;
 
   // =========================================================================
-  // SHEET 6: Improvement (Horizontal Tabel Kaizen Jan–Des)
+  // SHEET 6: Improvement (Lampiran B: Calibri 11, A=5, B=19, C–N=55)
   // =========================================================================
   wsImp.columns = [
-    { width: 4 },
-    { width: 20 },
-    ...Array.from({ length: 12 }, () => ({ width: 52 })),
+    { width: 5 },
+    { width: 19 },
+    ...Array.from({ length: 12 }, () => ({ width: 55 })),
   ];
   wsImp.getCell('B2').value = `Tabel Kaizen ${year}`;
-  wsImp.getCell('B2').font = { name: FONT_NAME, size: 13, bold: true, color: { argb: NAVY_DARK } };
+  wsImp.getCell('B2').font = { name: FONT_NAME, size: 14, bold: true, color: { argb: TITLE_DARK } };
   const impMeta: [number, string, string][] = [
     [4, 'PERIODE', `: TAHUN ${year}`],
     [5, 'NAMA', `: ${displayName}`],
@@ -1956,32 +2093,40 @@ export async function buildImpStaffIPPWorkbook(
   ];
   impMeta.forEach(([r, lbl, val]) => {
     wsImp.getCell(r, 2).value = lbl;
-    wsImp.getCell(r, 2).font = { name: FONT_NAME, size: 9, bold: true };
+    wsImp.getCell(r, 2).font = { name: FONT_NAME, size: FONT_IMP_SIZE, bold: true };
     wsImp.getCell(r, 3).value = val;
-    wsImp.getCell(r, 3).font = { name: FONT_NAME, size: 9 };
+    wsImp.getCell(r, 3).font = { name: FONT_NAME, size: FONT_IMP_SIZE };
   });
 
   wsImp.mergeCells('B10:B11');
   wsImp.getCell('B10').value = 'Personil';
   wsImp.mergeCells('C10:N10');
   wsImp.getCell('C10').value = 'Improvement';
-  styleRange(wsImp, 10, 2, 11, 14, {
-    fill: HEADER_BLUE,
-    font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
-    alignment: { vertical: 'middle', horizontal: 'center' },
-    border: THIN_BORDER,
-  });
+  styleRange(
+    wsImp,
+    10,
+    2,
+    11,
+    14,
+    {
+      fill: HEADER_DETAIL,
+      font: { size: FONT_IMP_SIZE, bold: true, color: { argb: TITLE_DARK } },
+      alignment: { vertical: 'middle', horizontal: 'center' },
+      border: THIN_BORDER,
+    },
+    FONT_IMP_SIZE
+  );
   for (let m = 0; m < 12; m++) {
     const cell = wsImp.getCell(11, 3 + m);
     cell.value = new Date(Date.UTC(Number(year) || 2026, m, 1));
     cell.numFmt = 'mmmm yyyy';
     cell.fill = fillSolid(ROW_SECTION);
   }
-  wsImp.getRow(10).height = 22;
-  wsImp.getRow(11).height = 22;
+  wsImp.getRow(10).height = 24;
+  wsImp.getRow(11).height = 24;
 
   wsImp.getCell(12, 2).value = displayName;
-  wsImp.getCell(12, 2).font = { name: FONT_NAME, size: 10, bold: true, color: { argb: NAVY_DARK } };
+  wsImp.getCell(12, 2).font = { name: FONT_NAME, size: FONT_IMP_SIZE, bold: true, color: { argb: TITLE_DARK } };
   wsImp.getCell(12, 2).alignment = { vertical: 'top', horizontal: 'center', wrapText: true };
   wsImp.getCell(12, 2).border = THIN_BORDER;
   wsImp.getCell(12, 2).fill = fillSolid(ROW_ZEBRA);
@@ -1991,50 +2136,58 @@ export async function buildImpStaffIPPWorkbook(
     const text = formatKaizenNarrativeCell(mData?.kaizenEntries || []);
     const cell = wsImp.getCell(12, 3 + m);
     cell.value = text;
-    cell.font = { name: FONT_NAME, size: 9, color: { argb: TEXT_DARK } };
+    cell.font = { name: FONT_NAME, size: FONT_IMP_SIZE, color: { argb: TEXT_DARK } };
     cell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
     cell.border = THIN_BORDER;
     cell.fill = fillSolid(text ? ROW_WHITE : ROW_CREAM);
   }
-  wsImp.getRow(12).height = 175;
+  wsImp.getRow(12).height = 190;
 
   wsImp.getCell('B15').value = 'Keterangan';
-  wsImp.getCell('B15').font = { name: FONT_NAME, size: 9, bold: true };
+  wsImp.getCell('B15').font = { name: FONT_NAME, size: FONT_IMP_SIZE, bold: true };
   wsImp.getCell('B16').value = '1 : jika PIC dapat mengimplementasikan skill nya dengan baik (dari hasil review atasan)';
-  wsImp.getCell('B16').font = { name: FONT_NAME, size: 9, bold: true, color: { argb: TEXT_MUTED } };
+  wsImp.getCell('B16').font = { name: FONT_NAME, size: FONT_IMP_SIZE, bold: true, color: { argb: TEXT_MUTED } };
   wsImp.getCell('B17').value =
     '0 : Jika PIC masih butuh bimbingan karena dalam proses implementasi masih ada ketidaksesuaian (dari hasil review atasan)';
-  wsImp.getCell('B17').font = { name: FONT_NAME, size: 9, bold: true, color: { argb: TEXT_MUTED } };
+  wsImp.getCell('B17').font = { name: FONT_NAME, size: FONT_IMP_SIZE, bold: true, color: { argb: TEXT_MUTED } };
 
   // =========================================================================
-  // SHEET 1: IPP Sr Staff {year} (Scorecard Semester 1 & Semester 2)
+  // SHEET 1: IPP Sr Staff {year} (Lampiran B: Calibri 12, #D99694, exact widths)
   // =========================================================================
   wsScore.columns = [
-    { width: 2.5 }, // A
-    { width: 5 }, // B
-    { width: 15 }, // C
-    { width: 9 }, // D
-    { width: 4.5 }, // E
-    { width: 46 }, // F
-    { width: 9 }, // G
-    { width: 8 }, // H
-    ...Array.from({ length: 6 }, () => [{ width: 8.5 }, { width: 8.5 }, { width: 8 }]).flat(),
+    { width: 3 },  // A
+    { width: 6 },  // B
+    { width: 28 }, // C
+    { width: 17 }, // D
+    { width: 5 },  // E
+    { width: 64 }, // F
+    { width: 16 }, // G
+    { width: 14 }, // H
+    ...Array.from({ length: 6 }, () => [{ width: 11 }, { width: 15 }, { width: 12 }]).flat(),
   ];
 
   wsScore.mergeCells('B2:Z2');
   wsScore.getCell('B2').value = 'PT. EKA BOGAINTI';
-  wsScore.getCell('B2').font = { name: FONT_NAME, size: 11, bold: true, color: { argb: NAVY_DARK } };
+  wsScore.getCell('B2').font = { name: FONT_NAME, size: 13, bold: true, color: { argb: TITLE_DARK } };
   wsScore.getCell('B2').alignment = { vertical: 'middle', horizontal: 'left' };
-  wsScore.getRow(2).height = 22;
+  wsScore.getRow(2).height = 24;
 
   wsScore.mergeCells('B3:Z3');
   wsScore.getCell('B3').value = `ACHIEVEMENT PERFORMANCE ${year} — INDIVIDUAL PERFORMANCE PLAN (IPP)`;
-  styleRange(wsScore, 3, 2, 3, 26, {
-    fill: ROW_WHITE,
-    font: { size: 13, bold: true, color: { argb: NAVY_DARK } },
-    alignment: { vertical: 'middle', horizontal: 'center' },
-  });
-  wsScore.getRow(3).height = 26;
+  styleRange(
+    wsScore,
+    3,
+    2,
+    3,
+    26,
+    {
+      fill: ROW_WHITE,
+      font: { size: 14, bold: true, color: { argb: TITLE_DARK } },
+      alignment: { vertical: 'middle', horizontal: 'center' },
+    },
+    14
+  );
+  wsScore.getRow(3).height = 28;
 
   const metaRows: [number, string, string][] = [
     [5, 'NAME', `: ${displayName}`],
@@ -2046,13 +2199,26 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.mergeCells(r, 6, r, 14);
     wsScore.getCell(r, 2).value = lbl;
     wsScore.getCell(r, 6).value = val;
-    styleRange(wsScore, r, 2, r, 14, {
-      fill: ROW_WHITE,
-      font: { size: 9, bold: true, color: { argb: TEXT_DARK } },
-      alignment: { vertical: 'middle', horizontal: 'left' },
-    });
-    wsScore.getCell(r, 6).font = { name: FONT_NAME, size: 9, bold: false, color: { argb: TEXT_DARK } };
-    wsScore.getRow(r).height = 19;
+    styleRange(
+      wsScore,
+      r,
+      2,
+      r,
+      14,
+      {
+        fill: ROW_WHITE,
+        font: { size: FONT_SCORE_SIZE, bold: true, color: { argb: TEXT_DARK } },
+        alignment: { vertical: 'middle', horizontal: 'left' },
+      },
+      FONT_SCORE_SIZE
+    );
+    wsScore.getCell(r, 6).font = {
+      name: FONT_NAME,
+      size: FONT_SCORE_SIZE,
+      bold: false,
+      color: { argb: TEXT_DARK },
+    };
+    wsScore.getRow(r).height = 22;
   });
 
   const buildSemesterBlock = (startRow: number, semesterIndex: 0 | 1) => {
@@ -2064,13 +2230,21 @@ export async function buildImpStaffIPPWorkbook(
 
     wsScore.mergeCells(startRow, 2, startRow, 26);
     wsScore.getCell(startRow, 2).value = bannerLabel;
-    styleRange(wsScore, startRow, 2, startRow, 26, {
-      fill: ROW_SECTION,
-      font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
-      alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
-      border: THIN_BORDER,
-    });
-    wsScore.getRow(startRow).height = 22;
+    styleRange(
+      wsScore,
+      startRow,
+      2,
+      startRow,
+      26,
+      {
+        fill: ROW_SECTION,
+        font: { size: FONT_SCORE_SIZE, bold: true, color: { argb: TITLE_DARK } },
+        alignment: { vertical: 'middle', horizontal: 'left', indent: 1 },
+        border: THIN_BORDER,
+      },
+      FONT_SCORE_SIZE
+    );
+    wsScore.getRow(startRow).height = 24;
 
     const h1 = startRow + 1;
     const h2 = startRow + 2;
@@ -2096,14 +2270,22 @@ export async function buildImpStaffIPPWorkbook(
       wsScore.getCell(h2, baseCol + 1).value = '% Ach';
       wsScore.getCell(h2, baseCol + 2).value = 'Value';
     }
-    styleRange(wsScore, h1, 2, h2, 26, {
-      fill: HEADER_BLUE,
-      font: { size: 9, bold: true, color: { argb: NAVY_DARK } },
-      alignment: { vertical: 'middle', horizontal: 'center', wrapText: true },
-      border: THIN_BORDER,
-    });
-    wsScore.getRow(h1).height = 21;
-    wsScore.getRow(h2).height = 19;
+    styleRange(
+      wsScore,
+      h1,
+      2,
+      h2,
+      26,
+      {
+        fill: HEADER_SCORECARD,
+        font: { size: FONT_SCORE_SIZE, bold: true, color: { argb: TITLE_DARK } },
+        alignment: { vertical: 'middle', horizontal: 'center', wrapText: true },
+        border: THIN_BORDER,
+      },
+      FONT_SCORE_SIZE
+    );
+    wsScore.getRow(h1).height = 24;
+    wsScore.getRow(h2).height = 22;
 
     const goalsCatRow = startRow + 3; // 12 or 42
     const goalsEndRow = startRow + 18; // 27 or 57
@@ -2121,21 +2303,29 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.getCell(goalsCatRow, 3).value = 'Goals';
     wsScore.getCell(goalsCatRow, 4).value = 0.8;
     wsScore.getCell(goalsCatRow, 4).numFmt = '0%';
-    styleRange(wsScore, goalsCatRow, 2, goalsEndRow, 4, {
-      fill: ROW_WHITE,
-      font: { size: 9, bold: true },
-      alignment: { vertical: 'middle', horizontal: 'center', wrapText: true },
-      border: THIN_BORDER,
-    });
+    styleRange(
+      wsScore,
+      goalsCatRow,
+      2,
+      goalsEndRow,
+      4,
+      {
+        fill: ROW_WHITE,
+        font: { size: FONT_SCORE_SIZE, bold: true },
+        alignment: { vertical: 'middle', horizontal: 'center', wrapText: true },
+        border: THIN_BORDER,
+      },
+      FONT_SCORE_SIZE
+    );
 
     // Group headers
     const sectionHeaderRows: [number, string, string, string][] = [
       [goalsCatRow, 'BUSINESS RESULT', '', ROW_SECTION],
-      [goalsCatRow + 1, '1', 'Quality of Product & Process Research Improvement', ROW_GROUP],
-      [goalsCatRow + 5, '2', 'Productivity & Improvement Level', ROW_GROUP],
+      [goalsCatRow + 1, '1', 'Quality of Product & Process Research Improvement', ROW_PROJ_HDR],
+      [goalsCatRow + 5, '2', 'Productivity & Improvement Level', ROW_PROJ_HDR],
       [goalsCatRow + 9, 'BUSINESS PROCESS / INITIATIVES', '', ROW_SECTION],
-      [goalsCatRow + 10, '3', 'Maintaining "Product & Process Research Improvement System" Standard', ROW_GROUP],
-      [goalsCatRow + 12, '', 'b. Basic Principle Operational Compliance', ROW_GROUP],
+      [goalsCatRow + 10, '3', 'Maintaining "Product & Process Research Improvement System" Standard', ROW_PROJ_HDR],
+      [goalsCatRow + 12, '', 'b. Basic Principle Operational Compliance', ROW_PROJ_HDR],
     ];
     sectionHeaderRows.forEach(([r, eVal, fVal, bg]) => {
       if (!fVal) {
@@ -2145,14 +2335,22 @@ export async function buildImpStaffIPPWorkbook(
         wsScore.getCell(r, 5).value = eVal;
         wsScore.getCell(r, 6).value = fVal;
       }
-      styleRange(wsScore, r, 5, r, 26, {
-        fill: bg,
-        font: { size: 9, bold: true, color: { argb: NAVY_DARK } },
-        border: THIN_BORDER,
-        alignment: { vertical: 'middle', horizontal: 'left' },
-      });
+      styleRange(
+        wsScore,
+        r,
+        5,
+        r,
+        26,
+        {
+          fill: bg,
+          font: { size: FONT_SCORE_SIZE, bold: true, color: { argb: TITLE_DARK } },
+          border: THIN_BORDER,
+          alignment: { vertical: 'middle', horizontal: 'left' },
+        },
+        FONT_SCORE_SIZE
+      );
       if (eVal && fVal) wsScore.getCell(r, 5).alignment = { vertical: 'middle', horizontal: 'center' };
-      wsScore.getRow(r).height = 20;
+      wsScore.getRow(r).height = 24;
     });
 
     // 10 Goal indicator rows (exact offsets matching Rubi workbook rows 14..27 / 44..57)
@@ -2181,12 +2379,20 @@ export async function buildImpStaffIPPWorkbook(
       wsScore.getCell(r, 6).value = spec.label;
       wsScore.getCell(r, 7).value = spec.weight;
       wsScore.getCell(r, 8).value = 1;
-      styleRange(wsScore, r, 5, r, 26, {
-        fill: bg,
-        font: { size: 9 },
-        border: THIN_BORDER,
-        alignment: { vertical: 'middle' },
-      });
+      styleRange(
+        wsScore,
+        r,
+        5,
+        r,
+        26,
+        {
+          fill: bg,
+          font: { size: FONT_SCORE_SIZE },
+          border: THIN_BORDER,
+          alignment: { vertical: 'middle' },
+        },
+        FONT_SCORE_SIZE
+      );
       wsScore.getCell(r, 7).alignment = { vertical: 'middle', horizontal: 'center' };
       wsScore.getCell(r, 7).numFmt = '0.0%';
       wsScore.getCell(r, 8).alignment = { vertical: 'middle', horizontal: 'center' };
@@ -2199,6 +2405,7 @@ export async function buildImpStaffIPPWorkbook(
         const cAch = colLetter(baseCol + 1);
         const cellMetric = kpiByMonth[MONTHS[mIdx]].metrics[spec.key];
         const yRatio = cellMetric.actualPct !== null ? cellMetric.actualPct / 100 : null;
+        const cappedRatio = cellMetric.achPct !== null ? cellMetric.achPct / 100 : null;
         const valNum = cellMetric.value;
         const srcRef = spec.refs[mIdx];
 
@@ -2210,17 +2417,18 @@ export async function buildImpStaffIPPWorkbook(
         actCell.alignment = { vertical: 'middle', horizontal: 'center' };
 
         const achCell = wsScore.getCell(r, baseCol + 1);
+        // Lampiran A exact formula: % Ach = MIN(1, Actual / Target)
         achCell.value = {
-          formula: `IF(${cAct}${r}="","",${cAct}${r}/$H$${r})`,
-          result: yRatio !== null ? yRatio : '',
+          formula: `IF(${cAct}${r}="","",MIN(1,${cAct}${r}/$H$${r}))`,
+          result: cappedRatio !== null ? cappedRatio : '',
         };
         achCell.numFmt = '0.0%';
         achCell.alignment = { vertical: 'middle', horizontal: 'center' };
         achCell.font = {
           name: FONT_NAME,
-          size: 9,
-          bold: yRatio !== null,
-          color: { argb: scoreColorForRatio(yRatio) },
+          size: FONT_SCORE_SIZE,
+          bold: cappedRatio !== null,
+          color: { argb: scoreColorForRatio(cappedRatio) },
         };
 
         const valCell = wsScore.getCell(r, baseCol + 2);
@@ -2230,9 +2438,9 @@ export async function buildImpStaffIPPWorkbook(
         };
         valCell.numFmt = '0.00';
         valCell.alignment = { vertical: 'middle', horizontal: 'center' };
-        valCell.font = { name: FONT_NAME, size: 9, bold: true };
+        valCell.font = { name: FONT_NAME, size: FONT_SCORE_SIZE, bold: true };
       }
-      wsScore.getRow(r).height = 21;
+      wsScore.getRow(r).height = 24;
     });
 
     // Subtotal Goals row (28 / 58)
@@ -2240,12 +2448,20 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.getCell(goalsSubRow, 2).value = 'SUBTOTAL GOALS (Max 80,00)';
     wsScore.getCell(goalsSubRow, 7).value = 1;
     wsScore.getCell(goalsSubRow, 7).numFmt = '0%';
-    styleRange(wsScore, goalsSubRow, 2, goalsSubRow, 26, {
-      fill: ROW_SECTION,
-      font: { size: 9, bold: true, color: { argb: NAVY_DARK } },
-      border: MED_BOTTOM_NAVY,
-      alignment: { vertical: 'middle', horizontal: 'center' },
-    });
+    styleRange(
+      wsScore,
+      goalsSubRow,
+      2,
+      goalsSubRow,
+      26,
+      {
+        fill: ROW_SECTION,
+        font: { size: FONT_SCORE_SIZE, bold: true, color: { argb: TITLE_DARK } },
+        border: MED_BOTTOM_ROSE,
+        alignment: { vertical: 'middle', horizontal: 'center' },
+      },
+      FONT_SCORE_SIZE
+    );
     wsScore.getCell(goalsSubRow, 2).alignment = { vertical: 'middle', horizontal: 'left' };
     for (let i = 0; i < 6; i++) {
       const mIdx = monthStart + i;
@@ -2259,7 +2475,7 @@ export async function buildImpStaffIPPWorkbook(
       };
       cell.numFmt = '0.00';
     }
-    wsScore.getRow(goalsSubRow).height = 22;
+    wsScore.getRow(goalsSubRow).height = 26;
 
     // Behavior Review section
     wsScore.mergeCells(behCatRow, 2, behEndRow, 2);
@@ -2269,23 +2485,39 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.getCell(behCatRow, 3).value = 'Behavior Review\n(360-Degree)';
     wsScore.getCell(behCatRow, 4).value = 0.2;
     wsScore.getCell(behCatRow, 4).numFmt = '0%';
-    styleRange(wsScore, behCatRow, 2, behEndRow, 4, {
-      fill: ROW_WHITE,
-      font: { size: 9, bold: true },
-      alignment: { vertical: 'middle', horizontal: 'center', wrapText: true },
-      border: THIN_BORDER,
-    });
+    styleRange(
+      wsScore,
+      behCatRow,
+      2,
+      behEndRow,
+      4,
+      {
+        fill: ROW_WHITE,
+        font: { size: FONT_SCORE_SIZE, bold: true },
+        alignment: { vertical: 'middle', horizontal: 'center', wrapText: true },
+        border: THIN_BORDER,
+      },
+      FONT_SCORE_SIZE
+    );
 
     wsScore.mergeCells(behCatRow, 5, behCatRow, 26);
     wsScore.getCell(behCatRow, 5).value =
       'ATTITUDE / BEHAVIOR COMPETENCY (Input nilai 0%–100% pada kolom Actual saat penilaian 360°)';
-    styleRange(wsScore, behCatRow, 5, behCatRow, 26, {
-      fill: ROW_SECTION,
-      font: { size: 9, bold: true, color: { argb: NAVY_DARK } },
-      border: THIN_BORDER,
-      alignment: { vertical: 'middle', horizontal: 'left' },
-    });
-    wsScore.getRow(behCatRow).height = 19;
+    styleRange(
+      wsScore,
+      behCatRow,
+      5,
+      behCatRow,
+      26,
+      {
+        fill: ROW_SECTION,
+        font: { size: FONT_SCORE_SIZE, bold: true, color: { argb: TITLE_DARK } },
+        border: THIN_BORDER,
+        alignment: { vertical: 'middle', horizontal: 'left' },
+      },
+      FONT_SCORE_SIZE
+    );
+    wsScore.getRow(behCatRow).height = 22;
 
     const behItems: { key: 'resp' | 'pos' | 'exc' | 'compas' | 'team'; label: string }[] = [
       { key: 'resp', label: 'Responsiveness' },
@@ -2300,12 +2532,20 @@ export async function buildImpStaffIPPWorkbook(
       wsScore.getCell(r, 6).value = b.label;
       wsScore.getCell(r, 7).value = 0.2;
       wsScore.getCell(r, 8).value = 1;
-      styleRange(wsScore, r, 5, r, 26, {
-        fill: ROW_WHITE,
-        font: { size: 9 },
-        border: THIN_BORDER,
-        alignment: { vertical: 'middle' },
-      });
+      styleRange(
+        wsScore,
+        r,
+        5,
+        r,
+        26,
+        {
+          fill: ROW_WHITE,
+          font: { size: FONT_SCORE_SIZE },
+          border: THIN_BORDER,
+          alignment: { vertical: 'middle' },
+        },
+        FONT_SCORE_SIZE
+      );
       wsScore.getCell(r, 5).alignment = { vertical: 'middle', horizontal: 'center' };
       wsScore.getCell(r, 7).alignment = { vertical: 'middle', horizontal: 'center' };
       wsScore.getCell(r, 7).numFmt = '0%';
@@ -2328,8 +2568,8 @@ export async function buildImpStaffIPPWorkbook(
 
         const achCell = wsScore.getCell(r, baseCol + 1);
         achCell.value = {
-          formula: `IF(${cAct}${r}="","",${cAct}${r}/$H$${r})`,
-          result: ratio !== null ? ratio : '',
+          formula: `IF(${cAct}${r}="","",MIN(1,${cAct}${r}/$H$${r}))`,
+          result: ratio !== null ? Math.min(1, ratio) : '',
         };
         achCell.numFmt = '0.0%';
         achCell.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -2342,7 +2582,7 @@ export async function buildImpStaffIPPWorkbook(
         valCell.numFmt = '0.00';
         valCell.alignment = { vertical: 'middle', horizontal: 'center' };
       }
-      wsScore.getRow(r).height = 19;
+      wsScore.getRow(r).height = 22;
     });
 
     // Subtotal Behavior row (35 / 65)
@@ -2350,12 +2590,20 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.getCell(behSubRow, 2).value = 'SUBTOTAL BEHAVIOR REVIEW (Max 20,00)';
     wsScore.getCell(behSubRow, 7).value = 1;
     wsScore.getCell(behSubRow, 7).numFmt = '0%';
-    styleRange(wsScore, behSubRow, 2, behSubRow, 26, {
-      fill: ROW_SECTION,
-      font: { size: 9, bold: true, color: { argb: TEXT_DARK } },
-      border: THIN_BORDER,
-      alignment: { vertical: 'middle', horizontal: 'center' },
-    });
+    styleRange(
+      wsScore,
+      behSubRow,
+      2,
+      behSubRow,
+      26,
+      {
+        fill: ROW_SECTION,
+        font: { size: FONT_SCORE_SIZE, bold: true, color: { argb: TEXT_DARK } },
+        border: THIN_BORDER,
+        alignment: { vertical: 'middle', horizontal: 'center' },
+      },
+      FONT_SCORE_SIZE
+    );
     wsScore.getCell(behSubRow, 2).alignment = { vertical: 'middle', horizontal: 'left' };
     for (let i = 0; i < 6; i++) {
       const mIdx = monthStart + i;
@@ -2369,7 +2617,7 @@ export async function buildImpStaffIPPWorkbook(
       };
       cell.numFmt = '0.00';
     }
-    wsScore.getRow(behSubRow).height = 21;
+    wsScore.getRow(behSubRow).height = 24;
 
     // TOTAL IPP row (36 / 66)
     wsScore.mergeCells(totalRow, 2, totalRow, 3);
@@ -2381,12 +2629,20 @@ export async function buildImpStaffIPPWorkbook(
     wsScore.getCell(totalRow, 4).numFmt = '0%';
     wsScore.mergeCells(totalRow, 5, totalRow, 8);
     wsScore.getCell(totalRow, 5).value = 'TOTAL SKOR IPP (GOALS + BEHAVIOR)';
-    styleRange(wsScore, totalRow, 2, totalRow, 26, {
-      fill: ROW_SUBTOTAL,
-      font: { size: 10, bold: true, color: { argb: NAVY_DARK } },
-      border: MED_BOTTOM_NAVY,
-      alignment: { vertical: 'middle', horizontal: 'center' },
-    });
+    styleRange(
+      wsScore,
+      totalRow,
+      2,
+      totalRow,
+      26,
+      {
+        fill: ROW_SUBTOTAL,
+        font: { size: FONT_SCORE_SIZE, bold: true, color: { argb: TITLE_DARK } },
+        border: MED_BOTTOM_ROSE,
+        alignment: { vertical: 'middle', horizontal: 'center' },
+      },
+      FONT_SCORE_SIZE
+    );
     wsScore.getCell(totalRow, 5).alignment = { vertical: 'middle', horizontal: 'left' };
     for (let i = 0; i < 6; i++) {
       const mIdx = monthStart + i;
@@ -2400,7 +2656,7 @@ export async function buildImpStaffIPPWorkbook(
       };
       cell.numFmt = '0.00';
     }
-    wsScore.getRow(totalRow).height = 24;
+    wsScore.getRow(totalRow).height = 28;
   };
 
   buildSemesterBlock(9, 0);
@@ -2409,13 +2665,21 @@ export async function buildImpStaffIPPWorkbook(
   // Catatan row 67
   wsScore.mergeCells('B67:Z67');
   wsScore.getCell('B67').value =
-    'Catatan: (1) Seluruh nilai Actual ditarik langsung dari kolom L (Act Performance YTD) pada masing-masing tabel detail di Sheet 1–3 (Opsi A — tanpa tabel rekap terpisah). (2) Kuartal Audit Documentation & Filling yang belum terbit dibiarkan kosong agar tidak dihitung 0%.';
-  styleRange(wsScore, 67, 2, 67, 26, {
-    fill: ROW_WHITE,
-    font: { size: 8, italic: true, color: { argb: TEXT_MUTED } },
-    alignment: { vertical: 'middle', horizontal: 'left', wrapText: true },
-  });
-  wsScore.getRow(67).height = 24;
+    'Catatan: (1) Actual ditarik langsung dari kolom L (Act Performance YTD) pada tab 1–3; % Ach = MIN(1, Actual ÷ Target); Value = % Ach × Bobot × 80% × 100. (2) Kuartal Audit Documentation & Filling yang belum terbit dibiarkan kosong.';
+  styleRange(
+    wsScore,
+    67,
+    2,
+    67,
+    26,
+    {
+      fill: ROW_WHITE,
+      font: { size: 10, italic: true, color: { argb: TEXT_MUTED } },
+      alignment: { vertical: 'middle', horizontal: 'left', wrapText: true },
+    },
+    10
+  );
+  wsScore.getRow(67).height = 26;
 
   // Pengesahan block rows 69–74
   const approvers = resolveApprovers(employee, teamUsers);
@@ -2434,24 +2698,44 @@ export async function buildImpStaffIPPWorkbook(
     sigMerges.forEach(([c1, c2], idx) => {
       wsScore.mergeCells(r, c1, r, c2);
       wsScore.getCell(r, c1).value = vals[idx];
-      styleRange(wsScore, r, c1, r, c2, {
-        fill: isHdr ? HEADER_BLUE : ROW_WHITE,
-        font: { size: 9, bold: isHdr || idx === 0, color: { argb: isHdr ? NAVY_DARK : TEXT_DARK } },
-        alignment: { vertical: 'middle', horizontal: idx === 0 ? 'left' : 'center' },
-        border: THIN_BORDER,
-      });
+      styleRange(
+        wsScore,
+        r,
+        c1,
+        r,
+        c2,
+        {
+          fill: isHdr ? HEADER_SCORECARD : ROW_WHITE,
+          font: {
+            size: FONT_SCORE_SIZE,
+            bold: isHdr || idx === 0,
+            color: { argb: isHdr ? TITLE_DARK : TEXT_DARK },
+          },
+          alignment: { vertical: 'middle', horizontal: idx === 0 ? 'left' : 'center' },
+          border: THIN_BORDER,
+        },
+        FONT_SCORE_SIZE
+      );
     });
-    wsScore.getRow(r).height = isHdr ? 22 : 20;
+    wsScore.getRow(r).height = isHdr ? 26 : 24;
   });
   sigMerges.forEach(([c1, c2], idx) => {
     wsScore.mergeCells(71, c1, 73, c2);
     if (idx === 0) wsScore.getCell(71, c1).value = 'TANDA TANGAN';
-    styleRange(wsScore, 71, c1, 73, c2, {
-      fill: ROW_WHITE,
-      font: { size: 9, bold: idx === 0 },
-      alignment: { vertical: 'middle', horizontal: idx === 0 ? 'left' : 'center' },
-      border: THIN_BORDER,
-    });
+    styleRange(
+      wsScore,
+      71,
+      c1,
+      73,
+      c2,
+      {
+        fill: ROW_WHITE,
+        font: { size: FONT_SCORE_SIZE, bold: idx === 0 },
+        alignment: { vertical: 'middle', horizontal: idx === 0 ? 'left' : 'center' },
+        border: THIN_BORDER,
+      },
+      FONT_SCORE_SIZE
+    );
   });
 
   // Page setup for all 6 sheets
@@ -2517,4 +2801,3 @@ export async function exportImpStaffIPPToExcel(
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   return result.filename;
 }
-

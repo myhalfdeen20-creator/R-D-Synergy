@@ -19,6 +19,11 @@ import {
   NPL_MAX_REPORT_REVISIONS,
   NPL_MONTHS_ID,
 } from './nplStaffKpi';
+import {
+  IPP_HEADER_PATTERNS,
+  isLikelyDetailHeaderRow,
+  resolveHeaderColumns,
+} from './ippHeaderDetect';
 
 export interface NplStaffIPPParseMetadata {
   detectedPicKey: string;
@@ -181,12 +186,29 @@ function normalizeMatchTitle(raw: string): string {
 
 function findSheetByKeywords(
   wb: ExcelJS.Workbook,
-  keywords: string[]
+  keywords: string[],
+  contentMatchers?: RegExp[]
 ): ExcelJS.Worksheet | undefined {
-  return wb.worksheets.find((ws) => {
+  const byName = wb.worksheets.find((ws) => {
     if (ws.state === 'hidden' || ws.state === 'veryHidden') return false;
     const n = ws.name.trim().toLowerCase();
     return keywords.some((kw) => n.includes(kw));
+  });
+  if (byName || !contentMatchers || contentMatchers.length === 0) return byName;
+
+  return wb.worksheets.find((ws) => {
+    if (ws.state === 'hidden' || ws.state === 'veryHidden') return false;
+    const maxR = Math.min(ws.rowCount || 35, 35);
+    const maxC = Math.min(ws.columnCount || 12, 12);
+    const chunks: string[] = [];
+    for (let r = 1; r <= maxR; r++) {
+      for (let c = 1; c <= maxC; c++) {
+        const s = cellText(ws, r, c);
+        if (s) chunks.push(s);
+      }
+    }
+    const text = chunks.join(' ');
+    return contentMatchers.some((rx) => rx.test(text));
   });
 }
 
@@ -348,39 +370,93 @@ export async function parseNplStaffIPPWorkbook(
   const projects: Project[] = [];
   const projectsByMonthAndKey = new Map<string, Project>();
 
+  const defaultNplDetailCols = {
+    no: 2,
+    goals: 3,
+    indicator: 4,
+    pic: 5,
+    target: 6,
+    month: 7,
+    actual: 8,
+    index: 10,
+    note: 13,
+  };
+
+  const resolveNplDetailCols = (ws: ExcelJS.Worksheet, headerRow: number) =>
+    resolveHeaderColumns(
+      ws,
+      headerRow,
+      [
+        { key: 'no', patterns: [...IPP_HEADER_PATTERNS.no], fallback: defaultNplDetailCols.no },
+        { key: 'goals', patterns: [...IPP_HEADER_PATTERNS.goals], fallback: defaultNplDetailCols.goals },
+        { key: 'indicator', patterns: [...IPP_HEADER_PATTERNS.indicator], fallback: defaultNplDetailCols.indicator },
+        { key: 'pic', patterns: [...IPP_HEADER_PATTERNS.pic], fallback: defaultNplDetailCols.pic },
+        { key: 'target', patterns: [...IPP_HEADER_PATTERNS.target], fallback: defaultNplDetailCols.target },
+        { key: 'month', patterns: [...IPP_HEADER_PATTERNS.month], fallback: defaultNplDetailCols.month },
+        {
+          key: 'actual',
+          patterns: [...IPP_HEADER_PATTERNS.actual],
+          fallback: defaultNplDetailCols.actual,
+          exclude: [/%-?\s*ach/i, /per\s*(bulan|kuartal)/i],
+        },
+        {
+          key: 'index',
+          patterns: [...IPP_HEADER_PATTERNS.index],
+          fallback: defaultNplDetailCols.index,
+          exclude: [/rata-?rata/i],
+        },
+        { key: 'note', patterns: [...IPP_HEADER_PATTERNS.note], fallback: defaultNplDetailCols.note },
+      ],
+      { minCol: 1, maxCol: 16 }
+    );
+
   // ============================================================================
   // SHEET 2: 1. NPL Dev Project (Tables 2a Timeline, 2b Recommendation, 2c Closed)
   // ============================================================================
-  const wsDevProj = findSheetByKeywords(wb, ['npl dev project', '1. npl dev']);
+  const wsDevProj = findSheetByKeywords(
+    wb,
+    ['npl dev project', '1. npl dev'],
+    [/2a\.\s*timeline/i, /2b\.\s*recommendation/i]
+  );
   if (wsDevProj) {
     let section: 'none' | '2a' | '2b' | '2c' = 'none';
     let lastMonthIdx = -1;
     let projSeq = 1;
+    let cols2 = { ...defaultNplDetailCols };
 
     for (let r = 1; r <= wsDevProj.rowCount; r++) {
-      const bTxt = cellText(wsDevProj, r, 2);
-      const cTxt = cellText(wsDevProj, r, 3);
-      const dTxt = cellText(wsDevProj, r, 4);
-      const eTxt = cellText(wsDevProj, r, 5);
-      const gTxt = cellText(wsDevProj, r, 7);
-      const rowBanner = `${bTxt} ${cTxt} ${dTxt}`.toLowerCase();
+      const rowBanner = [1, 2, 3, 4, 5].map((c) => cellText(wsDevProj, r, c)).join(' ').toLowerCase();
+      const rawDTxt = cellText(wsDevProj, r, cols2.indicator);
 
       if (rowBanner.includes('2a.') || rowBanner.includes('timeline accuracy')) {
         section = '2a';
         lastMonthIdx = -1;
+        cols2 = { ...defaultNplDetailCols };
         continue;
       }
-      if (rowBanner.includes('2b.') || (rowBanner.includes('recommendation') && !dTxt)) {
+      if (rowBanner.includes('2b.') || (rowBanner.includes('recommendation') && !rawDTxt)) {
         section = '2b';
         lastMonthIdx = -1;
+        cols2 = { ...defaultNplDetailCols };
         continue;
       }
-      if (rowBanner.includes('2c.') || (rowBanner.includes('closed project') && !dTxt)) {
+      if (rowBanner.includes('2c.') || (rowBanner.includes('closed project') && !rawDTxt)) {
         section = '2c';
         lastMonthIdx = -1;
+        cols2 = { ...defaultNplDetailCols };
         continue;
       }
-      // Skip table header rows
+
+      if (section !== 'none' && isLikelyDetailHeaderRow(wsDevProj, r, 1, 16)) {
+        cols2 = resolveNplDetailCols(wsDevProj, r);
+        continue;
+      }
+
+      const bTxt = cellText(wsDevProj, r, cols2.no);
+      const dTxt = cellText(wsDevProj, r, cols2.indicator);
+      const eTxt = cellText(wsDevProj, r, cols2.pic);
+      const gTxt = cellText(wsDevProj, r, cols2.month);
+
       if (bTxt.toLowerCase() === 'no' && dTxt.toLowerCase().includes('indikator')) {
         continue;
       }
@@ -394,10 +470,10 @@ export async function parseNplStaffIPPWorkbook(
 
       if (section === '2a') {
         if (!dTxt || /^tidak ada project/i.test(dTxt)) continue;
-        const targetIso = parseIsoDateCell(wsDevProj, r, 6);
-        const actualIso = parseIsoDateCell(wsDevProj, r, 8);
-        const idxNum = cellNumber(wsDevProj, r, 10);
-        const note = cellText(wsDevProj, r, 13);
+        const targetIso = parseIsoDateCell(wsDevProj, r, cols2.target);
+        const actualIso = parseIsoDateCell(wsDevProj, r, cols2.actual);
+        const idxNum = cellNumber(wsDevProj, r, cols2.index);
+        const note = cellText(wsDevProj, r, cols2.note);
         const isMain =
           /main project/i.test(eTxt) ||
           /\(main project\)/i.test(dTxt) ||
@@ -459,7 +535,7 @@ export async function parseNplStaffIPPWorkbook(
         const rec: NplRecommendationEntry = {
           id: `npl-rec-${detectedYear}-${mKey}-${(months[mKey].nplStaff!.recommendations?.length || 0) + 1}`,
           indicator: dTxt,
-          note: cellText(wsDevProj, r, 13) || undefined,
+          note: cellText(wsDevProj, r, cols2.note) || undefined,
         };
         months[mKey].nplStaff!.recommendations!.push(rec);
       }
@@ -471,33 +547,48 @@ export async function parseNplStaffIPPWorkbook(
   // ============================================================================
   // SHEET 3: 2. NPL Dev Operation (3a Productivity, 3b Kaizen, 3c SLA)
   // ============================================================================
-  const wsDevOp = findSheetByKeywords(wb, ['npl dev operation', '2. npl dev']);
+  const wsDevOp = findSheetByKeywords(
+    wb,
+    ['npl dev operation', '2. npl dev'],
+    [/3a\.\s*productivity/i, /3b\.\s*improvement/i, /3c\.\s*sla/i]
+  );
   if (wsDevOp) {
     let section: 'none' | '3a' | '3b' | '3c' = 'none';
     let lastMonthIdx = -1;
+    let cols3 = { ...defaultNplDetailCols };
 
     for (let r = 1; r <= wsDevOp.rowCount; r++) {
-      const bTxt = cellText(wsDevOp, r, 2);
-      const cTxt = cellText(wsDevOp, r, 3);
-      const dTxt = cellText(wsDevOp, r, 4);
-      const gTxt = cellText(wsDevOp, r, 7);
-      const rowBanner = `${bTxt} ${cTxt} ${dTxt}`.toLowerCase();
+      const rowBanner = [1, 2, 3, 4, 5].map((c) => cellText(wsDevOp, r, c)).join(' ').toLowerCase();
+      const rawGTxt = cellText(wsDevOp, r, cols3.month);
 
-      if (rowBanner.includes('3a.') || (rowBanner.includes('productivity level') && !gTxt)) {
+      if (rowBanner.includes('3a.') || (rowBanner.includes('productivity level') && !rawGTxt)) {
         section = '3a';
         lastMonthIdx = -1;
+        cols3 = { ...defaultNplDetailCols };
         continue;
       }
-      if (rowBanner.includes('3b.') || (rowBanner.includes('improvement level') && !gTxt)) {
+      if (rowBanner.includes('3b.') || (rowBanner.includes('improvement level') && !rawGTxt)) {
         section = '3b';
         lastMonthIdx = -1;
+        cols3 = { ...defaultNplDetailCols };
         continue;
       }
-      if (rowBanner.includes('3c.') || (rowBanner.includes('sla completed') && !gTxt)) {
+      if (rowBanner.includes('3c.') || (rowBanner.includes('sla completed') && !rawGTxt)) {
         section = '3c';
         lastMonthIdx = -1;
+        cols3 = { ...defaultNplDetailCols };
         continue;
       }
+
+      if (section !== 'none' && isLikelyDetailHeaderRow(wsDevOp, r, 1, 16)) {
+        cols3 = resolveNplDetailCols(wsDevOp, r);
+        continue;
+      }
+
+      const bTxt = cellText(wsDevOp, r, cols3.no);
+      const dTxt = cellText(wsDevOp, r, cols3.indicator);
+      const gTxt = cellText(wsDevOp, r, cols3.month);
+
       if (bTxt.toLowerCase() === 'no' && (dTxt.toLowerCase().includes('indikator') || dTxt.toLowerCase().includes('output'))) {
         continue;
       }
@@ -509,15 +600,15 @@ export async function parseNplStaffIPPWorkbook(
       const mKey = MONTHS[mIdx];
 
       if (section === '3a') {
-        const wDays = cellNumber(wsDevOp, r, 6);
-        const note = cellText(wsDevOp, r, 13);
+        const wDays = cellNumber(wsDevOp, r, cols3.target);
+        const note = cellText(wsDevOp, r, cols3.note);
         if (wDays !== null && wDays > 0) {
           months[mKey].nplStaff!.workingDays = Math.round(wDays);
         }
         if (note) months[mKey].nplStaff!.workingDaysNote = note;
       } else if (section === '3b') {
-        const achNum = cellNumber(wsDevOp, r, 8);
-        const note = cellText(wsDevOp, r, 13);
+        const achNum = cellNumber(wsDevOp, r, cols3.actual);
+        const note = cellText(wsDevOp, r, cols3.note);
         const isBlankPlaceholder =
           /^\[input kaizen/i.test(dTxt) || (achNum === null && !dTxt);
         if (isBlankPlaceholder) {
@@ -535,7 +626,7 @@ export async function parseNplStaffIPPWorkbook(
           if (note) months[mKey].nplStaff!.kaizenNote = note;
         }
       } else if (section === '3c') {
-        const note = cellText(wsDevOp, r, 13);
+        const note = cellText(wsDevOp, r, cols3.note);
         if (/^\[input aktivitas sla/i.test(dTxt)) {
           months[mKey].nplStaff!.slaBlankSlot = true;
           if (note) months[mKey].nplStaff!.slaNote = note;
@@ -554,10 +645,15 @@ export async function parseNplStaffIPPWorkbook(
   // ============================================================================
   // SHEET 4: 3. Sensory & Report (4a Sensory Analysis Quality, 4b Accuracy of Report)
   // ============================================================================
-  const wsSensRep = findSheetByKeywords(wb, ['sensory', '3. sensory']);
+  const wsSensRep = findSheetByKeywords(
+    wb,
+    ['sensory', '3. sensory'],
+    [/4a\.\s*sensory/i, /4b\.\s*accuracy\s*of\s*report/i]
+  );
   if (wsSensRep) {
     let section: 'none' | '4a' | '4b' = 'none';
     let lastMonthIdx = -1;
+    let cols4 = { ...defaultNplDetailCols };
     let pendingSensory: {
       mKey: string;
       entry: NplSensoryTestEntry;
@@ -571,27 +667,36 @@ export async function parseNplStaffIPPWorkbook(
     };
 
     for (let r = 1; r <= wsSensRep.rowCount; r++) {
-      const bTxt = cellText(wsSensRep, r, 2);
-      const cTxt = cellText(wsSensRep, r, 3);
-      const dTxt = cellText(wsSensRep, r, 4);
-      const eTxt = cellText(wsSensRep, r, 5);
-      const fTxt = cellText(wsSensRep, r, 6);
-      const gTxt = cellText(wsSensRep, r, 7);
-      const hTxt = cellText(wsSensRep, r, 8);
-      const rowBanner = `${bTxt} ${cTxt} ${dTxt}`.toLowerCase();
+      const rowBanner = [1, 2, 3, 4, 5].map((c) => cellText(wsSensRep, r, c)).join(' ').toLowerCase();
+      const rawGTxt = cellText(wsSensRep, r, cols4.month);
 
-      if (rowBanner.includes('4a.') || (rowBanner.includes('sensory analysis quality') && !gTxt)) {
+      if (rowBanner.includes('4a.') || (rowBanner.includes('sensory analysis quality') && !rawGTxt)) {
         flushSensory();
         section = '4a';
         lastMonthIdx = -1;
+        cols4 = { ...defaultNplDetailCols };
         continue;
       }
-      if (rowBanner.includes('4b.') || (rowBanner.includes('accuracy of report') && !gTxt)) {
+      if (rowBanner.includes('4b.') || (rowBanner.includes('accuracy of report') && !rawGTxt)) {
         flushSensory();
         section = '4b';
         lastMonthIdx = -1;
+        cols4 = { ...defaultNplDetailCols };
         continue;
       }
+
+      if (section !== 'none' && isLikelyDetailHeaderRow(wsSensRep, r, 1, 16)) {
+        cols4 = resolveNplDetailCols(wsSensRep, r);
+        continue;
+      }
+
+      const bTxt = cellText(wsSensRep, r, cols4.no);
+      const dTxt = cellText(wsSensRep, r, cols4.indicator);
+      const eTxt = cellText(wsSensRep, r, cols4.pic);
+      const fTxt = cellText(wsSensRep, r, cols4.target);
+      const gTxt = cellText(wsSensRep, r, cols4.month);
+      const hTxt = cellText(wsSensRep, r, cols4.actual);
+
       if (bTxt.toLowerCase() === 'no' && dTxt.toLowerCase().includes('indikator')) {
         continue;
       }
@@ -603,7 +708,7 @@ export async function parseNplStaffIPPWorkbook(
       const mKey = MONTHS[mIdx];
 
       if (section === '4a') {
-        const note = cellText(wsSensRep, r, 13);
+        const note = cellText(wsSensRep, r, cols4.note);
         if (/^\[input uji sensori/i.test(dTxt)) {
           flushSensory();
           months[mKey].nplStaff!.sensoryBlankSlot = true;
@@ -611,7 +716,7 @@ export async function parseNplStaffIPPWorkbook(
           continue;
         }
         const attrLow = eTxt.toLowerCase();
-        const idxNum = cellNumber(wsSensRep, r, 10);
+        const idxNum = cellNumber(wsSensRep, r, cols4.index);
         if (attrLow.includes('metode')) {
           flushSensory();
           pendingSensory = {
@@ -637,14 +742,14 @@ export async function parseNplStaffIPPWorkbook(
         }
       } else if (section === '4b') {
         if (!dTxt) continue;
-        const maxRev = cellNumber(wsSensRep, r, 6) ?? NPL_MAX_REPORT_REVISIONS;
-        const revNum = cellNumber(wsSensRep, r, 8) ?? 0;
+        const maxRev = cellNumber(wsSensRep, r, cols4.target) ?? NPL_MAX_REPORT_REVISIONS;
+        const revNum = cellNumber(wsSensRep, r, cols4.actual) ?? 0;
         const doc: NplReportAccuracyEntry = {
           id: `npl-rep-${detectedYear}-${mKey}-${(months[mKey].nplStaff!.reportDocs?.length || 0) + 1}`,
           documentName: dTxt,
           maxRevisions: maxRev,
           revisions: revNum,
-          note: cellText(wsSensRep, r, 13) || undefined,
+          note: cellText(wsSensRep, r, cols4.note) || undefined,
         };
         months[mKey].nplStaff!.reportDocs!.push(doc);
       }
@@ -657,37 +762,53 @@ export async function parseNplStaffIPPWorkbook(
   // ============================================================================
   // SHEET 5: 4. Maintaining NPL System Std. (5a Compliance, 5b Complain, 5c Audit)
   // ============================================================================
-  const wsMaint = findSheetByKeywords(wb, ['maintaining npl', '4. maintaining']);
+  const wsMaint = findSheetByKeywords(
+    wb,
+    ['maintaining npl', '4. maintaining'],
+    [/5a\.\s*system\s*compliance/i, /5b\.\s*number\s*of\s*complain/i, /5c\.\s*documentation/i]
+  );
   if (wsMaint) {
     let section: 'none' | '5a' | '5b' | '5c' = 'none';
     let lastMonthIdx = -1;
     let lastPeriodKey: NplAuditPeriodKey | null = null;
     let curComplianceProj: Project | null = null;
+    let cols5 = { ...defaultNplDetailCols };
 
     for (let r = 1; r <= wsMaint.rowCount; r++) {
-      const bTxt = cellText(wsMaint, r, 2);
-      const cTxt = cellText(wsMaint, r, 3);
-      const dTxt = cellText(wsMaint, r, 4);
-      const eTxt = cellText(wsMaint, r, 5);
-      const gTxt = cellText(wsMaint, r, 7);
-      const rowBanner = `${bTxt} ${cTxt} ${dTxt}`.toLowerCase();
+      const rowBanner = [1, 2, 3, 4, 5].map((c) => cellText(wsMaint, r, c)).join(' ').toLowerCase();
+      const rawETxt = cellText(wsMaint, r, cols5.pic);
+      const rawGTxt = cellText(wsMaint, r, cols5.month);
 
-      if (rowBanner.includes('5a.') || (rowBanner.includes('system compliance') && !eTxt)) {
+      if (rowBanner.includes('5a.') || (rowBanner.includes('system compliance') && !rawETxt)) {
         section = '5a';
         lastMonthIdx = -1;
         curComplianceProj = null;
+        cols5 = { ...defaultNplDetailCols };
         continue;
       }
-      if (rowBanner.includes('5b.') || (rowBanner.includes('number of complain') && !gTxt)) {
+      if (rowBanner.includes('5b.') || (rowBanner.includes('number of complain') && !rawGTxt)) {
         section = '5b';
         lastMonthIdx = -1;
+        cols5 = { ...defaultNplDetailCols };
         continue;
       }
-      if (rowBanner.includes('5c.') || (rowBanner.includes('documentation') && !gTxt)) {
+      if (rowBanner.includes('5c.') || (rowBanner.includes('documentation') && !rawGTxt)) {
         section = '5c';
         lastPeriodKey = null;
+        cols5 = { ...defaultNplDetailCols };
         continue;
       }
+
+      if (section !== 'none' && isLikelyDetailHeaderRow(wsMaint, r, 1, 16)) {
+        cols5 = resolveNplDetailCols(wsMaint, r);
+        continue;
+      }
+
+      const bTxt = cellText(wsMaint, r, cols5.no);
+      const dTxt = cellText(wsMaint, r, cols5.indicator);
+      const eTxt = cellText(wsMaint, r, cols5.pic);
+      const gTxt = cellText(wsMaint, r, cols5.month);
+
       if (bTxt.toLowerCase() === 'no' && dTxt.toLowerCase().includes('indikator')) {
         continue;
       }
@@ -711,7 +832,7 @@ export async function parseNplStaffIPPWorkbook(
             if (bTxt && curComplianceProj.nplMeta) {
               curComplianceProj.nplMeta.complianceCode = bTxt;
             }
-            const note5a = cellText(wsMaint, r, 13);
+            const note5a = cellText(wsMaint, r, cols5.note);
             if (note5a && curComplianceProj.nplMeta && !curComplianceProj.nplMeta.complianceNote) {
               curComplianceProj.nplMeta.complianceNote = note5a;
             }
@@ -719,15 +840,15 @@ export async function parseNplStaffIPPWorkbook(
         }
 
         if (curComplianceProj) {
-          const targetIso = parseIsoDateCell(wsMaint, r, 6);
-          const actualIso = parseIsoDateCell(wsMaint, r, 8);
-          const idxNum = cellNumber(wsMaint, r, 10);
+          const targetIso = parseIsoDateCell(wsMaint, r, cols5.target);
+          const actualIso = parseIsoDateCell(wsMaint, r, cols5.actual);
+          const idxNum = cellNumber(wsMaint, r, cols5.index);
           const stRec: NplComplianceStageRecord = {
             stageName: eTxt,
             targetDate: targetIso || undefined,
             actualDate: actualIso || undefined,
             index: idxNum === 0 || idxNum === 1 ? (idxNum as 0 | 1) : null,
-            note: cellText(wsMaint, r, 13) || undefined,
+            note: cellText(wsMaint, r, cols5.note) || undefined,
           };
           curComplianceProj.nplMeta = {
             ...(curComplianceProj.nplMeta || {}),
@@ -739,8 +860,8 @@ export async function parseNplStaffIPPWorkbook(
         if (parsedMIdx >= 0) lastMonthIdx = parsedMIdx;
         if (lastMonthIdx < 0 || lastMonthIdx > 11) continue;
         const mKey = MONTHS[lastMonthIdx];
-        const compCnt = cellNumber(wsMaint, r, 8);
-        const note = cellText(wsMaint, r, 13);
+        const compCnt = cellNumber(wsMaint, r, cols5.actual);
+        const note = cellText(wsMaint, r, cols5.note);
         if (compCnt !== null) {
           months[mKey].nplStaff!.complainCount = Math.max(0, Math.round(compCnt));
         }
@@ -750,8 +871,8 @@ export async function parseNplStaffIPPWorkbook(
         if (pKey) lastPeriodKey = pKey;
         if (!pKey || !dTxt) continue;
 
-        const targetRaw = cellNumber(wsMaint, r, 6);
-        const actualRaw = cellNumber(wsMaint, r, 8);
+        const targetRaw = cellNumber(wsMaint, r, cols5.target);
+        const actualRaw = cellNumber(wsMaint, r, cols5.actual);
         const targetPct =
           targetRaw !== null ? (targetRaw <= 1 ? Math.round(targetRaw * 100) : targetRaw) : 100;
         const actualPct =
@@ -768,7 +889,7 @@ export async function parseNplStaffIPPWorkbook(
           auditName: dTxt,
           targetPct,
           actualPct,
-          note: cellText(wsMaint, r, 13) || undefined,
+          note: cellText(wsMaint, r, cols5.note) || undefined,
         };
         months[storeMonthKey].nplStaff!.docAudits!.push(auditItem);
       }
@@ -780,13 +901,28 @@ export async function parseNplStaffIPPWorkbook(
   // ============================================================================
   // SHEET 6: NPL Launch
   // ============================================================================
-  const wsLaunch = findSheetByKeywords(wb, ['npl launch', 'launch']);
+  const wsLaunch = findSheetByKeywords(wb, ['npl launch', 'launch'], [/nama\s*menu/i, /tanggal\s*launch/i]);
   const launchEntries: NplLaunchEntry[] = [];
   if (wsLaunch) {
+    let launchCols = { no: 2, menuName: 3, launchDate: 4 };
     for (let r = 1; r <= wsLaunch.rowCount; r++) {
-      const noTxt = cellText(wsLaunch, r, 2);
-      const menuName = cellText(wsLaunch, r, 3);
-      const launchDate = cellText(wsLaunch, r, 4);
+      const probe = [1, 2, 3, 4, 5, 6].map((c) => cellText(wsLaunch, r, c).toLowerCase()).join(' ');
+      if (/\bno\.?\b/.test(probe) && /\b(nama\s*menu|menu|produk)\b/.test(probe)) {
+        launchCols = resolveHeaderColumns(
+          wsLaunch,
+          r,
+          [
+            { key: 'no', patterns: [/^no\.?$/i], fallback: 2 },
+            { key: 'menuName', patterns: [/nama\s*menu/i, /\bmenu\b/i, /\bproduk\b/i], fallback: 3 },
+            { key: 'launchDate', patterns: [/tanggal/i, /launch/i, /date/i], fallback: 4 },
+          ],
+          { minCol: 1, maxCol: 8 }
+        );
+        continue;
+      }
+      const noTxt = cellText(wsLaunch, r, launchCols.no);
+      const menuName = cellText(wsLaunch, r, launchCols.menuName);
+      const launchDate = cellText(wsLaunch, r, launchCols.launchDate);
       if (!menuName) continue;
       if (noTxt.toLowerCase() === 'no' || menuName.toLowerCase() === 'nama menu') continue;
       if (!/^\d+$/.test(noTxt) && !launchDate) continue;

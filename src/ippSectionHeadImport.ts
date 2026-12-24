@@ -20,6 +20,12 @@ import {
   matchSynergyMetaEntry,
   readSynergyMetaSheet,
 } from './ippHelpers';
+import { IPP_HEADER_EXCLUDES, IPP_HEADER_PATTERNS, resolveHeaderColumns } from './ippHeaderDetect';
+
+export interface DetectIPPFormatContextHint {
+  fallbackSection?: WorkSection | 'All';
+  fallbackRole?: string;
+}
 
 export interface IPPParseWarning {
   code: string;
@@ -303,31 +309,47 @@ function findVisibleSectionHeadSheet(wb: ExcelJS.Workbook): {
 }
 
 /**
- * Fast detector used by ImportIPPModal to distinguish 1-sheet Section Head IPP workbooks,
- * 6-sheet IMP PPRI Sr. Staff workbooks, and standard 5-sheet Sr. Staff IPP workbooks automatically.
+ * Multi-layer detector used by ImportIPPModal to distinguish all 6 IPP workbook formats
+ * (`section-head`, `imp-staff`, `rtl-staff`, `rtl-section-head`, `npl-staff`, `staff`):
+ *   Layer 0: `_SYNERGY_META` explicit format tag
+ *   Layer 1: Visible worksheet names
+ *   Layer 2: Visible worksheet content & indicator signatures (works even on renamed sheets)
+ *   Layer 3: Active section & role context fallback hint
  */
 export async function detectIPPWorkbookFormat(
-  buffer: ArrayBuffer | Uint8Array
+  buffer: ArrayBuffer | Uint8Array,
+  contextHint?: DetectIPPFormatContextHint
 ): Promise<'section-head' | 'imp-staff' | 'rtl-staff' | 'rtl-section-head' | 'npl-staff' | 'staff'> {
   const wb = new ExcelJS.Workbook();
   const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   await wb.xlsx.load(data as unknown as ArrayBuffer);
 
-  // 0. Fast check `_SYNERGY_META` if written by R&D Synergy
+  // Layer 0: Fast check `_SYNERGY_META` if written by R&D Synergy
   const metaSheet = wb.getWorksheet('_SYNERGY_META');
   if (metaSheet) {
     const k1 = cellText(metaSheet, 1, 1).toLowerCase();
     const v1 = cellText(metaSheet, 1, 2).toLowerCase();
-    if (k1 === 'format' && v1 === 'npl-staff') {
-      return 'npl-staff';
+    if (
+      k1 === 'format' &&
+      (v1 === 'npl-staff' ||
+        v1 === 'imp-staff' ||
+        v1 === 'rtl-staff' ||
+        v1 === 'rtl-section-head' ||
+        v1 === 'section-head' ||
+        v1 === 'staff')
+    ) {
+      return v1;
     }
   }
 
   const visibleSheets = wb.worksheets.filter(
-    (ws) => ws.state !== 'hidden' && ws.state !== 'veryHidden'
+    (ws) =>
+      ws.state !== 'hidden' &&
+      ws.state !== 'veryHidden' &&
+      ws.name.trim().toUpperCase() !== SYNERGY_META_SHEET_NAME
   );
 
-  // 1. Check 7-sheet NPL Sr. Staff signature (Esa, Jafar, Fifi)
+  // Layer 1: Sheet-name signatures across visible sheets
   for (const ws of visibleSheets) {
     const nameLower = ws.name.trim().toLowerCase();
     if (
@@ -340,7 +362,6 @@ export async function detectIPPWorkbookFormat(
     }
   }
 
-  // 2. Check 4-sheet RTL Sr. Staff signature
   for (const ws of visibleSheets) {
     const nameLower = ws.name.trim().toLowerCase();
     if (
@@ -354,38 +375,105 @@ export async function detectIPPWorkbookFormat(
     }
   }
 
-  // 3. Check 1-sheet Section Head RTL signature BEFORE generic Section Head (Melia/MTPP)
   for (const ws of visibleSheets) {
     const nameLower = ws.name.trim().toLowerCase();
     if (nameLower.includes('section head rtl') || nameLower.includes('rtl sh')) {
       return 'rtl-section-head';
     }
-    const maxR = Math.min(ws.rowCount || 40, 40);
-    let hasCulinary = false;
-    let hasRtlProjectCost = false;
-    for (let r = 1; r <= maxR; r++) {
-      const txt = `${cellText(ws, r, 4)} ${cellText(ws, r, 5)} ${cellText(ws, r, 6)}`.toLowerCase();
-      if (txt.includes('culinary innovation')) hasCulinary = true;
-      if (txt.includes('rtl dev project cost') || txt.includes('rtl section head')) {
-        hasRtlProjectCost = true;
-      }
-    }
-    if (hasCulinary || hasRtlProjectCost) {
-      return 'rtl-section-head';
-    }
   }
 
-  // 4. Generic Section Head (MTPP Melia / NPL Rini)
-  const { sheet } = findVisibleSectionHeadSheet(wb);
-  if (sheet) return 'section-head';
-
-  // 5. 6-sheet IMP PPRI Sr. Staff (Rubiyatun)
   for (const ws of visibleSheets) {
     const nameLower = ws.name.trim().toLowerCase();
     if (nameLower.includes('quality of ppri') || nameLower.includes('maintaining ppri')) {
       return 'imp-staff';
     }
   }
+
+  for (const ws of visibleSheets) {
+    const nameLower = ws.name.trim().toLowerCase();
+    if (nameLower.includes('quality of mtri') || nameLower.includes('maintaining mtri')) {
+      return 'staff';
+    }
+  }
+
+  // Layer 2: Content & indicator signature scan across visible sheets (handles renamed sheets)
+  let hasCulinary = false;
+  let hasRtlProjectCost = false;
+  let hasRtlStaffSig = false;
+  let hasNplStaffSig = false;
+  let hasImpPpriSig = false;
+  let hasMtppMtriSig = false;
+
+  for (const ws of visibleSheets) {
+    const maxR = Math.min(ws.rowCount || 45, 45);
+    const maxC = Math.min(ws.columnCount || 15, 15);
+    const chunks: string[] = [];
+    for (let r = 1; r <= maxR; r++) {
+      for (let c = 1; c <= maxC; c++) {
+        const txt = cellText(ws, r, c);
+        if (txt) chunks.push(txt);
+      }
+    }
+    const corpus = chunks.join(' ').toLowerCase();
+
+    if (corpus.includes('culinary innovation')) hasCulinary = true;
+    if (corpus.includes('rtl dev project cost') || corpus.includes('rtl section head')) {
+      hasRtlProjectCost = true;
+    }
+    if (
+      corpus.includes('npl dev project') ||
+      corpus.includes('npl dev operation') ||
+      corpus.includes('maintaining npl') ||
+      corpus.includes('sensory analysis quality') ||
+      corpus.includes('number of complain') ||
+      corpus.includes('npl launch')
+    ) {
+      hasNplStaffSig = true;
+    }
+    if (
+      corpus.includes('quality of ppri') ||
+      corpus.includes('maintaining ppri') ||
+      corpus.includes('uji beda dan uji mutu hedonik') ||
+      corpus.includes('ppri system')
+    ) {
+      hasImpPpriSig = true;
+    }
+    if (
+      corpus.includes('maintaining rtl') ||
+      (corpus.includes('formulation') && corpus.includes('sensory') && corpus.includes('rtl'))
+    ) {
+      hasRtlStaffSig = true;
+    }
+    if (
+      corpus.includes('quality of mtri') ||
+      corpus.includes('maintaining mtri') ||
+      corpus.includes('mtri system')
+    ) {
+      hasMtppMtriSig = true;
+    }
+  }
+
+  if (hasCulinary || hasRtlProjectCost) return 'rtl-section-head';
+  if (hasNplStaffSig) return 'npl-staff';
+  if (hasRtlStaffSig) return 'rtl-staff';
+
+  // Generic Section Head (sheet named "SH" or content with Disciplinary + Reporting Skill / Penyelarasan)
+  const { sheet } = findVisibleSectionHeadSheet(wb);
+  if (sheet) return 'section-head';
+
+  if (hasImpPpriSig) return 'imp-staff';
+  if (hasMtppMtriSig) return 'staff';
+
+  // Layer 3: Fallback to active section & role hint when workbook uses custom/non-standard names
+  const hintRole = (contextHint?.fallbackRole || '').toLowerCase();
+  const hintSec = contextHint?.fallbackSection;
+  if (hintRole.includes('section head')) {
+    return hintSec === 'RTL' ? 'rtl-section-head' : 'section-head';
+  }
+  if (hintSec === 'IMP') return 'imp-staff';
+  if (hintSec === 'NPL') return 'npl-staff';
+  if (hintSec === 'RTL') return 'rtl-staff';
+
   return 'staff';
 }
 
@@ -665,10 +753,15 @@ export async function parseSectionHeadIPPWorkbook(
   const foundTables: FoundDetailTable[] = [];
   for (let r = 1; r <= maxRow; r++) {
     for (let c = 27; c <= maxCol - 3; c++) {
-      const c1 = cellText(ws, r, c).toUpperCase();
-      const c2 = cellText(ws, r, c + 1).toUpperCase();
-      const c3 = cellText(ws, r, c + 2).toUpperCase();
-      if (c1 === 'NO' && c2.includes('INDIKATOR') && c3.includes('PIC')) {
+      const c1 = cellText(ws, r, c).toUpperCase().replace(/\.$/, '');
+      if (c1 !== 'NO') continue;
+      // Inspect the next 5 columns so shifted/extra columns (e.g. Goals) or renamed headers still match
+      const nearby = [c + 1, c + 2, c + 3, c + 4, c + 5]
+        .map((col) => cellText(ws, r, col).toLowerCase())
+        .join(' ');
+      const hasIndicator = /\b(indikator|indicator|project|dokumen|aktivitas|kegiatan|uraian)\b/.test(nearby);
+      const hasPicOrMonth = /\b(pic|personil|bulan|periode|target|standard|budget)\b/.test(nearby);
+      if (hasIndicator && hasPicOrMonth) {
         const type = classifyDetailTable(ws, r, c);
         foundTables.push({ startCol: c, headerRow: r, type });
       }
@@ -756,13 +849,52 @@ export async function parseSectionHeadIPPWorkbook(
       const startRow = tbl.headerRow + 1;
       const endRow = Math.min(maxRow, nextHeader - 1);
       const sc = tbl.startCol;
+      const isMonthBeforeTarget =
+        tbl.type === 'IMPROVEMENT' ||
+        tbl.type === 'SLA' ||
+        tbl.type === 'REPORTING_SKILL' ||
+        tbl.type === 'PENYELARASAN';
+      const cols = resolveHeaderColumns(
+        ws,
+        tbl.headerRow,
+        [
+          { key: 'no', patterns: [...IPP_HEADER_PATTERNS.no], fallback: sc },
+          { key: 'indicator', patterns: [...IPP_HEADER_PATTERNS.indicator], fallback: sc + 1 },
+          { key: 'pic', patterns: [...IPP_HEADER_PATTERNS.pic], fallback: sc + 2 },
+          {
+            key: 'month',
+            patterns: [...IPP_HEADER_PATTERNS.month],
+            exclude: [...IPP_HEADER_EXCLUDES.month],
+            fallback: isMonthBeforeTarget ? sc + 3 : sc + 4,
+          },
+          {
+            key: 'target',
+            patterns: [...IPP_HEADER_PATTERNS.target],
+            fallback: isMonthBeforeTarget ? sc + 4 : sc + 3,
+          },
+          {
+            key: 'actual',
+            patterns: [...IPP_HEADER_PATTERNS.actual],
+            fallback: sc + 5,
+            exclude: [/%-?\s*ach/i, /per\s*(bulan|kuartal)/i],
+          },
+          {
+            key: 'index',
+            patterns: [...IPP_HEADER_PATTERNS.index],
+            fallback: sc + 7,
+            exclude: [/rata-?rata/i],
+          },
+          { key: 'note', patterns: [...IPP_HEADER_PATTERNS.note], fallback: sc + 9 },
+        ],
+        { minCol: sc, maxCol: sc + 12 }
+      );
 
       if (tbl.type === 'TIMELINE') {
         let lastMonthNum = 0;
         for (let r = startRow; r <= endRow; r++) {
-          const title = cellText(ws, r, sc + 1);
-          const picRaw = cellText(ws, r, sc + 2);
-          const monthRaw = cellText(ws, r, sc + 4);
+          const title = cellText(ws, r, cols.indicator);
+          const picRaw = cellText(ws, r, cols.pic);
+          const monthRaw = cellText(ws, r, cols.month);
           const titleLower = title.toLowerCase();
           if (
             titleLower.startsWith('*keterangan') ||
@@ -781,8 +913,8 @@ export async function parseSectionHeadIPPWorkbook(
           const monthNum = parsedMonth || lastMonthNum;
           if (!monthNum) continue;
 
-          const tgtCell = extractDayFromCell(ws, r, sc + 3);
-          const actCell = extractDayFromCell(ws, r, sc + 5);
+          const tgtCell = extractDayFromCell(ws, r, cols.target);
+          const actCell = extractDayFromCell(ws, r, cols.actual);
           // Skip pending/empty rows (e.g. Dec rows without target/actual date)
           if (!tgtCell.day && !tgtCell.iso && !actCell.day && !actCell.iso) continue;
 
@@ -797,7 +929,7 @@ export async function parseSectionHeadIPPWorkbook(
             tgtCell.iso || buildIsoFromYearMonthDay(detectedYear, monthNum, tgtCell.day || 28);
           const actualIso =
             actCell.iso || buildIsoFromYearMonthDay(detectedYear, monthNum, actCell.day || tgtCell.day || 28);
-          const idxVal = cellNumber(ws, r, sc + 7);
+          const idxVal = cellNumber(ws, r, cols.index);
           const isOnTime = idxVal !== null ? idxVal >= 1 : actualIso <= targetIso;
 
           ensureShOwnProject(title, monthNum, targetIso, actualIso, isOnTime);
@@ -805,12 +937,12 @@ export async function parseSectionHeadIPPWorkbook(
       } else if (tbl.type === 'BENEFIT') {
         let lastMonthNum = 0;
         for (let r = startRow; r <= endRow; r++) {
-          const title = cellText(ws, r, sc + 1);
-          const picRaw = cellText(ws, r, sc + 2);
-          const parsedMonth = parseMonthNumber(cellText(ws, r, sc + 4));
+          const title = cellText(ws, r, cols.indicator);
+          const picRaw = cellText(ws, r, cols.pic);
+          const parsedMonth = parseMonthNumber(cellText(ws, r, cols.month));
           if (parsedMonth > 0) lastMonthNum = parsedMonth;
           const monthNum = parsedMonth || lastMonthNum;
-          const actualBenefit = cellText(ws, r, sc + 5);
+          const actualBenefit = cellText(ws, r, cols.actual);
           const titleLower = title.toLowerCase();
           if (
             titleLower.startsWith('*keterangan') ||
@@ -832,13 +964,13 @@ export async function parseSectionHeadIPPWorkbook(
       } else if (tbl.type === 'PROJECT_COST') {
         let lastMonthNum = 0;
         for (let r = startRow; r <= endRow; r++) {
-          const title = cellText(ws, r, sc + 1);
-          const picRaw = cellText(ws, r, sc + 2);
-          const budget = cellNumber(ws, r, sc + 3);
-          const parsedMonth = parseMonthNumber(cellText(ws, r, sc + 4));
+          const title = cellText(ws, r, cols.indicator);
+          const picRaw = cellText(ws, r, cols.pic);
+          const budget = cellNumber(ws, r, cols.target);
+          const parsedMonth = parseMonthNumber(cellText(ws, r, cols.month));
           if (parsedMonth > 0) lastMonthNum = parsedMonth;
           const monthNum = parsedMonth || lastMonthNum;
-          const actualCost = cellNumber(ws, r, sc + 5);
+          const actualCost = cellNumber(ws, r, cols.actual);
 
           const titleLower = title.toLowerCase();
           if (
@@ -858,7 +990,7 @@ export async function parseSectionHeadIPPWorkbook(
             pic: picRaw || detectedPicKey,
             budget: Math.max(0, Math.round(budget ?? 0)),
             actualCost: Math.max(0, Math.round(actualCost ?? 0)),
-            note: cellText(ws, r, sc + 9) || undefined,
+            note: cellText(ws, r, cols.note) || undefined,
           };
           months[mKey].sectionHead!.projectCostItems!.push(item);
           projectCostCount += 1;
@@ -866,17 +998,17 @@ export async function parseSectionHeadIPPWorkbook(
       } else if (tbl.type === 'DISCIPLINARY') {
         let currentMode: 'DISCIPLINARY' | 'ABSENTEEISM' | '' = '';
         for (let r = startRow; r <= endRow; r++) {
-          const ind = cellText(ws, r, sc + 1).toUpperCase();
+          const ind = cellText(ws, r, cols.indicator).toUpperCase();
           if (ind.startsWith('*KETERANGAN') || ind.startsWith('KETERANGAN')) break;
           if (ind.includes('DISCIPLINARY')) currentMode = 'DISCIPLINARY';
           else if (ind.includes('ABSENTEEISM')) currentMode = 'ABSENTEEISM';
 
-          const pic = cellText(ws, r, sc + 2).trim().toUpperCase();
-          const monthNum = parseMonthNumber(cellText(ws, r, sc + 4));
+          const pic = cellText(ws, r, cols.pic).trim().toUpperCase();
+          const monthNum = parseMonthNumber(cellText(ws, r, cols.month));
           if (!pic || !monthNum || !currentMode) continue;
 
-          const achNum = cellNumber(ws, r, sc + 5);
-          const idxNum = cellNumber(ws, r, sc + 7);
+          const achNum = cellNumber(ws, r, cols.actual);
+          const idxNum = cellNumber(ws, r, cols.index);
           const mKey = MONTHS[monthNum - 1];
           const list = months[mKey].sectionHead!.disciplinaryEntries!;
           let entry = list.find((e) => e.picKey === pic);
@@ -901,15 +1033,15 @@ export async function parseSectionHeadIPPWorkbook(
         }
       } else if (tbl.type === 'PRODUCTIVITY') {
         for (let r = startRow; r <= endRow; r++) {
-          const ind = cellText(ws, r, sc + 1).toLowerCase();
-          const stdVal = cellNumber(ws, r, sc + 3);
-          const monthNum = parseMonthNumber(cellText(ws, r, sc + 4));
+          const ind = cellText(ws, r, cols.indicator).toLowerCase();
+          const stdVal = cellNumber(ws, r, cols.target);
+          const monthNum = parseMonthNumber(cellText(ws, r, cols.month));
           if (ind.includes('productivity') && stdVal !== null && stdVal > 0 && monthNum) {
             const mKey = MONTHS[monthNum - 1];
             months[mKey].sectionHead!.stdProductivityOverride = Number(stdVal.toFixed(4));
           }
           // Parse note "Std Productivitas : 6/2.5 = 2.4" for headcount weight if present
-          const noteLine = `${cellText(ws, r, sc)} ${cellText(ws, r, sc + 1)}`;
+          const noteLine = `${cellText(ws, r, cols.no)} ${cellText(ws, r, cols.indicator)}`;
           const hcMatch = noteLine.match(/\/\s*(\d+(?:\.\d+)?)\s*=/);
           if (hcMatch) {
             const hcWeight = Number(hcMatch[1]);
@@ -920,9 +1052,9 @@ export async function parseSectionHeadIPPWorkbook(
         }
       } else if (tbl.type === 'IMPROVEMENT') {
         for (let r = startRow; r <= endRow; r++) {
-          const desc = cellText(ws, r, sc + 1);
-          const picRaw = cellText(ws, r, sc + 2);
-          const monthNum = parseMonthNumber(cellText(ws, r, sc + 3));
+          const desc = cellText(ws, r, cols.indicator);
+          const picRaw = cellText(ws, r, cols.pic);
+          const monthNum = parseMonthNumber(cellText(ws, r, cols.month));
           if (!desc || !monthNum || isPlaceholderSlot(desc)) continue;
           const pics = extractPICs(picRaw);
           if (pics.length === 1 && pics[0] === detectedPicKey) {
@@ -937,9 +1069,9 @@ export async function parseSectionHeadIPPWorkbook(
         }
       } else if (tbl.type === 'SLA') {
         for (let r = startRow; r <= endRow; r++) {
-          const desc = cellText(ws, r, sc + 1);
-          const picRaw = cellText(ws, r, sc + 2);
-          const monthNum = parseMonthNumber(cellText(ws, r, sc + 3));
+          const desc = cellText(ws, r, cols.indicator);
+          const picRaw = cellText(ws, r, cols.pic);
+          const monthNum = parseMonthNumber(cellText(ws, r, cols.month));
           if (!desc || !monthNum || isPlaceholderSlot(desc)) continue;
           const pics = extractPICs(picRaw);
           if (pics.length === 1 && pics[0] === detectedPicKey) {
@@ -954,12 +1086,12 @@ export async function parseSectionHeadIPPWorkbook(
       } else if (tbl.type === 'REPORTING_SKILL') {
         const grouped = new Map<string, SectionHeadReportingSkillEntry & { targetMonthIdx: number }>();
         for (let r = startRow; r <= endRow; r++) {
-          const title = cellText(ws, r, sc + 1);
-          const pic = cellText(ws, r, sc + 2);
-          const period = cellText(ws, r, sc + 3);
-          const stdText = cellText(ws, r, sc + 4).toLowerCase();
-          const achText = cellText(ws, r, sc + 5);
-          const achNum = cellNumber(ws, r, sc + 5);
+          const title = cellText(ws, r, cols.indicator);
+          const pic = cellText(ws, r, cols.pic);
+          const period = cellText(ws, r, cols.month);
+          const stdText = cellText(ws, r, cols.target).toLowerCase();
+          const achText = cellText(ws, r, cols.actual);
+          const achNum = cellNumber(ws, r, cols.actual);
           if (!title || isPlaceholderSlot(title)) continue;
           if (!stdText.includes('revisi') && !stdText.includes('sistematika')) continue;
 
@@ -993,11 +1125,11 @@ export async function parseSectionHeadIPPWorkbook(
         }
       } else if (tbl.type === 'PENYELARASAN') {
         for (let r = startRow; r <= endRow; r++) {
-          const label = cellText(ws, r, sc + 1);
-          const pic = cellText(ws, r, sc + 2);
-          const periode = cellText(ws, r, sc + 3);
-          const targetRaw = cellText(ws, r, sc + 4);
-          const actualRaw = cellText(ws, r, sc + 5);
+          const label = cellText(ws, r, cols.indicator);
+          const pic = cellText(ws, r, cols.pic);
+          const periode = cellText(ws, r, cols.month);
+          const targetRaw = cellText(ws, r, cols.target);
+          const actualRaw = cellText(ws, r, cols.actual);
           if (!label || !periode) continue;
           const monthNum = parseMonthNumber(periode);
           if (!monthNum) continue;
