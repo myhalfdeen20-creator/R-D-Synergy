@@ -42,6 +42,13 @@ export const SEED_FLAG_KEY = 'projects_seeded_v1';
 export const BACKUP_HISTORY_META_KEY = 'backup_history_v1';
 export const ACTIVITY_LOG_MAX_ROWS = 500;
 export const ACTIVITY_LOG_PRUNE_INTERVAL = 20;
+/** Safe ceiling for `kpi_yearly.months_json` (850 KB) — leaves headroom below Cloudflare D1's hard 1 MB row/statement limit */
+export const MAX_D1_KPI_MONTHS_JSON_BYTES = 850 * 1024;
+
+const utf8Encoder = new TextEncoder();
+export function getUtf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).byteLength;
+}
 
 const initializedWorkspaceDbs = new WeakSet<D1Database>();
 const knownYearsByDb = new WeakMap<D1Database, Set<string>>();
@@ -201,6 +208,7 @@ export async function ensureWorkspaceSchema(db: D1Database): Promise<void> {
     `CREATE INDEX IF NOT EXISTS idx_projects_year_section ON projects (year, section)`,
     `CREATE INDEX IF NOT EXISTS idx_projects_code ON projects (kode_project, section, year)`,
     `CREATE INDEX IF NOT EXISTS idx_projects_year_section_code ON projects (year, section, kode_project COLLATE NOCASE)`,
+    `CREATE INDEX IF NOT EXISTS idx_projects_year_code_nocase ON projects (year, kode_project COLLATE NOCASE)`,
     `CREATE TABLE IF NOT EXISTS kpi_yearly (
       id TEXT PRIMARY KEY,
       pic_key TEXT NOT NULL,
@@ -439,6 +447,20 @@ export async function ensureWorkspaceSeeded(
 ): Promise<void> {
   if (initializedWorkspaceDbs.has(db)) {
     return;
+  }
+
+  // Fast path: 1 single PK lookup avoids sqlite_master scan on every Worker cold start
+  try {
+    const fastFlagRow = await db
+      .prepare(`SELECT value FROM app_meta WHERE key = ? LIMIT 1`)
+      .bind(SEED_FLAG_KEY)
+      .first<{ value: string }>();
+    if (fastFlagRow?.value === '1') {
+      initializedWorkspaceDbs.add(db);
+      return;
+    }
+  } catch {
+    // Table does not exist yet on a fresh database — fall through to full schema bootstrap
   }
 
   await ensureWorkspaceSchema(db);
@@ -933,6 +955,39 @@ export async function fetchAllProjectsFromDb(
   const stmt = db.prepare(`SELECT * FROM projects${whereSql} ORDER BY updated_at DESC`);
   const result =
     binds.length > 0 ? await stmt.bind(...binds).all<ProjectDbRow>() : await stmt.all<ProjectDbRow>();
+
+  const projects: Project[] = [];
+  for (const row of result.results || []) {
+    const parsed = parseProjectRow(row);
+    if (parsed) projects.push(parsed);
+  }
+  return projects;
+}
+
+export async function fetchProjectsByYearsFromDb(
+  db: D1Database,
+  years: string[],
+  section?: Section
+): Promise<Project[]> {
+  const cleanYears = Array.from(
+    new Set(years.map((y) => y.trim()).filter((y) => y === '' || /^\d{4}$/.test(y)))
+  );
+  if (cleanYears.length === 0) {
+    return fetchAllProjectsFromDb(db, undefined, section);
+  }
+  const cleanSection = section && section !== 'All' ? section : '';
+  const clauses: string[] = [`year IN (${cleanYears.map(() => '?').join(', ')})`];
+  const binds: unknown[] = [...cleanYears];
+
+  if (cleanSection) {
+    clauses.push('section = ?');
+    binds.push(cleanSection);
+  }
+
+  const stmt = db.prepare(
+    `SELECT * FROM projects WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`
+  );
+  const result = await stmt.bind(...binds).all<ProjectDbRow>();
 
   const projects: Project[] = [];
   for (const row of result.results || []) {

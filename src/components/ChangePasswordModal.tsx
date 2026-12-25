@@ -59,8 +59,12 @@ export function ChangePasswordModal({
       setError('Masukkan kata sandi saat ini.');
       return;
     }
-    if (newPassword.length < 8) {
-      setError('Kata sandi baru minimal 8 karakter.');
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      setError('Kata sandi baru harus 8–128 karakter.');
+      return;
+    }
+    if (!/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      setError('Kata sandi baru wajib mengandung kombinasi huruf dan angka.');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -189,7 +193,7 @@ export function ChangePasswordModal({
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Minimal 8 karakter"
+                placeholder="Min. 8 karakter (huruf & angka)"
                 className="w-full h-10 pl-3 pr-10 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#D9232E] focus:outline-none focus:ring-2 focus:ring-[#FDB913]/40"
               />
               <button

@@ -2,6 +2,9 @@ name = "r-d-synergy"
 main = "cloudflare/worker.ts"
 compatibility_date = "2026-01-01"
 
+[observability]
+enabled = true
+
 [assets]
 directory = "./dist"
 binding = "ASSETS"
@@ -13,10 +16,3 @@ run_worker_first = ["/api/*"]
 binding = "DB"
 database_name = "hokben-rnd-synergy-db"
 database_id = "97599957-316b-4524-af77-eb5906b45055"
-
-# Preview / Staging Cloudflare D1 database binding
-[[previews.d1_databases]]
-binding = "DB"
-database_name = "hokben-rnd-synergy-db-staging"
-database_id = "6cce90a7-035d-48b7-bcff-c24839515ec7"
-

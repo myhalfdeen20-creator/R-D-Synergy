@@ -1,6 +1,7 @@
 import {
   USER_ACCOUNTS,
   getUserUsername,
+  hasAllSectionAccess,
   normalizeUsernameInput,
   normalizeWhatsappNumber,
   suggestUniqueUsername,
@@ -29,6 +30,8 @@ const DUMMY_SALT = 'v1$10000$AAAAAAAAAAAAAAAAAAAAAA';
 const DUMMY_HASH = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 const seededDbs = new WeakSet<D1Database>();
+const SESSION_GLOBAL_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const lastGlobalSessionPruneByDb = new WeakMap<D1Database, number>();
 
 async function runBatch(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
   if (statements.length === 0) return;
@@ -85,10 +88,22 @@ export function isUsingFallbackInitialPassword(envPassword?: string): boolean {
   return cleaned.length < 8;
 }
 
-export function resolveInitialPassword(envPassword?: string): string {
+export function resolveInitialPassword(
+  envPassword?: string,
+  requireStrongInitialPassword?: string | boolean
+): string {
   const cleaned = typeof envPassword === 'string' ? envPassword.trim() : '';
   if (cleaned.length >= 8) {
     return cleaned;
+  }
+  const strictRequired =
+    requireStrongInitialPassword === true ||
+    requireStrongInitialPassword === 'true' ||
+    requireStrongInitialPassword === '1';
+  if (strictRequired) {
+    throw new Error(
+      'Konfigurasi produksi belum lengkap: DEFAULT_USER_PASSWORD (min 8 karakter) wajib disetel saat REQUIRE_STRONG_INITIAL_PASSWORD aktif.'
+    );
   }
   if (
     !warnedFallbackPassword &&
@@ -121,6 +136,51 @@ function sanitizeUserRow(row: UserRow): UserAccount {
     ...(row.joined_at ? { joinedAt: row.joined_at } : {}),
     mustChangePassword: Boolean(row.must_change_password),
   };
+}
+
+/**
+ * Redacts personal/sensitive employee fields (NIK, email, WhatsApp, username, join/resign dates,
+ * password-change status) based on the authenticated viewer's role:
+ * - Self: always receives own full profile.
+ * - Manager R&D / Admin R&D: receives full directory needed for Team Management & WA reminders.
+ * - Section Head: receives public directory + NIK only for direct reports in their own section.
+ * - PIC / Staff: receives only public work-directory identity fields for colleagues.
+ */
+export function projectUserForViewer(target: UserAccount, viewer: UserAccount): UserAccount {
+  if (target.id === viewer.id) {
+    return target;
+  }
+  if (hasAllSectionAccess(viewer.role)) {
+    if (viewer.role === 'Manager R&D') {
+      return target;
+    }
+    const { mustChangePassword: _omit, ...rest } = target;
+    return rest;
+  }
+
+  const publicProfile: UserAccount = {
+    id: target.id,
+    fullName: target.fullName,
+    picKey: target.picKey,
+    role: target.role,
+    section: target.section,
+    title: target.title,
+    initials: target.initials,
+    status: target.status === 'inactive' ? 'inactive' : 'active',
+  };
+
+  if (viewer.role === 'Section Head' && target.section === viewer.section && target.nik) {
+    publicProfile.nik = target.nik;
+  }
+
+  return publicProfile;
+}
+
+export function projectUsersForViewer(
+  users: UserAccount[],
+  viewer: UserAccount
+): UserAccount[] {
+  return users.map((u) => projectUserForViewer(u, viewer));
 }
 
 export async function ensureSchema(db: D1Database): Promise<void> {
@@ -204,6 +264,58 @@ export async function ensureSeeded(
 ): Promise<void> {
   if (seededDbs.has(db)) {
     return;
+  }
+
+  // Fast path: 1 lightweight PK lookup verifies users table + whatsapp_number column +
+  // legacy profile alignment simultaneously (0 D1 writes on already-aligned databases,
+  // skipping sqlite_master, PRAGMA table_info, and COUNT(*)).
+  try {
+    const probeRows = await db
+      .prepare(
+        `SELECT id, full_name, nik, title, whatsapp_number
+         FROM users
+         WHERE id IN ('yudi', 'melia-trirachma', 'rubi')`
+      )
+      .all<{
+        id: string;
+        full_name: string;
+        nik: string | null;
+        title: string;
+        whatsapp_number?: string | null;
+      }>();
+    const rows = probeRows.results || [];
+    if (rows.length > 0) {
+      const needsAlignment = rows.some(
+        (row) =>
+          (row.id === 'yudi' && row.full_name === 'Yudi') ||
+          (row.id === 'melia-trirachma' &&
+            (row.full_name === 'Melia Trirachma' ||
+              !row.nik ||
+              !row.nik.trim() ||
+              row.title === 'MTPP Section Head' ||
+              row.title === 'Section Head · MTPP')) ||
+          (row.id === 'rubi' &&
+            (row.full_name === 'Rubi' ||
+              !row.nik ||
+              !row.nik.trim() ||
+              row.title === 'PIC 2 · IMP' ||
+              row.title === 'PIC · IMP'))
+      );
+      if (!needsAlignment) {
+        seededDbs.add(db);
+        return;
+      }
+    } else {
+      const anyRow = await db
+        .prepare(`SELECT id, whatsapp_number FROM users LIMIT 1`)
+        .first<{ id: string; whatsapp_number?: string | null }>();
+      if (anyRow?.id) {
+        seededDbs.add(db);
+        return;
+      }
+    }
+  } catch {
+    // Missing table or legacy missing column — fall through to full schema migration
   }
 
   await ensureSchema(db);
@@ -463,12 +575,29 @@ export async function loginWithPassword(
   const expiresAt = nowMs + SESSION_TTL_MS;
   const nowIso = new Date(nowMs).toISOString();
 
-  await runBatch(db, [
-    db.prepare(`DELETE FROM login_attempts WHERE attempt_key = ?`).bind(attemptKey),
-    db
-      .prepare(`DELETE FROM login_attempts WHERE locked_until < ? AND window_started_at < ?`)
-      .bind(nowMs, nowMs - RATE_LIMIT_WINDOW_MS),
-    db.prepare(`DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?`).bind(userRow.id, nowMs),
+  const lastGlobalPrune = lastGlobalSessionPruneByDb.get(db) || 0;
+  const shouldPruneGlobally = nowMs - lastGlobalPrune >= SESSION_GLOBAL_PRUNE_INTERVAL_MS;
+  if (shouldPruneGlobally) {
+    lastGlobalSessionPruneByDb.set(db, nowMs);
+  }
+
+  const loginBatch: D1PreparedStatement[] = [];
+  if (attempt) {
+    loginBatch.push(db.prepare(`DELETE FROM login_attempts WHERE attempt_key = ?`).bind(attemptKey));
+  }
+  if (shouldPruneGlobally) {
+    loginBatch.push(
+      db
+        .prepare(`DELETE FROM login_attempts WHERE locked_until <= ? AND window_started_at < ?`)
+        .bind(nowMs, nowMs - RATE_LIMIT_WINDOW_MS),
+      db.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).bind(nowMs)
+    );
+  } else {
+    loginBatch.push(
+      db.prepare(`DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?`).bind(userRow.id, nowMs)
+    );
+  }
+  loginBatch.push(
     db
       .prepare(
         `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
@@ -477,8 +606,10 @@ export async function loginWithPassword(
       .bind(tokenHash, userRow.id, expiresAt, nowIso),
     db
       .prepare(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`)
-      .bind(nowIso, nowIso, userRow.id),
-  ]);
+      .bind(nowIso, nowIso, userRow.id)
+  );
+
+  await runBatch(db, loginBatch);
 
   return {
     ok: true,
@@ -497,21 +628,44 @@ export async function getAuthenticatedUser(
   envDefaultPassword?: string
 ): Promise<{ user: UserAccount; tokenHash: string } | null> {
   if (!bearerToken) return null;
-  await ensureSeeded(db, envDefaultPassword);
 
   const tokenHash = await hashSessionToken(bearerToken);
   const nowMs = Date.now();
+  const lookupSession = async () =>
+    db
+      .prepare(
+        `SELECT u.*
+         FROM sessions s
+         INNER JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ? AND s.expires_at > ?
+         LIMIT 1`
+      )
+      .bind(tokenHash, nowMs)
+      .first<UserRow>();
 
-  const row = await db
-    .prepare(
-      `SELECT u.*
-       FROM sessions s
-       INNER JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = ? AND s.expires_at > ?
-       LIMIT 1`
-    )
-    .bind(tokenHash, nowMs)
-    .first<UserRow>();
+  let row: UserRow | null = null;
+  if (seededDbs.has(db)) {
+    row = await lookupSession();
+  } else {
+    try {
+      row = await lookupSession();
+      if (row) {
+        // Active session row proves users+sessions exist; verify migrated column before caching
+        if ('whatsapp_number' in row) {
+          seededDbs.add(db);
+        } else {
+          await ensureSeeded(db, envDefaultPassword);
+          row = await lookupSession();
+        }
+      } else {
+        // No session found — ensure schema/seed exists only if DB might be uninitialized
+        await ensureSeeded(db, envDefaultPassword);
+      }
+    } catch {
+      await ensureSeeded(db, envDefaultPassword);
+      row = await lookupSession();
+    }
+  }
 
   if (!row || row.status === 'inactive') {
     return null;
@@ -559,7 +713,14 @@ export async function changeUserPassword(
   const newPassword = params.newPassword;
 
   if (newPassword.length < 8 || newPassword.length > 128) {
-    return { ok: false, status: 400, error: 'Kata sandi baru minimal 8 karakter.' };
+    return { ok: false, status: 400, error: 'Kata sandi baru harus 8–128 karakter.' };
+  }
+  if (!/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Kata sandi baru wajib mengandung kombinasi huruf dan angka.',
+    };
   }
   if (currentPassword === newPassword) {
     return {
@@ -590,20 +751,19 @@ export async function changeUserPassword(
   const { hash, salt } = await hashPassword(newPassword);
   const nowIso = new Date().toISOString();
 
-  await db
-    .prepare(
-      `UPDATE users
-       SET password_hash = ?, password_salt = ?, must_change_password = 0, updated_at = ?
-       WHERE id = ?`
-    )
-    .bind(hash, salt, nowIso, row.id)
-    .run();
-
-  // Revoke other active sessions while keeping the current session signed in
-  await db
-    .prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`)
-    .bind(row.id, session.tokenHash)
-    .run();
+  await runBatch(db, [
+    db
+      .prepare(
+        `UPDATE users
+         SET password_hash = ?, password_salt = ?, must_change_password = 0, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(hash, salt, nowIso, row.id),
+    // Revoke other active sessions while keeping the current session signed in
+    db
+      .prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`)
+      .bind(row.id, session.tokenHash),
+  ]);
 
   return {
     ok: true,
@@ -657,27 +817,20 @@ export async function resetUserPasswordByManager(
   const { hash, salt } = await hashPassword(initialPassword);
   const nowIso = new Date().toISOString();
 
-  await db
-    .prepare(
-      `UPDATE users
-       SET password_hash = ?, password_salt = ?, must_change_password = 1, updated_at = ?
-       WHERE id = ?`
-    )
-    .bind(hash, salt, nowIso, targetRow.id)
-    .run();
-
-  // Revoke all active sessions of the reset user (unless manager reset themselves, keep current)
-  if (targetRow.id === session.user.id) {
-    await db
-      .prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`)
-      .bind(targetRow.id, session.tokenHash)
-      .run();
-  } else {
-    await db
-      .prepare(`DELETE FROM sessions WHERE user_id = ?`)
-      .bind(targetRow.id)
-      .run();
-  }
+  await runBatch(db, [
+    db
+      .prepare(
+        `UPDATE users
+         SET password_hash = ?, password_salt = ?, must_change_password = 1, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(hash, salt, nowIso, targetRow.id),
+    targetRow.id === session.user.id
+      ? db
+          .prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`)
+          .bind(targetRow.id, session.tokenHash)
+      : db.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(targetRow.id),
+  ]);
 
   return {
     ok: true,
@@ -707,7 +860,7 @@ export async function listUsersDirectory(
     ok: true,
     status: 200,
     data: {
-      users: results.map(sanitizeUserRow),
+      users: projectUsersForViewer(results.map(sanitizeUserRow), session.user),
     },
   };
 }

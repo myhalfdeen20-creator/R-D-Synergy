@@ -15,6 +15,7 @@ import {
   AuthActionResult,
   getAuthenticatedUser,
   isUsingFallbackInitialPassword,
+  projectUsersForViewer,
 } from "../authStore";
 import { D1Database } from "../d1Types";
 import {
@@ -196,7 +197,7 @@ export async function getWorkspaceBootstrap(
     data: {
       authenticated: true,
       user,
-      users: teamUsers,
+      users: projectUsersForViewer(teamUsers, user),
       resolvedYear,
       projects: scopedProjects,
       manualKPIs: kpiDocsToRecord(kpiDocs),

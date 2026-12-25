@@ -27,9 +27,11 @@ import {
   getSupportMonthKey,
   normalizeProject,
 } from "../../../src/utils";
+import { compactProjectForKPISnapshot } from "../../../src/ippReconcile";
 import { AuthActionResult } from "../authStore";
 import { D1Database, D1PreparedStatement } from "../d1Types";
 import {
+  MAX_D1_KPI_MONTHS_JSON_BYTES,
   VALID_WORK_SECTIONS,
   WORKSPACE_REV_META_KEY,
   YEARS_REV_META_KEY,
@@ -39,7 +41,9 @@ import {
   bumpWorkspaceRevision,
   fetchAllKpiDocsFromDb,
   fetchAllProjectsFromDb,
+  fetchProjectsByYearsFromDb,
   getKnownYearsSet,
+  getUtf8ByteLength,
   kpiDocsToRecord,
   loadAllUsersFromDb,
   loadBackupHistoryFromMeta,
@@ -579,17 +583,17 @@ export async function importWorkspaceProjects(
     }
   }
 
-  // Load target section across adjacent years (+-1) so carry-over/extended projects (e.g. 2026 -> 2027)
-  // update in-place instead of duplicating or colliding on ID.
+  // Load target section across adjacent years (+-1) directly in SQL so carry-over/extended
+  // projects (e.g. 2026 -> 2027) update in-place without scanning unrelated historical years.
   const yearNum = /^\d{4}$/.test(year) ? parseInt(year, 10) : null;
-  const sectionProjects = await fetchAllProjectsFromDb(db, undefined, section);
-  const existingProjects = sectionProjects.filter((p) => {
-    if (yearNum === null) return true;
-    const pYrStr = p.year || (p.targetPenyelesaian ? p.targetPenyelesaian.slice(0, 4) : '');
-    const pYr = /^\d{4}$/.test(pYrStr) ? parseInt(pYrStr, 10) : null;
-    if (pYr === null) return true;
-    return Math.abs(pYr - yearNum) <= 1;
-  });
+  const existingProjects =
+    yearNum !== null
+      ? await fetchProjectsByYearsFromDb(
+          db,
+          [String(yearNum - 1), String(yearNum), String(yearNum + 1), ''],
+          section
+        )
+      : await fetchAllProjectsFromDb(db, undefined, section);
 
   const result = applyExcelImport(existingProjects, importedProjects, {
     mode,
@@ -633,7 +637,7 @@ export async function importWorkspaceProjects(
   }
 
   const upsertStmts: D1PreparedStatement[] = affectedProjects.map((proj) =>
-    buildProjectUpsertStatement(db, proj, user.id, nowIso)
+    buildProjectUpsertStatement(db, proj, user.id, nowIso, true)
   );
   const deleteStmts: D1PreparedStatement[] = Array.from(idsToDelete).map((delId) =>
     db.prepare(`DELETE FROM projects WHERE id = ? AND section = ?`).bind(delId, section)
@@ -862,13 +866,30 @@ export async function restoreWorkspaceYearlyBackup(
           updatedAt: nowIso,
         };
       }
-      kpiDocsMap[docId].months[month] = monthData;
+      kpiDocsMap[docId].months[month] = Array.isArray(monthData.kpiSnapshotProjects)
+        ? {
+            ...monthData,
+            kpiSnapshotProjects: monthData.kpiSnapshotProjects.map((p) =>
+              compactProjectForKPISnapshot(p)
+            ),
+          }
+        : monthData;
     }
   }
 
-  const kpiUpsertStmts = Object.values(kpiDocsMap)
-    .filter((doc) => prevKpiJsonById.get(doc.id) !== JSON.stringify(doc.months))
-    .map((doc) =>
+  const kpiUpsertStmts: D1PreparedStatement[] = [];
+  for (const doc of Object.values(kpiDocsMap)) {
+    const monthsJson = JSON.stringify(doc.months);
+    const monthsBytes = getUtf8ByteLength(monthsJson);
+    if (monthsBytes > MAX_D1_KPI_MONTHS_JSON_BYTES) {
+      return {
+        ok: false,
+        status: 413,
+        error: `Data KPI ${doc.picKey} (${doc.year}) berukuran ${Math.round(monthsBytes / 1024)} KB dan melebihi batas aman database (${Math.round(MAX_D1_KPI_MONTHS_JSON_BYTES / 1024)} KB).`,
+      };
+    }
+    if (prevKpiJsonById.get(doc.id) === monthsJson) continue;
+    kpiUpsertStmts.push(
       db
         .prepare(
           `INSERT INTO kpi_yearly (id, pic_key, year, section, months_json, updated_by, updated_at)
@@ -884,11 +905,12 @@ export async function restoreWorkspaceYearlyBackup(
           doc.picKey,
           doc.year,
           doc.section || 'MTPP',
-          JSON.stringify(doc.months),
+          monthsJson,
           auth.data!.id,
           nowIso
         )
     );
+  }
 
   const kpiDeleteStmts: D1PreparedStatement[] = [];
   if (mode === 'replace' || mode === 'sync') {

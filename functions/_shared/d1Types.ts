@@ -17,6 +17,7 @@ export interface CloudflareEnv {
   DB: D1Database;
   ALLOWED_ORIGIN?: string;
   DEFAULT_USER_PASSWORD?: string;
+  REQUIRE_STRONG_INITIAL_PASSWORD?: string;
 }
 
 export interface PagesFunctionContext<Env = CloudflareEnv> {

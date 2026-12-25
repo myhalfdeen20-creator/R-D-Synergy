@@ -4,13 +4,14 @@
  */
 
 import React, { Suspense, lazy, useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { X } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { LoginScreen } from './components/LoginScreen';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AppModals, AppStatusBanners } from './components/AppModals';
 import { useFeedback } from './components/FeedbackProvider';
+import { useWorkspaceSync, type YearCacheEntry } from './hooks/useWorkspaceSync';
 import {
   AppView,
   BackupRestoreOptions,
@@ -58,24 +59,14 @@ import {
   isUserActive,
 } from './auth/users';
 import { apiDataStore as dataStore } from './services/apiDataStore';
-import type { SyncRevisions } from './services/dataStore';
 import {
-  consumeLatestAuthSyncRevision,
   fetchAuthenticatedUser,
   fetchDatabaseUsers,
   logoutSession,
   resetMemberPassword,
   syncDatabaseUsers,
 } from './services/authClient';
-import {
-  FOCUS_SYNC_COOLDOWN_MS,
-  SYNC_BROADCAST_CHANNEL,
-  applyLocalMutationRevision,
-  computeNextSyncIntervalMs,
-  getRelatedYearsToInvalidate,
-  shouldReloadForRevision,
-  shouldRunSyncCheck,
-} from './utils/syncScheduler';
+import { getRelatedYearsToInvalidate } from './utils/syncScheduler';
 import { selectDefaultEmployeeWithData } from './utils/kpiViewHelpers';
 import {
   SIDEBAR_AUTO_COLLAPSE_MAX_WIDTH,
@@ -90,7 +81,6 @@ import {
   hasSkipTourQueryParam,
   readGuideRecord,
   shouldAutoLaunchTour,
-  writeGuideRecord,
 } from './utils/guideEngine';
 
 const Dashboard = lazy(() =>
@@ -108,36 +98,9 @@ const SupportDataForm = lazy(() =>
 const TeamManagement = lazy(() =>
   import('./components/TeamManagement').then((m) => ({ default: m.TeamManagement }))
 );
-const YearDataModal = lazy(() =>
-  import('./components/YearDataModal').then((m) => ({ default: m.YearDataModal }))
-);
-const KPIExportModal = lazy(() =>
-  import('./components/KPIExportModal').then((m) => ({ default: m.KPIExportModal }))
-);
-const ImportIPPModal = lazy(() =>
-  import('./components/ImportIPPModal').then((m) => ({ default: m.ImportIPPModal }))
-);
-const ChangePasswordModal = lazy(() =>
-  import('./components/ChangePasswordModal').then((m) => ({ default: m.ChangePasswordModal }))
-);
 const AdminSystemPanel = lazy(() =>
   import('./components/AdminSystemPanel').then((m) => ({ default: m.AdminSystemPanel }))
 );
-const SpotlightTourOverlay = lazy(() =>
-  import('./components/SpotlightTourOverlay').then((m) => ({
-    default: m.SpotlightTourOverlay,
-  }))
-);
-const QuickGuideDrawer = lazy(() =>
-  import('./components/QuickGuideDrawer').then((m) => ({
-    default: m.QuickGuideDrawer,
-  }))
-);
-
-interface YearCacheEntry {
-  projects: Project[];
-  manualKPIs: Record<string, EmployeeSupportData>;
-}
 
 export default function App() {
   const initialUsersRef = useRef<UserAccount[] | null>(null);
@@ -160,7 +123,6 @@ export default function App() {
 
   // Year & user-scoped data + client-side year cache (0 extra reads when switching back to a loaded year)
   const yearDataCacheRef = useRef<Map<string, YearCacheEntry>>(new Map());
-  const bootstrappedSyncKeyRef = useRef<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [manualKPIs, setManualKPIs] = useState<Record<string, EmployeeSupportData>>({});
   const projectsRef = useRef<Project[]>(projects);
@@ -179,12 +141,6 @@ export default function App() {
   const [operationError, setOperationError] = useState<string | null>(null);
   // Synced ref of ProjectTracker's currently visible filtered rows so Header Export matches screen 1:1
   const trackerVisibleProjectsRef = useRef<Project[] | null>(null);
-  // Quota-saving auto-sync watermark refs (year & domain-scoped D1 check via GET /api/sync?year=...)
-  const lastSyncRevsRef = useRef<SyncRevisions | null>(null);
-  const lastSyncCheckAtRef = useRef<number>(0);
-  const lastActivityAtRef = useRef<number>(Date.now());
-  const syncInFlightRef = useRef<boolean>(false);
-  const syncChannelRef = useRef<BroadcastChannel | null>(null);
 
   const [currentSection, setCurrentSection] = useState<Section>('All');
   const [selectedYear, setSelectedYear] = useState<string>(() => dataStore.loadSelectedYear('2026'));
@@ -308,6 +264,27 @@ export default function App() {
     []
   );
 
+  const {
+    notifyWorkspaceMutated,
+    setBootstrapSyncBaseline,
+    clearBootstrapSyncKey,
+  } = useWorkspaceSync({
+    currentUserScopeKey,
+    selectedYear,
+    currentUserRef,
+    teamUsersRef,
+    projectsRef,
+    manualKPIsRef,
+    yearDataCacheRef,
+    makeCacheKey,
+    applyYearsMetadata,
+    setProjects,
+    setManualKPIs,
+    setTeamUsers,
+    setCurrentUser,
+    setPicCountsCache,
+  });
+
   const applyBootstrapPayload = useCallback(
     (boot: Awaited<ReturnType<NonNullable<typeof dataStore.bootstrapWorkspace>>>) => {
       if (!boot.authenticated || !boot.user) return false;
@@ -324,9 +301,7 @@ export default function App() {
       });
 
       if (boot.syncRevisions) {
-        lastSyncRevsRef.current = boot.syncRevisions;
-        lastSyncCheckAtRef.current = Date.now();
-        bootstrappedSyncKeyRef.current = cacheKey;
+        setBootstrapSyncBaseline(boot.syncRevisions, cacheKey);
       }
 
       if (boot.users && boot.users.length > 0) {
@@ -345,7 +320,7 @@ export default function App() {
       setCurrentUser(bootUser);
       return true;
     },
-    [applyYearsMetadata, makeCacheKey]
+    [applyYearsMetadata, makeCacheKey, setBootstrapSyncBaseline]
   );
 
   // Automatically restore authenticated session + initial workspace in 1 single /api/bootstrap request
@@ -488,277 +463,6 @@ export default function App() {
 
     return () => {
       cancelled = true;
-    };
-  }, [currentUserScopeKey, selectedYear, loadScopedYearData, makeCacheKey, applyYearsMetadata]);
-
-  const notifyWorkspaceMutated = useCallback(
-    (
-      scopes: Array<'projects' | 'kpis' | 'years' | 'users'> = ['projects'],
-      options: { yearScope?: 'year' | 'all' | 'both' } = {}
-    ) => {
-      const piggybackedRev =
-        dataStore.consumeLatestMutationRevision?.() || consumeLatestAuthSyncRevision();
-      if (piggybackedRev) {
-        const prev = lastSyncRevsRef.current;
-        if (prev) {
-          lastSyncRevsRef.current = applyLocalMutationRevision(
-            prev,
-            piggybackedRev,
-            scopes,
-            selectedYear,
-            options
-          );
-        }
-        lastSyncCheckAtRef.current = Date.now();
-      } else if (dataStore.getSyncRevisions) {
-        dataStore
-          .getSyncRevisions(selectedYear)
-          .then((revs) => {
-            if (revs) lastSyncRevsRef.current = revs;
-          })
-          .catch(() => {});
-      }
-      try {
-        syncChannelRef.current?.postMessage({ type: 'mutated', at: Date.now() });
-      } catch {
-        // BroadcastChannel may be unavailable in restricted contexts
-      }
-    },
-    [selectedYear]
-  );
-
-  // Quota-efficient background auto-sync with adaptive active/idle polling:
-  // Active session: 90s | Idle (>= 3m without input): 5m | Tab focus/online: 10s cooldown.
-  // Checks year & domain-scoped watermarks (`GET /api/sync?year=...`) and reloads ONLY changed slices.
-  useEffect(() => {
-    if (!currentUserScopeKey || !dataStore.getSyncRevisions) {
-      lastSyncRevsRef.current = null;
-      lastSyncCheckAtRef.current = 0;
-      return;
-    }
-
-    let cancelled = false;
-    let pollTimerId: number | null = null;
-    const getRevs = dataStore.getSyncRevisions;
-    const activeCacheKey = makeCacheKey(currentUserScopeKey, selectedYear);
-
-    // Reuse sync watermark piggybacked from /api/bootstrap (0 extra requests on startup/login)
-    if (bootstrappedSyncKeyRef.current === activeCacheKey && lastSyncRevsRef.current) {
-      bootstrappedSyncKeyRef.current = null;
-    } else {
-      // Reset baseline for the newly active year without triggering a full reload
-      lastSyncRevsRef.current = null;
-      getRevs(selectedYear)
-        .then((revs) => {
-          if (!cancelled && revs) {
-            lastSyncRevsRef.current = revs;
-            lastSyncCheckAtRef.current = Date.now();
-          }
-        })
-        .catch(() => {});
-    }
-
-    const runSyncCheck = async (bypassCooldown = false) => {
-      const activeUser = currentUserRef.current;
-      const now = Date.now();
-      const canRun = shouldRunSyncCheck({
-        isAuthenticated: Boolean(activeUser),
-        isVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
-        isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
-        isInFlight: syncInFlightRef.current,
-        nowMs: now,
-        lastCheckedAtMs: lastSyncCheckAtRef.current,
-        minCooldownMs: bypassCooldown ? 0 : FOCUS_SYNC_COOLDOWN_MS,
-      });
-      if (!canRun || !activeUser) return;
-
-      syncInFlightRef.current = true;
-      lastSyncCheckAtRef.current = now;
-      try {
-        const incoming = await getRevs(selectedYear);
-        if (cancelled) return;
-        const prev = lastSyncRevsRef.current;
-        if (prev === null) {
-          lastSyncRevsRef.current = incoming;
-          return;
-        }
-        if (!shouldReloadForRevision(prev.revision, incoming.revision)) {
-          return;
-        }
-
-        const projectsChanged = shouldReloadForRevision(prev.projectsRev, incoming.projectsRev);
-        const kpisChanged = shouldReloadForRevision(prev.kpisRev, incoming.kpisRev);
-        const yearsChanged = shouldReloadForRevision(prev.yearsRev, incoming.yearsRev);
-        const usersChanged = shouldReloadForRevision(prev.usersRev, incoming.usersRev);
-        lastSyncRevsRef.current = incoming;
-
-        // If the mutation happened in another year, invalidate only other-year caches & skip all reloads!
-        const activeCacheKey = makeCacheKey(currentUserScopeKey, selectedYear);
-        for (const key of Array.from(yearDataCacheRef.current.keys())) {
-          if (key !== activeCacheKey) {
-            yearDataCacheRef.current.delete(key);
-          }
-        }
-        if (!projectsChanged && !kpisChanged && !yearsChanged && !usersChanged) {
-          return;
-        }
-
-        if (projectsChanged) {
-          setPicCountsCache({});
-        }
-
-        const [nextProjects, nextYearsMeta, dbUsers] = await Promise.all([
-          projectsChanged
-            ? dataStore.listProjects({ year: selectedYear, user: activeUser })
-            : Promise.resolve(null),
-          yearsChanged
-            ? dataStore.getYearsMetadata({ light: true })
-            : Promise.resolve(null),
-          usersChanged
-            ? fetchDatabaseUsers().catch(() => null)
-            : Promise.resolve(null),
-        ]);
-        if (cancelled) return;
-
-        let effectiveUsers = teamUsersRef.current;
-        let effectiveUser = activeUser;
-        if (dbUsers && dbUsers.length > 0) {
-          effectiveUsers = dbUsers;
-          setTeamUsers(dbUsers);
-          void dataStore.saveTeamDirectory(dbUsers);
-          const refreshedUser = getUserById(activeUser.id, dbUsers);
-          if (!refreshedUser || !isUserActive(refreshedUser)) {
-            void logoutSession();
-            setCurrentUser(null);
-            return;
-          }
-          effectiveUser = refreshedUser;
-          if (
-            refreshedUser.role !== activeUser.role ||
-            refreshedUser.section !== activeUser.section ||
-            refreshedUser.picKey !== activeUser.picKey ||
-            refreshedUser.fullName !== activeUser.fullName ||
-            refreshedUser.mustChangePassword !== activeUser.mustChangePassword
-          ) {
-            setCurrentUser(refreshedUser);
-          }
-        }
-
-        const resolvedProjects = nextProjects ?? projectsRef.current;
-        let resolvedKPIs = manualKPIsRef.current;
-
-        if (kpisChanged) {
-          if (hasAllSectionAccess(effectiveUser.role)) {
-            resolvedKPIs = await dataStore.listKPIs({ year: selectedYear });
-          } else {
-            const visibleEmployees = getVisibleKPIEmployees(
-              effectiveUser,
-              resolvedProjects,
-              effectiveUsers
-            );
-            const kpiFilter =
-              effectiveUser.role === 'Section Head' && effectiveUser.section !== 'All'
-                ? visibleEmployees.length > 0 && visibleEmployees.length <= 30
-                  ? { year: selectedYear, employeeKeys: visibleEmployees }
-                  : { year: selectedYear, section: effectiveUser.section }
-                : { year: selectedYear, employeeKeys: [effectiveUser.picKey] };
-            const rawKPIs = await dataStore.listKPIs(kpiFilter);
-            resolvedKPIs = filterManualKPIsForEmployees(rawKPIs, visibleEmployees);
-          }
-          if (cancelled) return;
-        }
-
-        if (projectsChanged || kpisChanged) {
-          yearDataCacheRef.current.set(activeCacheKey, {
-            projects: resolvedProjects,
-            manualKPIs: resolvedKPIs,
-          });
-        }
-        if (projectsChanged) {
-          setProjects(resolvedProjects);
-        }
-        if (kpisChanged) {
-          setManualKPIs(resolvedKPIs);
-        }
-        if (nextYearsMeta) {
-          applyYearsMetadata(nextYearsMeta, { preserveStats: true });
-        }
-      } catch {
-        // Silently ignore transient offline/network blips during background sync
-      } finally {
-        syncInFlightRef.current = false;
-      }
-    };
-
-    const scheduleNextPoll = () => {
-      if (cancelled) return;
-      if (pollTimerId !== null) {
-        window.clearTimeout(pollTimerId);
-      }
-      const nextDelay = computeNextSyncIntervalMs({
-        nowMs: Date.now(),
-        lastActivityAtMs: lastActivityAtRef.current,
-      });
-      pollTimerId = window.setTimeout(() => {
-        void runSyncCheck(false).finally(() => {
-          scheduleNextPoll();
-        });
-      }, nextDelay);
-    };
-
-    const markUserActivity = () => {
-      lastActivityAtRef.current = Date.now();
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        markUserActivity();
-        void runSyncCheck(false);
-        scheduleNextPoll();
-      }
-    };
-    const handleFocusOrOnline = () => {
-      markUserActivity();
-      void runSyncCheck(false);
-    };
-
-    scheduleNextPoll();
-
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('focus', handleFocusOrOnline);
-    window.addEventListener('online', handleFocusOrOnline);
-    window.addEventListener('pointerdown', markUserActivity, { passive: true });
-    window.addEventListener('keydown', markUserActivity, { passive: true });
-
-    let channel: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        channel = new BroadcastChannel(SYNC_BROADCAST_CHANNEL);
-        syncChannelRef.current = channel;
-        channel.onmessage = () => {
-          void runSyncCheck(true);
-        };
-      } catch {
-        channel = null;
-      }
-    }
-
-    return () => {
-      cancelled = true;
-      if (pollTimerId !== null) {
-        window.clearTimeout(pollTimerId);
-      }
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('focus', handleFocusOrOnline);
-      window.removeEventListener('online', handleFocusOrOnline);
-      window.removeEventListener('pointerdown', markUserActivity);
-      window.removeEventListener('keydown', markUserActivity);
-      if (channel) {
-        channel.close();
-        if (syncChannelRef.current === channel) {
-          syncChannelRef.current = null;
-        }
-      }
     };
   }, [currentUserScopeKey, selectedYear, loadScopedYearData, makeCacheKey, applyYearsMetadata]);
 
@@ -997,7 +701,7 @@ export default function App() {
 
   const handleLogin = (user: UserAccount) => {
     yearDataCacheRef.current.clear();
-    bootstrappedSyncKeyRef.current = null;
+    clearBootstrapSyncKey();
     hasManualKPIEmployeeRef.current = false;
     setSelectedKPIEmployee('');
     setPicCountsCache({});
@@ -1057,7 +761,7 @@ export default function App() {
     void dataStore.saveTeamDirectory([]);
     setTeamUsers([]);
     yearDataCacheRef.current.clear();
-    bootstrappedSyncKeyRef.current = null;
+    clearBootstrapSyncKey();
     hasManualKPIEmployeeRef.current = false;
     setSelectedKPIEmployee('');
     setPicCountsCache({});
@@ -1994,59 +1698,14 @@ export default function App() {
           onOpenYearManager={() => setIsYearModalOpen(true)}
           onOpenGuide={() => setIsQuickGuideOpen(true)}
         />
-        {currentUser.mustChangePassword && !isMustChangePasswordDismissed && (
-          <div
-            role="status"
-            data-testid="must-change-password-banner"
-            className="px-3 sm:px-4 py-1.5 bg-[#FFFBEB] border-b border-[#FDE68A] text-[#92400E] text-xs flex items-center justify-between gap-2 shrink-0"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                aria-hidden="true"
-                className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
-              />
-              <span className="truncate sm:hidden font-medium">Masih pakai sandi awal</span>
-              <span className="hidden sm:inline truncate">
-                Anda masih menggunakan kata sandi awal. Segera ganti demi keamanan akun Anda.
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setIsChangePasswordOpen(true)}
-                className="px-2.5 py-1 rounded-md bg-[#D9232E] hover:bg-[#B91C26] text-white text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <span className="sm:hidden">Ganti</span>
-                <span className="hidden sm:inline">Ganti Kata Sandi</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Tunda pengingat ganti kata sandi"
-                title="Ingatkan nanti"
-                onClick={() => setIsMustChangePasswordDismissed(true)}
-                className="p-1 rounded-md text-amber-800/80 hover:text-amber-950 hover:bg-amber-100 transition-colors cursor-pointer shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-        {operationError && (
-          <div
-            role="alert"
-            data-testid="global-operation-error"
-            className="px-4 py-2.5 bg-rose-50 border-b border-rose-200 text-rose-800 text-xs font-medium flex items-center justify-between gap-3 shrink-0"
-          >
-            <span>{operationError}</span>
-            <button
-              type="button"
-              onClick={() => setOperationError(null)}
-              className="px-2 py-0.5 rounded text-rose-700 hover:bg-rose-100 font-semibold cursor-pointer shrink-0"
-            >
-              Tutup
-            </button>
-          </div>
-        )}
+        <AppStatusBanners
+          mustChangePassword={Boolean(currentUser.mustChangePassword)}
+          isMustChangePasswordDismissed={isMustChangePasswordDismissed}
+          operationError={operationError}
+          onOpenChangePassword={() => setIsChangePasswordOpen(true)}
+          onDismissMustChangePassword={() => setIsMustChangePasswordDismissed(true)}
+          onDismissOperationError={() => setOperationError(null)}
+        />
         <div className="relative flex-1 flex flex-col min-h-0 overflow-hidden">
           {isYearSwitching && (
             <div
@@ -2239,104 +1898,52 @@ export default function App() {
         onViewChange={handleViewChange}
       />
       <OfflineIndicator />
-      <Suspense fallback={null}>
-        {isChangePasswordOpen && (
-          <ChangePasswordModal
-            isOpen={isChangePasswordOpen}
-            currentUser={currentUser}
-            onClose={() => setIsChangePasswordOpen(false)}
-            onPasswordUpdated={(updatedUser) => {
-              setCurrentUser(updatedUser);
-              setTeamUsers((prev) =>
-                prev.map((u) =>
-                  u.id === updatedUser.id ? { ...u, mustChangePassword: false } : u
-                )
-              );
-            }}
-          />
-        )}
-        {isYearModalOpen && (
-          <YearDataModal
-            isOpen={isYearModalOpen}
-            onClose={() => setIsYearModalOpen(false)}
-            currentRole={currentUser.role}
-            sectionScope={sectionScope}
-            selectedYear={selectedYear}
-            availableYears={availableYears}
-            customYears={customYears}
-            yearStats={yearsMetadata?.yearStats}
-            databaseBytes={yearsMetadata?.databaseBytes}
-            storageLimitBytes={yearsMetadata?.storageLimitBytes}
-            activeYearProjects={baseProjects}
-            activeYearKPIs={manualKPIs}
-            backupHistory={backupHistory}
-            onSelectYear={setSelectedYear}
-            onAddYear={handleAddYear}
-            onDeleteYear={handleDeleteYear}
-            onDownloadYearlyJSON={handleDownloadYearlyJSON}
-            onRestoreBackup={handleRestoreYearlyBackup}
-          />
-        )}
-        {isKPIExportModalOpen && (
-          <KPIExportModal
-            isOpen={isKPIExportModalOpen}
-            onClose={() => setIsKPIExportModalOpen(false)}
-            projects={baseProjects}
-            manualKPIs={manualKPIs}
-            selectedYear={selectedYear}
-            allowedEmployees={visibleKPIEmployees}
-            initialEmployee={selectedKPIEmployee || visibleKPIEmployees[0] || ''}
-            teamUsers={teamUsers}
-          />
-        )}
-        {isImportIPPModalOpen && (
-          <ImportIPPModal
-            isOpen={isImportIPPModalOpen}
-            onClose={() => setIsImportIPPModalOpen(false)}
-            existingProjects={baseProjects}
-            existingManualKPIs={manualKPIs}
-            selectedYear={selectedYear}
-            allowedEmployees={visibleKPIEmployees}
-            initialEmployee={selectedKPIEmployee || visibleKPIEmployees[0] || ''}
-            currentUser={currentUser}
-            canEditBehavior={permissions.canEditBehaviorScore}
-            teamUsers={teamUsers}
-            onConfirmImport={handleImportIPP}
-          />
-        )}
-        {isQuickGuideOpen && (
-          <QuickGuideDrawer
-            isOpen={isQuickGuideOpen}
-            currentUser={currentUser}
-            permissions={permissions}
-            onClose={() => setIsQuickGuideOpen(false)}
-            onStartSpotlightTour={() =>
-              setSpotlightTourState({ open: true, mode: 'steps' })
-            }
-            onNavigateView={handleViewChange}
-            onOpenYearManager={() => setIsYearModalOpen(true)}
-          />
-        )}
-        {spotlightTourState.open && (
-          <SpotlightTourOverlay
-            isOpen={spotlightTourState.open}
-            initialMode={spotlightTourState.mode}
-            currentUser={currentUser}
-            permissions={permissions}
-            activeView={activeView}
-            onNavigateView={handleViewChange}
-            onComplete={() => {
-              writeGuideRecord(currentUser.id, 'completed');
-              setSpotlightTourState((prev) => ({ ...prev, open: false }));
-            }}
-            onSkip={() => {
-              writeGuideRecord(currentUser.id, 'skipped');
-              setSpotlightTourState((prev) => ({ ...prev, open: false }));
-            }}
-            onOpenQuickGuide={() => setIsQuickGuideOpen(true)}
-          />
-        )}
-      </Suspense>
+      <AppModals
+        currentUser={currentUser}
+        permissions={permissions}
+        activeView={activeView}
+        sectionScope={sectionScope}
+        selectedYear={selectedYear}
+        availableYears={availableYears}
+        customYears={customYears}
+        yearsMetadata={yearsMetadata}
+        baseProjects={baseProjects}
+        manualKPIs={manualKPIs}
+        backupHistory={backupHistory}
+        visibleKPIEmployees={visibleKPIEmployees}
+        selectedKPIEmployee={selectedKPIEmployee}
+        teamUsers={teamUsers}
+        isChangePasswordOpen={isChangePasswordOpen}
+        isYearModalOpen={isYearModalOpen}
+        isKPIExportModalOpen={isKPIExportModalOpen}
+        isImportIPPModalOpen={isImportIPPModalOpen}
+        isQuickGuideOpen={isQuickGuideOpen}
+        spotlightTourState={spotlightTourState}
+        onCloseChangePassword={() => setIsChangePasswordOpen(false)}
+        onPasswordUpdated={(updatedUser) => {
+          setCurrentUser(updatedUser);
+          setTeamUsers((prev) =>
+            prev.map((u) =>
+              u.id === updatedUser.id ? { ...u, mustChangePassword: false } : u
+            )
+          );
+        }}
+        onCloseYearModal={() => setIsYearModalOpen(false)}
+        onOpenYearModal={() => setIsYearModalOpen(true)}
+        onSelectYear={setSelectedYear}
+        onAddYear={handleAddYear}
+        onDeleteYear={handleDeleteYear}
+        onDownloadYearlyJSON={handleDownloadYearlyJSON}
+        onRestoreBackup={handleRestoreYearlyBackup}
+        onCloseKPIExportModal={() => setIsKPIExportModalOpen(false)}
+        onCloseImportIPPModal={() => setIsImportIPPModalOpen(false)}
+        onConfirmImportIPP={handleImportIPP}
+        onCloseQuickGuide={() => setIsQuickGuideOpen(false)}
+        onOpenQuickGuide={() => setIsQuickGuideOpen(true)}
+        onStartSpotlightTour={() => setSpotlightTourState({ open: true, mode: 'steps' })}
+        onCloseSpotlightTour={() => setSpotlightTourState((prev) => ({ ...prev, open: false }))}
+        onNavigateView={handleViewChange}
+      />
     </div>
   );
 }

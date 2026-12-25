@@ -211,7 +211,7 @@ test('workspace D1 endpoints require Bearer auth and persist projects, KPIs, and
 test('worker supports HttpOnly cookie session persistence, CSRF protection, split cold seed, and Cloudflare D1 storage metrics', async () => {
   const env = createTestEnv(true);
 
-  // 1. Cold staging DB: first /api/health seeds auth only (splits CPU load under 10ms)
+  // 1. Cold staging DB: read-only /api/health reports status without unauthenticated writes
   const coldHealth1 = await worker.fetch(new Request('https://example.workers.dev/api/health'), env);
   assert.equal(coldHealth1.status, 200);
   const coldBody1 = (await coldHealth1.json()) as {
@@ -220,14 +220,15 @@ test('worker supports HttpOnly cookie session persistence, CSRF protection, spli
     workspaceSeeded: boolean;
   };
   assert.equal(coldBody1.ok, true);
-  assert.equal(coldBody1.authReady, true);
+  assert.equal(coldBody1.authReady, false);
   assert.equal(coldBody1.workspaceSeeded, false);
 
-  // Second /api/health sees users already exist and seeds workspace cleanly
-  const coldHealth2 = await worker.fetch(new Request('https://example.workers.dev/api/health'), env);
-  assert.equal(coldHealth2.status, 200);
-  const coldBody2 = (await coldHealth2.json()) as { workspaceSeeded: boolean };
-  assert.equal(coldBody2.workspaceSeeded, true);
+  // Unauthenticated ?seed=workspace is rejected with 403
+  const unauthSeed = await worker.fetch(
+    new Request('https://example.workers.dev/api/health?seed=workspace'),
+    env
+  );
+  assert.equal(unauthSeed.status, 403);
 
   // 2. Login over HTTPS emits HttpOnly; Secure; SameSite=None; Partitioned cookie
   const loginRes = await worker.fetch(

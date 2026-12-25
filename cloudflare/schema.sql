@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE INDEX IF NOT EXISTS idx_projects_year_section ON projects (year, section);
 CREATE INDEX IF NOT EXISTS idx_projects_code ON projects (kode_project, section, year);
 CREATE INDEX IF NOT EXISTS idx_projects_year_section_code ON projects (year, section, kode_project COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_projects_year_code_nocase ON projects (year, kode_project COLLATE NOCASE);
 
 CREATE TABLE IF NOT EXISTS kpi_yearly (
   id TEXT PRIMARY KEY,

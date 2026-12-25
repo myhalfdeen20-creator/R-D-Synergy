@@ -20,7 +20,28 @@ import {
   KPISnapshotMeta,
   KaizenEntry,
   MonthData,
+  NplAuditPeriodKey,
+  NplComplianceStageRecord,
+  NplCostTrialActivityRow,
+  NplCostTrialForm,
+  NplDocAuditEntry,
+  NplLaunchEntry,
+  NplProjectEvaluation,
+  NplRecommendationEntry,
+  NplReportAccuracyEntry,
+  NplSensoryTestEntry,
+  NplStaffMonthData,
   Project,
+  RtlAlignmentSubRow,
+  RtlAuditQuarterEntry,
+  RtlCulinaryEntry,
+  RtlDisciplinaryEntry,
+  RtlProjectEvaluation,
+  RtlReportDocRecord,
+  RtlSectionHeadMonthData,
+  RtlSlaActivityEntry,
+  RtlSopStageRecord,
+  RtlStaffMonthData,
   SLAEntry,
   Section,
   SectionHeadAlignmentEntry,
@@ -34,30 +55,32 @@ import {
 import {
   applySelectiveHubSync,
   attachKPISnapshotToMonths,
+  compactProjectForKPISnapshot,
   stripKPISnapshotFromMonths,
 } from "../../../src/ippReconcile";
-import { extractPICs, normalizeProject } from "../../../src/utils";
+import { extractPICs } from "../../../src/utils";
 import { AuthActionResult } from "../authStore";
 import { D1Database, D1PreparedStatement } from "../d1Types";
 import {
   KpiDbRow,
+  MAX_D1_KPI_MONTHS_JSON_BYTES,
   VALID_MONTHS,
   VALID_WORK_SECTIONS,
   buildEnsureYearStatement,
   buildProjectUpsertStatement,
   buildRevisionUpsertStatements,
-  bumpWorkspaceRevision,
   fetchAllKpiDocsFromDb,
   fetchAllProjectsFromDb,
   fetchScopedProjectsFromDb,
   fetchSectionProjectPicKeysFromDb,
+  getUtf8ByteLength,
   kpiDocsToRecord,
   loadAllUsersFromDb,
   parseKpiRow,
   recordActivityLog,
   requireAuthenticatedUser,
+  runAtomicUpsertThenDelete,
   runChunkedBatch,
-  validateProjectPayload,
   validateProjectPayloadWithReason,
 } from "./core";
 
@@ -296,6 +319,16 @@ export async function saveWorkspaceEmployeeMonthKPI(
     updatedAt: nowIso,
   };
 
+  const nextMonthsJson = JSON.stringify(nextMonths);
+  const nextMonthsBytes = getUtf8ByteLength(nextMonthsJson);
+  if (nextMonthsBytes > MAX_D1_KPI_MONTHS_JSON_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      error: `Ukuran data KPI tahunan (${Math.round(nextMonthsBytes / 1024)} KB) melebihi batas aman database (${Math.round(MAX_D1_KPI_MONTHS_JSON_BYTES / 1024)} KB). Kurangi entri besar atau beralih dari mode Snapshot KPI ke mode KPI Saja.`,
+    };
+  }
+
   const rev = `${nowIso}_${Math.random().toString(36).slice(2, 8)}`;
   const yearStmt = buildEnsureYearStatement(db, cleanYear, nowIso);
   const kpiBatch: D1PreparedStatement[] = [
@@ -309,7 +342,7 @@ export async function saveWorkspaceEmployeeMonthKPI(
            updated_by = excluded.updated_by,
            updated_at = excluded.updated_at`
       )
-      .bind(docId, cleanEmp, cleanYear, resolvedSection, JSON.stringify(nextMonths), user.id, nowIso),
+      .bind(docId, cleanEmp, cleanYear, resolvedSection, nextMonthsJson, user.id, nowIso),
   ];
   if (yearStmt) kpiBatch.push(yearStmt);
   kpiBatch.push(
@@ -621,6 +654,591 @@ function sanitizeImpStaffMonthData(raw: unknown): ImpStaffMonthData | undefined 
   };
 }
 
+function sanitizeNullableBoundedNumber(
+  raw: unknown,
+  min: number,
+  max: number,
+  decimals = 2
+): number | null | undefined {
+  if (raw === null) return null;
+  return sanitizeOptionalBoundedNumber(raw, min, max, decimals);
+}
+
+function sanitizeOptionalBinaryIndex(raw: unknown): 0 | 1 | null | undefined {
+  if (raw === null) return null;
+  if (raw === 0 || raw === 1) return raw;
+  return undefined;
+}
+
+const VALID_RTL_QUARTERS = new Set<RtlAuditQuarterEntry['quarter']>(['Q1', 'Q2', 'Q3', 'Q4']);
+const VALID_NPL_AUDIT_PERIODS = new Set<NplAuditPeriodKey>([
+  'Jan-Feb',
+  'Mar-Apr',
+  'Mei-Jun',
+  'Jul-Ags',
+  'Sep-Okt',
+  'Nov-Des',
+]);
+
+function sanitizeRtlProjectEvaluation(raw: unknown): RtlProjectEvaluation | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const out: RtlProjectEvaluation = {};
+
+  const ippSeqNo = sanitizeOptionalBoundedNumber(rec.ippSeqNo, 1, 10000, 0);
+  if (ippSeqNo !== undefined) out.ippSeqNo = ippSeqNo;
+  const revisedTargetDate = sanitizeBoundedText(rec.revisedTargetDate, 40);
+  if (revisedTargetDate) out.revisedTargetDate = revisedTargetDate;
+  const actualClosedDate = sanitizeBoundedText(rec.actualClosedDate, 40);
+  if (actualClosedDate) out.actualClosedDate = actualClosedDate;
+  if (rec.rtlStatus === 'CLOSED' || rec.rtlStatus === 'ON GOING') out.rtlStatus = rec.rtlStatus;
+  const timelineNote = sanitizeBoundedText(rec.timelineNote, 1000);
+  if (timelineNote) out.timelineNote = timelineNote;
+  const timelineIndex = sanitizeOptionalBinaryIndex(rec.timelineIndex);
+  if (timelineIndex !== undefined) out.timelineIndex = timelineIndex;
+
+  const formQualityParam = sanitizeBoundedText(rec.formQualityParam, 200);
+  if (formQualityParam) out.formQualityParam = formQualityParam;
+  const formQualityStandard = sanitizeBoundedText(rec.formQualityStandard, 200);
+  if (formQualityStandard) out.formQualityStandard = formQualityStandard;
+  const formQualityActual = sanitizeBoundedText(rec.formQualityActual, 200);
+  if (formQualityActual) out.formQualityActual = formQualityActual;
+  const formQualityIndex = sanitizeOptionalBinaryIndex(rec.formQualityIndex);
+  if (formQualityIndex !== undefined) out.formQualityIndex = formQualityIndex;
+  const formQualityNote = sanitizeBoundedText(rec.formQualityNote, 500);
+  if (formQualityNote) out.formQualityNote = formQualityNote;
+  if (typeof rec.formQualityDefault100 === 'boolean') out.formQualityDefault100 = rec.formQualityDefault100;
+
+  const formRepStandard = sanitizeNullableBoundedNumber(rec.formRepStandard, 0, 100, 2);
+  if (formRepStandard !== undefined) out.formRepStandard = formRepStandard;
+  const formRepActual = sanitizeNullableBoundedNumber(rec.formRepActual, 0, 100, 2);
+  if (formRepActual !== undefined) out.formRepActual = formRepActual;
+  const formRepIndex = sanitizeOptionalBinaryIndex(rec.formRepIndex);
+  if (formRepIndex !== undefined) out.formRepIndex = formRepIndex;
+  const formRepNote = sanitizeBoundedText(rec.formRepNote, 500);
+  if (formRepNote) out.formRepNote = formRepNote;
+  if (typeof rec.formRepDefault100 === 'boolean') out.formRepDefault100 = rec.formRepDefault100;
+
+  const sensoryMethodStandard = sanitizeBoundedText(rec.sensoryMethodStandard, 200);
+  if (sensoryMethodStandard) out.sensoryMethodStandard = sensoryMethodStandard;
+  const sensoryMethodActual = sanitizeBoundedText(rec.sensoryMethodActual, 200);
+  if (sensoryMethodActual) out.sensoryMethodActual = sensoryMethodActual;
+  const sensoryMethodIndex = sanitizeOptionalBinaryIndex(rec.sensoryMethodIndex);
+  if (sensoryMethodIndex !== undefined) out.sensoryMethodIndex = sensoryMethodIndex;
+  const sensoryAttrStandard = sanitizeBoundedText(rec.sensoryAttrStandard, 200);
+  if (sensoryAttrStandard) out.sensoryAttrStandard = sensoryAttrStandard;
+  const sensoryAttrActual = sanitizeBoundedText(rec.sensoryAttrActual, 200);
+  if (sensoryAttrActual) out.sensoryAttrActual = sensoryAttrActual;
+  const sensoryAttrIndex = sanitizeOptionalBinaryIndex(rec.sensoryAttrIndex);
+  if (sensoryAttrIndex !== undefined) out.sensoryAttrIndex = sensoryAttrIndex;
+  const sensoryQualityNote = sanitizeBoundedText(rec.sensoryQualityNote, 500);
+  if (sensoryQualityNote) out.sensoryQualityNote = sensoryQualityNote;
+  if (typeof rec.sensoryQualityDefault100 === 'boolean') out.sensoryQualityDefault100 = rec.sensoryQualityDefault100;
+
+  const sensoryRepStandard = sanitizeNullableBoundedNumber(rec.sensoryRepStandard, 0, 100, 2);
+  if (sensoryRepStandard !== undefined) out.sensoryRepStandard = sensoryRepStandard;
+  const sensoryRepActual = sanitizeNullableBoundedNumber(rec.sensoryRepActual, 0, 100, 2);
+  if (sensoryRepActual !== undefined) out.sensoryRepActual = sensoryRepActual;
+  const sensoryRepIndex = sanitizeOptionalBinaryIndex(rec.sensoryRepIndex);
+  if (sensoryRepIndex !== undefined) out.sensoryRepIndex = sensoryRepIndex;
+  const sensoryRepNote = sanitizeBoundedText(rec.sensoryRepNote, 500);
+  if (sensoryRepNote) out.sensoryRepNote = sensoryRepNote;
+  if (typeof rec.sensoryRepDefault100 === 'boolean') out.sensoryRepDefault100 = rec.sensoryRepDefault100;
+
+  const costBudgetRp = sanitizeNullableBoundedNumber(rec.costBudgetRp, 0, 100_000_000_000, 0);
+  if (costBudgetRp !== undefined) out.costBudgetRp = costBudgetRp;
+  const costActualRp = sanitizeNullableBoundedNumber(rec.costActualRp, 0, 100_000_000_000, 0);
+  if (costActualRp !== undefined) out.costActualRp = costActualRp;
+  const costIndex = sanitizeOptionalBinaryIndex(rec.costIndex);
+  if (costIndex !== undefined) out.costIndex = costIndex;
+  const costNote = sanitizeBoundedText(rec.costNote, 500);
+  if (costNote) out.costNote = costNote;
+
+  if (Array.isArray(rec.sopStages)) {
+    out.sopStages = rec.sopStages
+      .slice(0, 30)
+      .map((s): RtlSopStageRecord | null => {
+        if (!s || typeof s !== 'object') return null;
+        const sRec = s as Record<string, unknown>;
+        const stageName = sanitizeBoundedText(sRec.stageName, 200);
+        if (!stageName) return null;
+        const targetDate = sanitizeBoundedText(sRec.targetDate, 40);
+        const actualDate = sanitizeBoundedText(sRec.actualDate, 40);
+        const index = sanitizeOptionalBinaryIndex(sRec.index);
+        const note = sanitizeBoundedText(sRec.note, 400);
+        return {
+          stageName,
+          ...(targetDate ? { targetDate } : {}),
+          ...(actualDate ? { actualDate } : {}),
+          ...(index !== undefined ? { index } : {}),
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((x): x is RtlSopStageRecord => Boolean(x));
+  }
+
+  if (Array.isArray(rec.reportDocs)) {
+    out.reportDocs = rec.reportDocs
+      .slice(0, 30)
+      .map((d): RtlReportDocRecord | null => {
+        if (!d || typeof d !== 'object') return null;
+        const dRec = d as Record<string, unknown>;
+        const docType = sanitizeBoundedText(dRec.docType, 200);
+        if (!docType) return null;
+        const revisions = sanitizeNullableBoundedNumber(dRec.revisions, 0, 99, 0);
+        const index = sanitizeOptionalBinaryIndex(dRec.index);
+        const note = sanitizeBoundedText(dRec.note, 400);
+        return {
+          docType,
+          revisions: revisions !== undefined ? revisions : null,
+          ...(index !== undefined ? { index } : {}),
+          ...(typeof dRec.isDefault100 === 'boolean' ? { isDefault100: dRec.isDefault100 } : {}),
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((x): x is RtlReportDocRecord => Boolean(x));
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeRtlSlaActivities(raw: unknown): RtlSlaActivityEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw
+    .slice(0, 120)
+    .map((item, idx): RtlSlaActivityEntry | null => {
+      if (!item || typeof item !== 'object') return null;
+      const rec = item as Record<string, unknown>;
+      const activity = sanitizeBoundedText(rec.activity, 500);
+      if (!activity) return null;
+      const date = sanitizeBoundedText(rec.date, 40);
+      const pic = sanitizeBoundedText(rec.pic, 80).toUpperCase();
+      const standard = sanitizeNullableBoundedNumber(rec.standard, 0, 3650, 2);
+      const actual = sanitizeNullableBoundedNumber(rec.actual, 0, 3650, 2);
+      const note = sanitizeBoundedText(rec.note, 500);
+      return {
+        id: sanitizeBoundedText(rec.id, 80) || `rtl-sla-${idx + 1}`,
+        ...(date ? { date } : {}),
+        ...(pic ? { pic } : {}),
+        activity,
+        standard: standard !== undefined ? standard : null,
+        actual: actual !== undefined ? actual : null,
+        ...(note ? { note } : {}),
+      };
+    })
+    .filter((x): x is RtlSlaActivityEntry => Boolean(x));
+}
+
+function sanitizeRtlAuditQuarterEntry(raw: unknown): RtlAuditQuarterEntry | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const rawQ = sanitizeBoundedText(rec.quarter, 10).toUpperCase() as RtlAuditQuarterEntry['quarter'];
+  if (!VALID_RTL_QUARTERS.has(rawQ)) return undefined;
+  const auditedProject = sanitizeBoundedText(rec.auditedProject, 500);
+  const actual = sanitizeNullableBoundedNumber(rec.actual, 0, 100, 2);
+  const note = sanitizeBoundedText(rec.note, 500);
+  return {
+    quarter: rawQ,
+    auditedProject,
+    actual: actual !== undefined ? actual : null,
+    ...(note ? { note } : {}),
+  };
+}
+
+function sanitizeRtlProjectOverrides(raw: unknown): Record<string, RtlProjectEvaluation> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, RtlProjectEvaluation> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, 150)) {
+    const key = sanitizeBoundedText(k, 128);
+    if (!key) continue;
+    const sanitized = sanitizeRtlProjectEvaluation(v);
+    if (sanitized) out[key] = sanitized;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeRtlStaffMonthData(raw: unknown): RtlStaffMonthData | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: RtlStaffMonthData = {};
+
+  if (typeof obj.zeroClosedProjectMonth === 'boolean') {
+    out.zeroClosedProjectMonth = obj.zeroClosedProjectMonth;
+  }
+  const kaizenActualOverride = sanitizeNullableBoundedNumber(obj.kaizenActualOverride, 0, 500, 2);
+  if (kaizenActualOverride !== undefined) out.kaizenActualOverride = kaizenActualOverride;
+  const kaizenNote = sanitizeBoundedText(obj.kaizenNote, 1000);
+  if (kaizenNote) out.kaizenNote = kaizenNote;
+  const slaActivities = sanitizeRtlSlaActivities(obj.slaActivities);
+  if (slaActivities !== undefined) out.slaActivities = slaActivities;
+  if (typeof obj.slaNoRequestCarryForward === 'boolean') {
+    out.slaNoRequestCarryForward = obj.slaNoRequestCarryForward;
+  }
+  const auditEntry = sanitizeRtlAuditQuarterEntry(obj.auditEntry);
+  if (auditEntry) out.auditEntry = auditEntry;
+  const projectOverrides = sanitizeRtlProjectOverrides(obj.projectOverrides);
+  if (projectOverrides) out.projectOverrides = projectOverrides;
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeRtlSectionHeadMonthData(raw: unknown): RtlSectionHeadMonthData | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: RtlSectionHeadMonthData = {};
+
+  if (Array.isArray(obj.disciplinaryEntries)) {
+    out.disciplinaryEntries = obj.disciplinaryEntries
+      .slice(0, 60)
+      .map((item, idx): RtlDisciplinaryEntry | null => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const personLabel = sanitizeBoundedText(rec.personLabel, 120);
+        const employeeName = sanitizeBoundedText(rec.employeeName, 120);
+        const picKey = sanitizeBoundedText(rec.picKey, 40).toUpperCase();
+        const nik = sanitizeBoundedText(rec.nik, 40);
+        const lateCount = sanitizeNullableBoundedNumber(rec.lateCount, 0, 31, 0);
+        const absentCount = sanitizeNullableBoundedNumber(rec.absentCount, 0, 31, 0);
+        const lateNote = sanitizeBoundedText(rec.lateNote, 300);
+        const absentNote = sanitizeBoundedText(rec.absentNote, 300);
+        const note = sanitizeBoundedText(rec.note, 300);
+        return {
+          id: sanitizeBoundedText(rec.id, 80) || `rtl-disc-${idx + 1}`,
+          ...(personLabel ? { personLabel } : {}),
+          ...(employeeName ? { employeeName } : {}),
+          ...(picKey ? { picKey } : {}),
+          ...(nik ? { nik } : {}),
+          lateCount: lateCount !== undefined ? lateCount : null,
+          ...(lateNote ? { lateNote } : {}),
+          absentCount: absentCount !== undefined ? absentCount : null,
+          ...(absentNote ? { absentNote } : {}),
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((x): x is RtlDisciplinaryEntry => Boolean(x));
+  }
+
+  const headcount = sanitizeOptionalBoundedNumber(obj.headcount, 0.5, 50, 2);
+  if (headcount !== undefined) out.headcount = headcount;
+  const improvementActualOverride = sanitizeNullableBoundedNumber(
+    obj.improvementActualOverride,
+    0,
+    500,
+    2
+  );
+  if (improvementActualOverride !== undefined) {
+    out.improvementActualOverride = improvementActualOverride;
+  }
+  const improvementNote = sanitizeBoundedText(obj.improvementNote, 1000);
+  if (improvementNote) out.improvementNote = improvementNote;
+  const slaActivities = sanitizeRtlSlaActivities(obj.slaActivities);
+  if (slaActivities !== undefined) out.slaActivities = slaActivities;
+  if (typeof obj.slaNoRequestCarryForward === 'boolean') {
+    out.slaNoRequestCarryForward = obj.slaNoRequestCarryForward;
+  }
+  const auditEntry = sanitizeRtlAuditQuarterEntry(obj.auditEntry);
+  if (auditEntry) out.auditEntry = auditEntry;
+
+  if (obj.culinaryEntry && typeof obj.culinaryEntry === 'object' && !Array.isArray(obj.culinaryEntry)) {
+    const cRec = obj.culinaryEntry as Record<string, unknown>;
+    const id = sanitizeBoundedText(cRec.id, 80);
+    const specTitle = sanitizeBoundedText(cRec.specTitle, 300);
+    const productSpec = sanitizeBoundedText(cRec.productSpec, 300);
+    const standard = sanitizeOptionalBoundedNumber(cRec.standard, 0, 100, 2) ?? 0;
+    const actual = sanitizeNullableBoundedNumber(cRec.actual, 0, 100, 2);
+    const note = sanitizeBoundedText(cRec.note, 500);
+    const culinary: RtlCulinaryEntry = {
+      ...(id ? { id } : {}),
+      ...(specTitle ? { specTitle } : {}),
+      ...(productSpec ? { productSpec } : {}),
+      standard,
+      actual: actual !== undefined ? actual : null,
+      ...(note ? { note } : {}),
+    };
+    out.culinaryEntry = culinary;
+  }
+
+  if (Array.isArray(obj.alignmentSubRows)) {
+    out.alignmentSubRows = obj.alignmentSubRows
+      .slice(0, 40)
+      .map((item, idx): RtlAlignmentSubRow | null => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const indicator = sanitizeBoundedText(rec.indicator, 300);
+        if (!indicator) return null;
+        const standard = sanitizeBoundedText(rec.standard === null || rec.standard === undefined ? '' : String(rec.standard), 80);
+        const achievement = sanitizeBoundedText(rec.achievement === null || rec.achievement === undefined ? '' : String(rec.achievement), 120);
+        const actual = sanitizeBoundedText(rec.actual === null || rec.actual === undefined ? '' : String(rec.actual), 120);
+        const index = sanitizeOptionalBinaryIndex(rec.index);
+        const note = sanitizeBoundedText(rec.note, 400);
+        return {
+          id: sanitizeBoundedText(rec.id, 80) || `rtl-align-${idx + 1}`,
+          indicator,
+          standard,
+          ...(achievement ? { achievement } : {}),
+          ...(actual ? { actual } : {}),
+          index: index !== undefined ? index : null,
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((x): x is RtlAlignmentSubRow => Boolean(x));
+  }
+
+  if (typeof obj.projectCostBlankSlot === 'boolean') {
+    out.projectCostBlankSlot = obj.projectCostBlankSlot;
+  }
+  const projectOverrides = sanitizeRtlProjectOverrides(obj.projectOverrides);
+  if (projectOverrides) out.projectOverrides = projectOverrides;
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeNplProjectEvaluation(raw: unknown): NplProjectEvaluation | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const out: NplProjectEvaluation = {};
+
+  const ippSeqNo = sanitizeOptionalBoundedNumber(rec.ippSeqNo, 1, 10000, 0);
+  if (ippSeqNo !== undefined) out.ippSeqNo = ippSeqNo;
+  if (rec.projectType === 'Main Project' || rec.projectType === 'Additional Project') {
+    out.projectType = rec.projectType;
+  }
+  const timelineTargetDate = sanitizeBoundedText(rec.timelineTargetDate, 40);
+  if (timelineTargetDate) out.timelineTargetDate = timelineTargetDate;
+  const timelineActualDate = sanitizeBoundedText(rec.timelineActualDate, 40);
+  if (timelineActualDate) out.timelineActualDate = timelineActualDate;
+  const timelineIndex = sanitizeOptionalBinaryIndex(rec.timelineIndex);
+  if (timelineIndex !== undefined) out.timelineIndex = timelineIndex;
+  const timelineNote = sanitizeBoundedText(rec.timelineNote, 500);
+  if (timelineNote) out.timelineNote = timelineNote;
+  const complianceCode = sanitizeBoundedText(rec.complianceCode, 100);
+  if (complianceCode) out.complianceCode = complianceCode;
+  const complianceNote = sanitizeBoundedText(rec.complianceNote, 500);
+  if (complianceNote) out.complianceNote = complianceNote;
+
+  if (Array.isArray(rec.complianceStages)) {
+    out.complianceStages = rec.complianceStages
+      .slice(0, 30)
+      .map((s): NplComplianceStageRecord | null => {
+        if (!s || typeof s !== 'object') return null;
+        const sRec = s as Record<string, unknown>;
+        const stageName = sanitizeBoundedText(sRec.stageName, 200);
+        if (!stageName) return null;
+        const targetDate = sanitizeBoundedText(sRec.targetDate, 40);
+        const actualDate = sanitizeBoundedText(sRec.actualDate, 40);
+        const index = sanitizeOptionalBinaryIndex(sRec.index);
+        const note = sanitizeBoundedText(sRec.note, 400);
+        return {
+          stageName,
+          ...(targetDate ? { targetDate } : {}),
+          ...(actualDate ? { actualDate } : {}),
+          ...(index !== undefined ? { index } : {}),
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((x): x is NplComplianceStageRecord => Boolean(x));
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeNplStaffMonthData(raw: unknown): NplStaffMonthData | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: NplStaffMonthData = {};
+
+  if (Array.isArray(obj.recommendations)) {
+    out.recommendations = obj.recommendations
+      .slice(0, 80)
+      .map((item, idx): NplRecommendationEntry | null => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const indicator = sanitizeBoundedText(rec.indicator, 500);
+        if (!indicator) return null;
+        const note = sanitizeBoundedText(rec.note, 500);
+        return {
+          id: sanitizeBoundedText(rec.id, 80) || `npl-rec-${idx + 1}`,
+          indicator,
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((x): x is NplRecommendationEntry => Boolean(x));
+  }
+
+  const workingDays = sanitizeNullableBoundedNumber(obj.workingDays, 0, 31, 1);
+  if (workingDays !== undefined) out.workingDays = workingDays;
+  const workingDaysNote = sanitizeBoundedText(obj.workingDaysNote, 400);
+  if (workingDaysNote) out.workingDaysNote = workingDaysNote;
+  const kaizenActualOverride = sanitizeNullableBoundedNumber(obj.kaizenActualOverride, 0, 500, 2);
+  if (kaizenActualOverride !== undefined) out.kaizenActualOverride = kaizenActualOverride;
+  if (typeof obj.kaizenBlankSlot === 'boolean') out.kaizenBlankSlot = obj.kaizenBlankSlot;
+  const kaizenNote = sanitizeBoundedText(obj.kaizenNote, 1000);
+  if (kaizenNote) out.kaizenNote = kaizenNote;
+  if (typeof obj.slaBlankSlot === 'boolean') out.slaBlankSlot = obj.slaBlankSlot;
+  const slaNote = sanitizeBoundedText(obj.slaNote, 1000);
+  if (slaNote) out.slaNote = slaNote;
+
+  if (Array.isArray(obj.sensoryTests)) {
+    out.sensoryTests = obj.sensoryTests
+      .slice(0, 80)
+      .map((item, idx): NplSensoryTestEntry | null => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const testName = sanitizeBoundedText(rec.testName, 400);
+        if (!testName) return null;
+        const methodIndex = sanitizeOptionalBinaryIndex(rec.methodIndex);
+        const attributeIndex = sanitizeOptionalBinaryIndex(rec.attributeIndex);
+        const note = sanitizeBoundedText(rec.note, 500);
+        return {
+          id: sanitizeBoundedText(rec.id, 80) || `npl-sens-${idx + 1}`,
+          testName,
+          methodStandard: sanitizeBoundedText(rec.methodStandard, 200),
+          methodActual: sanitizeBoundedText(rec.methodActual, 200),
+          ...(methodIndex !== undefined ? { methodIndex } : {}),
+          attributeStandard: sanitizeBoundedText(rec.attributeStandard, 200),
+          attributeActual: sanitizeBoundedText(rec.attributeActual, 200),
+          ...(attributeIndex !== undefined ? { attributeIndex } : {}),
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((x): x is NplSensoryTestEntry => Boolean(x));
+  }
+  if (typeof obj.sensoryBlankSlot === 'boolean') out.sensoryBlankSlot = obj.sensoryBlankSlot;
+  const sensoryBlankNote = sanitizeBoundedText(obj.sensoryBlankNote, 400);
+  if (sensoryBlankNote) out.sensoryBlankNote = sensoryBlankNote;
+
+  if (Array.isArray(obj.reportDocs)) {
+    out.reportDocs = obj.reportDocs
+      .slice(0, 120)
+      .map((item, idx): NplReportAccuracyEntry | null => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const documentName = sanitizeBoundedText(rec.documentName, 400);
+        if (!documentName) return null;
+        const maxRevisions = sanitizeOptionalBoundedNumber(rec.maxRevisions, 0, 99, 0) ?? 0;
+        const revisions = sanitizeOptionalBoundedNumber(rec.revisions, 0, 99, 0) ?? 0;
+        const note = sanitizeBoundedText(rec.note, 400);
+        return {
+          id: sanitizeBoundedText(rec.id, 80) || `npl-rep-${idx + 1}`,
+          documentName,
+          maxRevisions,
+          revisions,
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((x): x is NplReportAccuracyEntry => Boolean(x));
+  }
+
+  const complainCount = sanitizeNullableBoundedNumber(obj.complainCount, 0, 1000, 0);
+  if (complainCount !== undefined) out.complainCount = complainCount;
+  const complainNote = sanitizeBoundedText(obj.complainNote, 500);
+  if (complainNote) out.complainNote = complainNote;
+
+  if (Array.isArray(obj.docAudits)) {
+    out.docAudits = obj.docAudits
+      .slice(0, 40)
+      .map((item, idx): NplDocAuditEntry | null => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const periodRaw = sanitizeBoundedText(rec.period, 20) as NplAuditPeriodKey;
+        const period: NplAuditPeriodKey = VALID_NPL_AUDIT_PERIODS.has(periodRaw)
+          ? periodRaw
+          : 'Jan-Feb';
+        const auditName = sanitizeBoundedText(rec.auditName, 400);
+        if (!auditName) return null;
+        const targetPct = sanitizeOptionalBoundedNumber(rec.targetPct, 0, 100, 2) ?? 100;
+        const actualPct = sanitizeNullableBoundedNumber(rec.actualPct, 0, 100, 2);
+        const note = sanitizeBoundedText(rec.note, 400);
+        return {
+          id: sanitizeBoundedText(rec.id, 80) || `npl-aud-${idx + 1}`,
+          period,
+          auditName,
+          targetPct,
+          actualPct: actualPct !== undefined ? actualPct : null,
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((x): x is NplDocAuditEntry => Boolean(x));
+  }
+
+  if (Array.isArray(obj.launchEntries)) {
+    out.launchEntries = obj.launchEntries
+      .slice(0, 80)
+      .map((item, idx): NplLaunchEntry | null => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const menuName = sanitizeBoundedText(rec.menuName, 400);
+        if (!menuName) return null;
+        const launchDate = sanitizeBoundedText(rec.launchDate, 40);
+        const note = sanitizeBoundedText(rec.note, 400);
+        return {
+          id: sanitizeBoundedText(rec.id, 80) || `npl-lch-${idx + 1}`,
+          menuName,
+          launchDate,
+          ...(note ? { note } : {}),
+        };
+      })
+      .filter((x): x is NplLaunchEntry => Boolean(x));
+  }
+
+  if (Array.isArray(obj.costTrialForms)) {
+    out.costTrialForms = obj.costTrialForms
+      .slice(0, 80)
+      .map((item, idx): NplCostTrialForm | null => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const projectName = sanitizeBoundedText(rec.projectName, 400);
+        if (!projectName) return null;
+        const formType: NplCostTrialForm['formType'] =
+          rec.formType === 'additional' ? 'additional' : 'main';
+        const targetFinish = sanitizeBoundedText(rec.targetFinish, 40);
+        const pic = sanitizeBoundedText(rec.pic, 80).toUpperCase();
+        const rowsRaw = Array.isArray(rec.rows) ? rec.rows.slice(0, 100) : [];
+        const rows: NplCostTrialActivityRow[] = rowsRaw
+          .map((r, rIdx): NplCostTrialActivityRow | null => {
+            if (!r || typeof r !== 'object') return null;
+            const rRec = r as Record<string, unknown>;
+            const activity = sanitizeBoundedText(rRec.activity, 400);
+            if (!activity) return null;
+            const cost = sanitizeNullableBoundedNumber(rRec.cost, 0, 100_000_000_000, 2);
+            const note = sanitizeBoundedText(rRec.note, 400);
+            const status = sanitizeBoundedText(rRec.status, 80);
+            return {
+              id: sanitizeBoundedText(rRec.id, 80) || `npl-ct-${idx + 1}-${rIdx + 1}`,
+              activity,
+              date: sanitizeBoundedText(rRec.date, 40),
+              cost: cost !== undefined ? cost : null,
+              ...(note ? { note } : {}),
+              ...(status ? { status } : {}),
+            };
+          })
+          .filter((x): x is NplCostTrialActivityRow => Boolean(x));
+        return {
+          id: sanitizeBoundedText(rec.id, 80) || `npl-form-${idx + 1}`,
+          formType,
+          projectName,
+          ...(targetFinish ? { targetFinish } : {}),
+          ...(pic ? { pic } : {}),
+          rows,
+        };
+      })
+      .filter((x): x is NplCostTrialForm => Boolean(x));
+  }
+
+  if (obj.projectOverrides && typeof obj.projectOverrides === 'object' && !Array.isArray(obj.projectOverrides)) {
+    const mapped: Record<string, NplProjectEvaluation> = {};
+    for (const [k, v] of Object.entries(obj.projectOverrides as Record<string, unknown>).slice(0, 150)) {
+      const key = sanitizeBoundedText(k, 128);
+      if (!key) continue;
+      const sanitized = sanitizeNplProjectEvaluation(v);
+      if (sanitized) mapped[key] = sanitized;
+    }
+    if (Object.keys(mapped).length > 0) out.projectOverrides = mapped;
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function sanitizeIncomingMonthData(raw: unknown): MonthData {
   const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 
@@ -631,12 +1249,14 @@ function sanitizeIncomingMonthData(raw: unknown): MonthData {
       const rec = item as Record<string, unknown>;
       const desc = sanitizeBoundedText(rec.desc ?? rec.title, 1500);
       if (!desc) return null;
+      const date = sanitizeBoundedText(rec.date, 40);
       const contoh = sanitizeBoundedText(rec.contoh, 2000);
       const tujuan = sanitizeBoundedText(rec.tujuan, 2000);
       return {
         id: sanitizeBoundedText(rec.id, 80) || `kz-${idx + 1}`,
         desc,
         impact: sanitizeBoundedText(rec.impact, 1500),
+        ...(date ? { date } : {}),
         ...(contoh ? { contoh } : {}),
         ...(tujuan ? { tujuan } : {}),
       };
@@ -650,9 +1270,17 @@ function sanitizeIncomingMonthData(raw: unknown): MonthData {
       const rec = item as Record<string, unknown>;
       const desc = sanitizeBoundedText(rec.desc ?? rec.title, 1500);
       if (!desc) return null;
+      const date = sanitizeBoundedText(rec.date, 40);
+      const targetDays = sanitizeOptionalBoundedNumber(rec.targetDays, 0, 3650, 2);
+      const actualDays = sanitizeOptionalBoundedNumber(rec.actualDays, 0, 3650, 2);
+      const status = sanitizeBoundedText(rec.status, 80);
       return {
         id: sanitizeBoundedText(rec.id, 80) || `sla-${idx + 1}`,
         desc,
+        ...(date ? { date } : {}),
+        ...(targetDays !== undefined ? { targetDays } : {}),
+        ...(actualDays !== undefined ? { actualDays } : {}),
+        ...(status ? { status } : {}),
       };
     })
     .filter((x): x is SLAEntry => Boolean(x));
@@ -706,18 +1334,9 @@ function sanitizeIncomingMonthData(raw: unknown): MonthData {
 
   const sectionHead = sanitizeSectionHeadMonthData(obj.sectionHead);
   const impStaff = sanitizeImpStaffMonthData(obj.impStaff);
-  const rtlStaff =
-    obj.rtlStaff && typeof obj.rtlStaff === 'object' && !Array.isArray(obj.rtlStaff)
-      ? (obj.rtlStaff as MonthData['rtlStaff'])
-      : undefined;
-  const rtlSectionHead =
-    obj.rtlSectionHead && typeof obj.rtlSectionHead === 'object' && !Array.isArray(obj.rtlSectionHead)
-      ? (obj.rtlSectionHead as MonthData['rtlSectionHead'])
-      : undefined;
-  const nplStaff =
-    obj.nplStaff && typeof obj.nplStaff === 'object' && !Array.isArray(obj.nplStaff)
-      ? (obj.nplStaff as MonthData['nplStaff'])
-      : undefined;
+  const rtlStaff = sanitizeRtlStaffMonthData(obj.rtlStaff);
+  const rtlSectionHead = sanitizeRtlSectionHeadMonthData(obj.rtlSectionHead);
+  const nplStaff = sanitizeNplStaffMonthData(obj.nplStaff);
 
   let kpiSnapshotProjects: Project[] | undefined;
   if (Array.isArray(obj.kpiSnapshotProjects)) {
@@ -725,7 +1344,7 @@ function sanitizeIncomingMonthData(raw: unknown): MonthData {
       .slice(0, 200)
       .map((item) => {
         const res = validateProjectPayloadWithReason(item);
-        return res.ok ? res.project : null;
+        return res.ok ? compactProjectForKPISnapshot(res.project) : null;
       })
       .filter((p): p is Project => Boolean(p));
   }
@@ -984,10 +1603,10 @@ export async function importWorkspaceIPP(
   };
 
   if (projectSyncMode === 'sync-selected') {
-    // Strictly scope Hub sync candidates to the target section and caller's access rights
-    // so crafted hubLinkMap / kodeProject payloads can NEVER mutate projects outside caller's scope.
-    const allYearProjects = await fetchAllProjectsFromDb(db, cleanYear);
-    const scopedHubCandidates = allYearProjects.filter((p) => {
+    // Strictly push section filter into SQL and scope candidates to caller's access rights
+    // so D1 reads ONLY the target section and crafted payloads cannot touch other sections.
+    const sectionYearProjects = await fetchAllProjectsFromDb(db, cleanYear, section);
+    const scopedHubCandidates = sectionYearProjects.filter((p) => {
       if (p.section !== section) return false;
       if (user.role === 'PIC / Staff') {
         const pics = p.picKeys && p.picKeys.length > 0 ? p.picKeys : extractPICs(p.pic);
@@ -1041,6 +1660,11 @@ export async function importWorkspaceIPP(
   let shAlignmentCount = 0;
   let impSensoryCount = 0;
   let impReportDocCount = 0;
+  let rtlCulinaryCount = 0;
+  let nplRecommendationCount = 0;
+  let nplLaunchCount = 0;
+  const isRtlImport = importScope === 'rtl-staff' || importScope === 'rtl-section-head';
+  const isNplImport = importScope === 'npl-staff';
 
   for (const monthName of VALID_MONTHS) {
     const incomingRaw = rawMonths[monthName];
@@ -1061,6 +1685,9 @@ export async function importWorkspaceIPP(
       costTrials: sanitized.costTrials,
       ...(sanitized.sectionHead ? { sectionHead: sanitized.sectionHead } : {}),
       ...(sanitized.impStaff ? { impStaff: sanitized.impStaff } : {}),
+      ...(sanitized.rtlStaff ? { rtlStaff: sanitized.rtlStaff } : {}),
+      ...(sanitized.rtlSectionHead ? { rtlSectionHead: sanitized.rtlSectionHead } : {}),
+      ...(sanitized.nplStaff ? { nplStaff: sanitized.nplStaff } : {}),
     };
 
     sanitizedMonths[monthName] = finalMonth;
@@ -1081,6 +1708,16 @@ export async function importWorkspaceIPP(
       impSensoryCount += (finalMonth.impStaff.sensoryEntries || []).length;
       impReportDocCount += (finalMonth.impStaff.reportAccuracyEntries || []).length;
     }
+    if (finalMonth.rtlSectionHead?.culinaryEntry) {
+      const c = finalMonth.rtlSectionHead.culinaryEntry;
+      if (c.specTitle || c.productSpec || c.actual !== null) {
+        rtlCulinaryCount += 1;
+      }
+    }
+    if (finalMonth.nplStaff) {
+      nplRecommendationCount += (finalMonth.nplStaff.recommendations || []).length;
+      nplLaunchCount += (finalMonth.nplStaff.launchEntries || []).length;
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -1096,6 +1733,19 @@ export async function importWorkspaceIPP(
         })
       : stripKPISnapshotFromMonths(sanitizedMonths);
 
+  const nextMonthsJson = JSON.stringify(nextMonths);
+  const nextMonthsBytes = getUtf8ByteLength(nextMonthsJson);
+  if (nextMonthsBytes > MAX_D1_KPI_MONTHS_JSON_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      error:
+        projectSyncMode === 'kpi-snapshot'
+          ? `Ukuran Snapshot KPI (${Math.round(nextMonthsBytes / 1024)} KB) melebihi batas aman database (${Math.round(MAX_D1_KPI_MONTHS_JSON_BYTES / 1024)} KB). Gunakan mode "KPI Saja" atau "Sinkronkan Terpilih ke Hub" agar data tersimpan aman.`
+          : `Ukuran data KPI tahunan (${Math.round(nextMonthsBytes / 1024)} KB) melebihi batas aman database (${Math.round(MAX_D1_KPI_MONTHS_JSON_BYTES / 1024)} KB).`,
+    };
+  }
+
   const nextDoc: EmployeeYearKPIDoc = {
     id: docId,
     picKey: cleanPic,
@@ -1105,16 +1755,20 @@ export async function importWorkspaceIPP(
     updatedAt: nowIso,
   };
 
-  const batchStmts: D1PreparedStatement[] = [];
+  const upsertStmts: D1PreparedStatement[] = [];
+  const deleteStmts: D1PreparedStatement[] = [];
   if (projectSyncMode === 'sync-selected') {
-    for (const staleId of syncResult.removedStaleIds) {
-      batchStmts.push(db.prepare(`DELETE FROM projects WHERE id = ?`).bind(staleId));
-    }
     for (const proj of syncResult.upsertedProjects) {
-      batchStmts.push(buildProjectUpsertStatement(db, proj, user.id, nowIso));
+      upsertStmts.push(buildProjectUpsertStatement(db, proj, user.id, nowIso));
+    }
+    for (const staleId of syncResult.removedStaleIds) {
+      // Defense-in-depth: ALWAYS scope stale deletes to the target section
+      deleteStmts.push(
+        db.prepare(`DELETE FROM projects WHERE id = ? AND section = ?`).bind(staleId, section)
+      );
     }
   }
-  batchStmts.push(
+  upsertStmts.push(
     db
       .prepare(
         `INSERT INTO kpi_yearly (id, pic_key, year, section, months_json, updated_by, updated_at)
@@ -1125,11 +1779,11 @@ export async function importWorkspaceIPP(
            updated_by = excluded.updated_by,
            updated_at = excluded.updated_at`
       )
-      .bind(docId, cleanPic, cleanYear, section, JSON.stringify(nextMonths), user.id, nowIso)
+      .bind(docId, cleanPic, cleanYear, section, nextMonthsJson, user.id, nowIso)
   );
   const yearStmt = buildEnsureYearStatement(db, cleanYear, nowIso);
-  if (yearStmt) batchStmts.push(yearStmt);
-  batchStmts.push(
+  if (yearStmt) upsertStmts.push(yearStmt);
+  upsertStmts.push(
     ...buildRevisionUpsertStatements(db, rev, nowIso, {
       domain: projectSyncMode === 'sync-selected' ? 'all' : 'kpis',
       year: cleanYear,
@@ -1137,7 +1791,12 @@ export async function importWorkspaceIPP(
     })
   );
 
-  await runChunkedBatch(db, batchStmts);
+  // Atomic single-batch when <= 80 statements; otherwise ALL upserts commit BEFORE any stale delete
+  await runAtomicUpsertThenDelete(db, upsertStmts, deleteStmts);
+
+  const rtlOnGoingCount = isRtlImport
+    ? validatedProjects.filter((p) => p.rtlMeta?.rtlStatus === 'ON GOING').length
+    : 0;
 
   const summary: IPPImportResultSummary = {
     picKey: cleanPic,
@@ -1160,6 +1819,8 @@ export async function importWorkspaceIPP(
       ? { shProjectCostCount, shReportingSkillCount, shAlignmentCount }
       : {}),
     ...(isImpStaffImport ? { impSensoryCount, impReportDocCount } : {}),
+    ...(isRtlImport ? { rtlOnGoingCount, rtlCulinaryCount } : {}),
+    ...(isNplImport ? { nplRecommendationCount, nplLaunchCount } : {}),
   };
 
   await recordActivityLog(db, {

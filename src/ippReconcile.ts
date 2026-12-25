@@ -831,6 +831,100 @@ export function buildProjectedProjectsForSyncMode(
 }
 
 /**
+ * Strips bulky non-KPI operational prose (stageComments, verbose notes, empty maps, timestamps)
+ * from a project before embedding it inside `kpi_yearly.months_json` so KPI snapshot rows
+ * remain compact and safely below Cloudflare D1's 1 MB per-row limit.
+ * Preserves 100% of fields required by KPI scoring and IPP Excel exports.
+ */
+export function compactProjectForKPISnapshot(project: Project): Project {
+  const normalized = normalizeProject(project);
+  const compact: Project = {
+    id: normalized.id,
+    kodeProject: normalized.kodeProject,
+    namaProject: normalized.namaProject,
+    section: normalized.section,
+    kategori: normalized.kategori,
+    requestBy: normalized.requestBy,
+    pic: normalized.pic,
+    ...(normalized.picKeys && normalized.picKeys.length > 0 ? { picKeys: normalized.picKeys } : {}),
+    targetPenyelesaian: normalized.targetPenyelesaian,
+    ...(normalized.initialTargetDate ? { initialTargetDate: normalized.initialTargetDate } : {}),
+    ...(normalized.actualCloseDate ? { actualCloseDate: normalized.actualCloseDate } : {}),
+    ...(normalized.completedDate ? { completedDate: normalized.completedDate } : {}),
+    ...(normalized.targetNote ? { targetNote: normalized.targetNote.slice(0, 120) } : {}),
+    ...(normalized.sheetGroup ? { sheetGroup: normalized.sheetGroup } : {}),
+    ...(normalized.projectGroup ? { projectGroup: normalized.projectGroup } : {}),
+    ...(normalized.year ? { year: normalized.year } : {}),
+    progress: normalized.progress,
+    status: normalized.status,
+    delayDays: normalized.delayDays,
+    notes: normalized.notes ? normalized.notes.trim().slice(0, 200) : '',
+    steps: normalized.steps,
+  };
+
+  if (normalized.actualDates) {
+    if (Array.isArray(normalized.actualDates)) {
+      if (normalized.actualDates.some(Boolean)) compact.actualDates = normalized.actualDates;
+    } else if (Object.keys(normalized.actualDates).length > 0) {
+      compact.actualDates = normalized.actualDates;
+    }
+  }
+  if (normalized.targetDates && Object.keys(normalized.targetDates).length > 0) {
+    compact.targetDates = normalized.targetDates;
+  }
+  if (normalized.initialTargetDates && Object.keys(normalized.initialTargetDates).length > 0) {
+    compact.initialTargetDates = normalized.initialTargetDates;
+  }
+  if (normalized.pt2TargetDate) compact.pt2TargetDate = normalized.pt2TargetDate;
+  if (normalized.skippedSteps && Object.keys(normalized.skippedSteps).length > 0) {
+    compact.skippedSteps = normalized.skippedSteps;
+  }
+  if (normalized.extendedSteps && Object.keys(normalized.extendedSteps).length > 0) {
+    compact.extendedSteps = normalized.extendedSteps;
+  }
+  if (normalized.extendHistory && normalized.extendHistory.length > 0) {
+    compact.extendHistory = normalized.extendHistory.slice(0, 10).map((ext) => ({
+      rev: ext.rev,
+      ...(ext.targetDate ? { targetDate: ext.targetDate } : {}),
+      ...(ext.pt2TargetDate ? { pt2TargetDate: ext.pt2TargetDate } : {}),
+      ...(ext.initialTarget ? { initialTarget: ext.initialTarget } : {}),
+      ...(ext.revisedTarget ? { revisedTarget: ext.revisedTarget } : {}),
+      ...(ext.delayDays !== undefined ? { delayDays: ext.delayDays } : {}),
+    }));
+  }
+  if (normalized.benefitResult) compact.benefitResult = normalized.benefitResult.slice(0, 300);
+  if (normalized.sensoricResult) compact.sensoricResult = normalized.sensoricResult.slice(0, 300);
+  if (normalized.documentRevisions !== undefined) {
+    compact.documentRevisions = normalized.documentRevisions;
+  }
+  if (normalized.reportDocuments && normalized.reportDocuments.length > 0) {
+    compact.reportDocuments = normalized.reportDocuments.slice(0, 30);
+  }
+  if (normalized.ippMonth) compact.ippMonth = normalized.ippMonth;
+  if (normalized.ippSpeedStdDays !== undefined) compact.ippSpeedStdDays = normalized.ippSpeedStdDays;
+  if (normalized.ippSpeedActualDays !== undefined) {
+    compact.ippSpeedActualDays = normalized.ippSpeedActualDays;
+  }
+  if (
+    normalized.ippComplianceStageIndices &&
+    Object.keys(normalized.ippComplianceStageIndices).length > 0
+  ) {
+    compact.ippComplianceStageIndices = normalized.ippComplianceStageIndices;
+  }
+  if (normalized.ippCompliancePt2Index !== undefined) {
+    compact.ippCompliancePt2Index = normalized.ippCompliancePt2Index;
+  }
+  if (normalized.ippExcludedPics && normalized.ippExcludedPics.length > 0) {
+    compact.ippExcludedPics = normalized.ippExcludedPics;
+  }
+  if (normalized.ippAliasName) compact.ippAliasName = normalized.ippAliasName.slice(0, 300);
+  if (normalized.rtlMeta) compact.rtlMeta = normalized.rtlMeta;
+  if (normalized.nplMeta) compact.nplMeta = normalized.nplMeta;
+
+  return compact;
+}
+
+/**
  * Attaches isolated IPP project snapshots into `months` (bucketed by month short name `Jan..Dec`)
  * so `kpi-snapshot` mode persists inside `kpi_yearly.months_json` with ZERO schema changes and
  * ZERO writes to the `projects` table.
@@ -848,7 +942,7 @@ export function attachKPISnapshotToMonths(
     const ym = getProjectMonthKey(p);
     const mIdx = ym && ym.length >= 7 ? Number(ym.slice(5, 7)) - 1 : -1;
     const mName = mIdx >= 0 && mIdx < 12 ? MONTHS[mIdx] : 'Jan';
-    byMonth[mName].push(normalizeProject(p));
+    byMonth[mName].push(compactProjectForKPISnapshot(p));
   });
 
   const fullMeta: KPISnapshotMeta = {
