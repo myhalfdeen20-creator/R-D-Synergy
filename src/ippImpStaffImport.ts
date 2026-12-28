@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { loadExcelWorkbookSafe } from './utils/safeExcelLoad';
 import {
   BehaviorScores,
   CostTrialEntry,
@@ -390,9 +391,7 @@ export async function parseImpStaffIPPWorkbook(
   buffer: ArrayBuffer | Uint8Array,
   options: IPPImportParseOptions = {}
 ): Promise<ImpStaffIPPParseResult> {
-  const wb = new ExcelJS.Workbook();
-  const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  await wb.xlsx.load(data as unknown as ArrayBuffer);
+  const wb = await loadExcelWorkbookSafe(buffer);
 
   const ignoredHiddenSheets: string[] = [];
   const sheetsRead: string[] = [];

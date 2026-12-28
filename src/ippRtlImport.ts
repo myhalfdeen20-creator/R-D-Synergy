@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { loadExcelWorkbookSafe } from './utils/safeExcelLoad';
 import {
   BehaviorScores,
   KaizenEntry,
@@ -628,9 +629,7 @@ export async function parseRtlStaffIPPWorkbook(
   buffer: ArrayBuffer | Uint8Array,
   options: IPPImportParseOptions = {}
 ): Promise<RtlStaffIPPParseResult> {
-  const wb = new ExcelJS.Workbook();
-  const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  await wb.xlsx.load(data as unknown as ArrayBuffer);
+  const wb = await loadExcelWorkbookSafe(buffer);
 
   const teamUsers = options.teamUsers || [];
   const warnings: IPPImportWarning[] = [];
@@ -1297,9 +1296,7 @@ export async function parseRtlSectionHeadIPPWorkbook(
   buffer: ArrayBuffer | Uint8Array,
   options: IPPImportParseOptions = {}
 ): Promise<RtlSectionHeadIPPParseResult> {
-  const wb = new ExcelJS.Workbook();
-  const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  await wb.xlsx.load(data as unknown as ArrayBuffer);
+  const wb = await loadExcelWorkbookSafe(buffer);
 
   const teamUsers = options.teamUsers || [];
   const warnings: IPPImportWarning[] = [];

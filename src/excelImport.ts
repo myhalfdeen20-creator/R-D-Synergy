@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { loadExcelWorkbookSafe } from './utils/safeExcelLoad';
 import {
   Complexity,
   EmployeeSupportData,
@@ -2011,9 +2012,9 @@ export async function parseExcelWorkbook(
   buffer: ArrayBuffer | Uint8Array,
   options: ExcelImportOptions
 ): Promise<ExcelImportResult | ExcelImportError> {
-  const workbook = new ExcelJS.Workbook();
+  let workbook: ExcelJS.Workbook;
   try {
-    await workbook.xlsx.load(buffer as any);
+    workbook = await loadExcelWorkbookSafe(buffer);
   } catch {
     return {
       ok: false,

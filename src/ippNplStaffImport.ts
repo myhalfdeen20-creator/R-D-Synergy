@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { loadExcelWorkbookSafe } from './utils/safeExcelLoad';
 import {
   MonthData,
   NplAuditPeriodKey,
@@ -252,9 +253,7 @@ export async function parseNplStaffIPPWorkbook(
     teamUsers?: UserAccount[];
   }
 ): Promise<NplStaffIPPParseResult> {
-  const wb = new ExcelJS.Workbook();
-  const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  await wb.xlsx.load(data as unknown as ArrayBuffer);
+  const wb = await loadExcelWorkbookSafe(buffer);
 
   const warnings: string[] = [];
   const teamUsers = options?.teamUsers || [];

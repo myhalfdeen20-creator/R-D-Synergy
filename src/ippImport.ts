@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { loadExcelWorkbookSafe } from './utils/safeExcelLoad';
 import {
   BehaviorScores,
   CostTrialEntry,
@@ -617,8 +618,7 @@ export async function parseIPPWorkbook(
   buffer: ArrayBuffer,
   options: IPPImportParseOptions = {}
 ): Promise<IPPParseResult> {
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(buffer);
+  const workbook = await loadExcelWorkbookSafe(buffer);
 
   const visibleSheets: ExcelJS.Worksheet[] = [];
   const ignoredHiddenSheets: string[] = [];

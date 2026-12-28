@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { loadExcelWorkbookSafe } from './utils/safeExcelLoad';
 import {
   BehaviorScores,
   KaizenEntry,
@@ -320,9 +321,7 @@ export async function detectIPPWorkbookFormat(
   buffer: ArrayBuffer | Uint8Array,
   contextHint?: DetectIPPFormatContextHint
 ): Promise<'section-head' | 'imp-staff' | 'rtl-staff' | 'rtl-section-head' | 'npl-staff' | 'staff'> {
-  const wb = new ExcelJS.Workbook();
-  const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  await wb.xlsx.load(data as unknown as ArrayBuffer);
+  const wb = await loadExcelWorkbookSafe(buffer);
 
   // Layer 0: Fast check `_SYNERGY_META` if written by R&D Synergy
   const metaSheet = wb.getWorksheet('_SYNERGY_META');
@@ -558,9 +557,7 @@ export async function parseSectionHeadIPPWorkbook(
   buffer: ArrayBuffer | Uint8Array,
   options: ParseSectionHeadIPPOptions = {}
 ): Promise<SectionHeadIPPParseResult> {
-  const wb = new ExcelJS.Workbook();
-  const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  await wb.xlsx.load(data as unknown as ArrayBuffer);
+  const wb = await loadExcelWorkbookSafe(buffer);
 
   const synergyMetaEntries = readSynergyMetaSheet(wb);
   const usedMetaIds = new Set<string>();
