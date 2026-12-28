@@ -384,19 +384,20 @@ export function selectImpStaffClosedProjects(
     const actualCloseDate = resolveImpActualCloseDate(p);
     const hasExplicitIppMonth = Boolean(p.ippMonth && /^\d{4}-\d{2}$/.test(p.ippMonth.trim()));
 
-    // Completed projects require 100% progress AND a valid actual close date (or explicit IPP month from IPP import)
-    if (effectiveStatus === 'Completed') {
-      if ((Number(p.progress) || 0) < 100) continue;
-      if (!actualCloseDate && !hasExplicitIppMonth) continue;
+    // Completed projects require 100% progress.
+    if (effectiveStatus === 'Completed' && (Number(p.progress) || 0) < 100) {
+      continue;
     }
 
-    // monthKey MUST come from actualCloseDate (col AG) first, NOT targetPenyelesaian (col H/Z)
+    // monthKey prioritizes actualCloseDate (col AG / stage actualDates) first, then explicit ippMonth,
+    // and safely falls back to targetPenyelesaian (resolveProjectKpiDate) for legacy Completed (100%)
+    // or Hold/Cancel Project Hub records that were saved before actualCloseDate existed.
     let groupingDate = '';
     if (actualCloseDate) {
       groupingDate = actualCloseDate;
     } else if (hasExplicitIppMonth) {
       groupingDate = `${p.ippMonth!.trim()}-01`;
-    } else if (effectiveStatus === 'Hold/Cancel') {
+    } else {
       groupingDate = resolveProjectKpiDate(p);
     }
     if (!groupingDate) continue;

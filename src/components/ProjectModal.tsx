@@ -25,6 +25,7 @@ import {
   Plus,
   Trash2,
   RefreshCw,
+  CalendarCheck2,
 } from 'lucide-react';
 import {
   applyTargetDateChange,
@@ -392,8 +393,22 @@ export function ProjectModal({
     const nextKode = draft.kodeProject.trim().toUpperCase() || project.kodeProject;
     const nextSection: Exclude<Section, 'All'> =
       lockedSection || (draft.section === 'All' ? 'MTPP' : draft.section);
-    const nextYear = extractYearFromDate(draft.targetPenyelesaian) || draft.year || project.year || '';
-    const origYear = extractYearFromDate(project.targetPenyelesaian) || project.year || '';
+    const nextActualCloseDate = (draft.actualCloseDate || '').trim().slice(0, 10) || undefined;
+    const nextYear =
+      (nextSection === 'IMP' && nextActualCloseDate
+        ? extractYearFromDate(nextActualCloseDate)
+        : '') ||
+      extractYearFromDate(draft.targetPenyelesaian) ||
+      draft.year ||
+      project.year ||
+      '';
+    const origYear =
+      (project.section === 'IMP' && project.actualCloseDate
+        ? extractYearFromDate(project.actualCloseDate)
+        : '') ||
+      extractYearFromDate(project.targetPenyelesaian) ||
+      project.year ||
+      '';
 
     const identityChanged =
       nextKode !== (project.kodeProject || '').trim().toUpperCase() ||
@@ -408,6 +423,8 @@ export function ProjectModal({
       pic: uniquePics.join(', '),
       picKeys: uniquePics,
       requestBy: draft.requestBy.trim() || 'INTERNAL',
+      actualCloseDate: nextActualCloseDate,
+      ...(nextYear ? { year: nextYear } : {}),
       documentRevisions: syncedDocRevisions,
       reportDocuments:
         cleanedReportDocs && cleanedReportDocs.length > 0 ? cleanedReportDocs : undefined,
@@ -506,6 +523,21 @@ export function ProjectModal({
     setSaveError('');
     setIsDirty(true);
     setDraft((prev) => (prev ? applyTargetDateChange(prev, val) : prev));
+  };
+
+  const handleActualCloseDateChange = (val: string) => {
+    if (!draft) return;
+    setSaveError('');
+    setIsDirty(true);
+    const cleaned = val.trim().slice(0, 10);
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            actualCloseDate: cleaned || undefined,
+          }
+        : prev
+    );
   };
 
   const handleDateChange = (index: number, val: string) => {
@@ -1783,7 +1815,7 @@ export function ProjectModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 pt-0.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5 pt-0.5">
               {/* Target Completion */}
               <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80 min-w-0">
                 <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
@@ -1807,28 +1839,31 @@ export function ProjectModal({
                   )}
               </div>
 
-              {/* Hold / Cancel (side-by-side with Target on mobile, 3rd on sm+) */}
-              <div className="order-2 sm:order-3 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80 flex items-center justify-between gap-2 min-w-0">
-                <div className="min-w-0">
-                  <div className="text-[10px] font-semibold text-slate-400">Hold / Cancel</div>
-                  <div className="text-[11px] sm:text-xs font-semibold text-slate-700 truncate">
-                    {draft.status === 'Hold/Cancel' ? 'Ditunda' : 'Proyek Aktif'}
-                  </div>
+              {/* Actual Close Date (Tanggal Selesai Aktual) */}
+              <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80 min-w-0">
+                <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
+                  Tanggal Selesai Aktual
                 </div>
-                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <div className="flex items-center gap-1 sm:gap-1.5">
+                  <CalendarCheck2 className="hidden sm:block w-3.5 h-3.5 text-emerald-600 shrink-0" />
                   <input
-                    type="checkbox"
-                    aria-label="Hold or Cancel Project"
-                    checked={draft.status === 'Hold/Cancel'}
-                    onChange={() => void handleToggleHoldCancel()}
-                    className="sr-only peer"
+                    type="date"
+                    aria-label="Tanggal Selesai Aktual"
+                    data-testid="project-actual-close-date"
+                    value={(draft.actualCloseDate || '').split('T')[0]}
+                    onChange={(e) => handleActualCloseDateChange(e.target.value)}
+                    className="font-semibold text-slate-800 text-[11px] sm:text-xs w-full min-w-0 bg-transparent border-none p-0 focus:ring-0 outline-none tabular-nums"
                   />
-                  <div className="w-8 sm:w-9 h-4.5 sm:h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 sm:after:h-4 sm:after:w-4 after:transition-all peer-checked:bg-slate-600" />
-                </label>
+                </div>
+                {!draft.actualCloseDate && (
+                  <div className="mt-0.5 text-[10px] text-slate-400 truncate">
+                    Opsional · penentu bulan KPI
+                  </div>
+                )}
               </div>
 
-              {/* Overall Progress (compact full-width bar on mobile, middle card on sm+) */}
-              <div className="order-3 sm:order-2 col-span-2 sm:col-span-1 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80 flex flex-col justify-center">
+              {/* Overall Progress */}
+              <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80 flex flex-col justify-center min-w-0">
                 <div className="flex items-center justify-between text-[10px] font-semibold text-slate-400 mb-1">
                   <span>Overall Progress</span>
                   <span className="text-slate-700 tabular-nums">
@@ -1852,6 +1887,26 @@ export function ProjectModal({
                     }}
                   />
                 </div>
+              </div>
+
+              {/* Hold / Cancel */}
+              <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#F7F8FA] border border-slate-200/80 flex items-center justify-between gap-2 min-w-0">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold text-slate-400">Hold / Cancel</div>
+                  <div className="text-[11px] sm:text-xs font-semibold text-slate-700 truncate">
+                    {draft.status === 'Hold/Cancel' ? 'Ditunda' : 'Proyek Aktif'}
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Hold or Cancel Project"
+                    checked={draft.status === 'Hold/Cancel'}
+                    onChange={() => void handleToggleHoldCancel()}
+                    className="sr-only peer"
+                  />
+                  <div className="w-8 sm:w-9 h-4.5 sm:h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 sm:after:h-4 sm:after:w-4 after:transition-all peer-checked:bg-slate-600" />
+                </label>
               </div>
             </div>
           </div>

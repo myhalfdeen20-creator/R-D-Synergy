@@ -291,7 +291,13 @@ export function normalizeProject(project: Project): Project {
     }
   }
 
-  const year = extractYearFromDate(project.targetPenyelesaian) || project.year || '';
+  const year =
+    (project.section === 'IMP' && project.actualCloseDate
+      ? extractYearFromDate(project.actualCloseDate)
+      : '') ||
+    extractYearFromDate(project.targetPenyelesaian) ||
+    project.year ||
+    '';
   const picKeys = extractPICs(project.pic);
 
   return {

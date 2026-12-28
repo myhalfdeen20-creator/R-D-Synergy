@@ -15,7 +15,15 @@ import { parseIPPWorkbook } from './ippImport';
 import { parseNplStaffIPPWorkbook } from './ippNplStaffImport';
 import { detectIPPWorkbookFormat, parseSectionHeadIPPWorkbook } from './ippSectionHeadImport';
 import { EmployeeSupportData, ImpSensoryEntry, ImpSensoryResult, Project, SLA_STEPS } from './types';
-import { MONTHS, getSupportMonthKey } from './utils';
+import { MONTHS, getSupportMonthKey, normalizeProject } from './utils';
+import {
+  buildImpStaffIndicatorDetail,
+  buildMtppStaffIndicatorDetail,
+  buildNplStaffIndicatorDetail,
+  buildRtlSectionHeadIndicatorDetail,
+  buildRtlStaffIndicatorDetail,
+  buildSectionHeadIndicatorDetail,
+} from './utils/kpiDetailRows';
 
 function makeRubiProject(
   index: number,
@@ -997,5 +1005,234 @@ test('Dynamic header-based column mapping parses reordered/shifted columns acros
   assert.equal(parsedSh.months.May.sectionHead?.projectCostItems?.[0]?.budget, 500000);
   assert.equal(parsedSh.months.May.sectionHead?.projectCostItems?.[0]?.actualCost, 420000);
 });
+
+test('Opsi 1: legacy IMP Completed projects without actualCloseDate safely fall back to targetPenyelesaian while actualCloseDate still takes priority and preserves cross-year indexing', () => {
+  // 1. Legacy IMP Completed project (progress 100%, no actualCloseDate, no actualDates, no ippMonth)
+  const legacyCompleted: Project = {
+    id: 'imp-legacy-aida-1',
+    kodeProject: 'IMP26-LEG-01',
+    namaProject: 'Optimasi Proses Legacy Aida',
+    section: 'IMP',
+    kategori: 'Medium',
+    requestBy: 'PROD',
+    pic: 'AIDA',
+    picKeys: ['AIDA'],
+    year: '2026',
+    targetPenyelesaian: '2026-03-20',
+    status: 'Completed',
+    progress: 100,
+    delayDays: 0,
+    notes: '',
+    steps: SLA_STEPS.map(() => true),
+  };
+
+  // 2. Cross-year IMP project: target 2025-12-20, actualCloseDate 2026-01-12 -> MUST normalize to year 2026 and Jan 2026
+  const crossYearNormalized = normalizeProject({
+    id: 'imp-cross-aida-2',
+    kodeProject: 'IMP25-99',
+    namaProject: 'Cross Year IMP Project',
+    section: 'IMP',
+    kategori: 'Easy',
+    requestBy: 'PROD',
+    pic: 'AIDA',
+    targetPenyelesaian: '2025-12-20',
+    actualCloseDate: '2026-01-12',
+    status: 'Completed',
+    progress: 100,
+    delayDays: 0,
+    notes: '',
+    steps: SLA_STEPS.map(() => true),
+  });
+  assert.equal(crossYearNormalized.year, '2026', 'IMP cross-year project must keep actualCloseDate year 2026');
+
+  // 3. On-Going IMP project must still be excluded
+  const onGoingImp: Project = {
+    ...legacyCompleted,
+    id: 'imp-ongoing-aida-3',
+    kodeProject: 'IMP26-OG-01',
+    namaProject: 'Proyek Masih Berjalan',
+    status: 'On-Going',
+    progress: 40,
+    steps: SLA_STEPS.map((_, idx) => idx < 3),
+  };
+
+  const selected = selectImpStaffClosedProjects(
+    [legacyCompleted, crossYearNormalized, onGoingImp],
+    'AIDA',
+    '2026',
+    12
+  );
+  assert.equal(selected.length, 2);
+  assert.equal(selected.find((r) => r.project.id === 'imp-legacy-aida-1')?.monthKey, 'Mar');
+  assert.equal(selected.find((r) => r.project.id === 'imp-cross-aida-2')?.monthKey, 'Jan');
+
+  const kpi = buildImpStaffMonthlyKPI(
+    [legacyCompleted, crossYearNormalized, onGoingImp],
+    'AIDA',
+    {},
+    '2026',
+    MONTHS
+  );
+  assert.equal(kpi.Jan.closedProjectCount, 1);
+  assert.equal(kpi.Mar.closedProjectCount, 1);
+  assert.ok(kpi.Mar.goalsScore > 0, 'Legacy Completed IMP project must produce non-zero KPI score');
+});
+
+test('Unified indicator drill-down builders return accurate project and support detail rows across all 6 KPI views', () => {
+  const manualKPIs: Record<string, EmployeeSupportData> = {
+    YUDI: {
+      [getSupportMonthKey('2026', 'Jan')]: {
+        kaizenEntries: [{ id: 'k1', desc: 'Kaizen MTPP Jan', impact: 'Hemat waktu' }],
+        slaEntries: [{ id: 's1', desc: 'SLA MTPP Jan' }],
+        docScore: 100,
+        behavior: { resp: 90, pos: 85, exc: 90, compas: 85, team: 95 },
+      },
+    },
+    MELIA: {
+      [getSupportMonthKey('2026', 'Jan')]: {
+        kaizenEntries: [],
+        slaEntries: [],
+        docScore: 100,
+        sectionHead: {
+          projectCostItems: [
+            { id: 'c1', projectName: 'Trial Cost SH', pic: 'YUDI', budget: 1000000, actualCost: 850000 },
+          ],
+        },
+      },
+    },
+    ESA: {
+      [getSupportMonthKey('2026', 'Jan')]: {
+        kaizenEntries: [],
+        slaEntries: [],
+        docScore: 0,
+        nplStaff: {
+          recommendations: [{ id: 'r1', indicator: 'SI Bahan Baru A' }],
+        },
+      },
+    },
+    GERRY: {
+      [getSupportMonthKey('2026', 'Jan')]: {
+        kaizenEntries: [],
+        slaEntries: [],
+        docScore: 0,
+        rtlStaff: {
+          auditEntry: { quarter: 'Q1', auditedProject: 'Audit Q1 RTL', actual: 100 },
+        },
+      },
+    },
+    RIFKY: {
+      [getSupportMonthKey('2026', 'Jan')]: {
+        kaizenEntries: [],
+        slaEntries: [],
+        docScore: 0,
+        rtlSectionHead: {
+          culinaryEntry: { specTitle: 'Menu Baru Jan', standard: 1, actual: 1 },
+        },
+      },
+    },
+  };
+
+  const sampleProjects: Project[] = [
+    makeRubiProject(1, 1, 'Project IMP Jan'),
+    {
+      ...makeRubiProject(2, 1, 'Project MTPP Jan'),
+      id: 'mtpp-1',
+      kodeProject: 'MTPP26-01',
+      section: 'MTPP',
+      pic: 'YUDI',
+      picKeys: ['YUDI'],
+    },
+    {
+      ...makeRubiProject(3, 1, 'Project NPL Jan'),
+      id: 'npl-1',
+      kodeProject: 'NPL26-01',
+      section: 'NPL',
+      pic: 'ESA',
+      picKeys: ['ESA'],
+    },
+    {
+      ...makeRubiProject(4, 1, 'Project RTL Jan'),
+      id: 'rtl-1',
+      kodeProject: 'RTL26-01',
+      section: 'RTL',
+      pic: 'GERRY',
+      picKeys: ['GERRY'],
+      actualCloseDate: '2026-01-18',
+    },
+  ];
+
+  const mtppDetail = buildMtppStaffIndicatorDetail({
+    indicatorKey: 'timeline',
+    title: 'Timeline Accuracy',
+    weightLabel: '15%',
+    projects: sampleProjects,
+    manualKPIs,
+    picKey: 'YUDI',
+    year: '2026',
+  });
+  assert.equal(mtppDetail.rows.length, 1);
+  assert.equal(mtppDetail.rows[0].code, 'MTPP26-01');
+
+  const impDetail = buildImpStaffIndicatorDetail({
+    indicatorKey: 'benefit',
+    title: 'Benefit',
+    weightLabel: '10%',
+    projects: sampleProjects,
+    manualKPIs,
+    picKey: 'RUBI',
+    year: '2026',
+  });
+  assert.equal(impDetail.rows.length, 1);
+
+  const nplDetail = buildNplStaffIndicatorDetail({
+    indicatorKey: 'recommendation',
+    title: 'Recommendation',
+    weightLabel: '10%',
+    projects: sampleProjects,
+    manualKPIs,
+    picKey: 'ESA',
+    year: '2026',
+  });
+  assert.equal(nplDetail.rows.length, 1);
+  assert.equal(nplDetail.rows[0].title, 'SI Bahan Baru A');
+
+  const rtlDetail = buildRtlStaffIndicatorDetail({
+    indicatorKey: 'documentation',
+    title: 'Documentation',
+    weightLabel: '10%',
+    projects: sampleProjects,
+    manualKPIs,
+    picKey: 'GERRY',
+    year: '2026',
+  });
+  assert.equal(rtlDetail.rows.length, 1);
+  assert.equal(rtlDetail.rows[0].actual, '100%');
+
+  const shDetail = buildSectionHeadIndicatorDetail({
+    indicatorKey: 'projectCost',
+    title: 'Project Cost vs Budget',
+    weightLabel: '10%',
+    projects: sampleProjects,
+    manualKPIs,
+    sectionHeadPicKey: 'MELIA',
+    section: 'MTPP',
+    year: '2026',
+  });
+  assert.equal(shDetail.rows.length, 1);
+  assert.equal(shDetail.rows[0].statusTone, 'success');
+
+  const rtlShDetail = buildRtlSectionHeadIndicatorDetail({
+    indicatorKey: 'culinaryInnovation',
+    title: 'Culinary Innovation',
+    weightLabel: '8%',
+    projects: sampleProjects,
+    manualKPIs,
+    sectionHeadPicKey: 'RIFKY',
+    year: '2026',
+  });
+  assert.equal(rtlShDetail.rows.length, 1);
+  assert.equal(rtlShDetail.rows[0].title, 'Menu Baru Jan');
+});
+
 
 
