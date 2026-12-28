@@ -34,6 +34,7 @@ import {
   extractPICs,
   MONTHS,
 } from '../utils';
+import { USER_ACCOUNTS, isRegisteredPic } from '../auth/users';
 import {
   DashboardPeriodFilter,
   DashboardScopeFilter,
@@ -157,15 +158,22 @@ export function Dashboard({
     return scopedAndPeriodProjects.filter((p) => p.section === currentSection);
   }, [scopedAndPeriodProjects, currentSection]);
 
+  const registeredUserDirectory = useMemo(
+    () => (teamUsers.length > 0 ? teamUsers : USER_ACCOUNTS),
+    [teamUsers]
+  );
+
   const allPICsList = useMemo(() => {
     const pics = new Set<string>();
     sectionProjects.forEach((p) => {
       extractPICs(p.pic).forEach((individualPic) => {
-        if (individualPic && individualPic !== 'TBD') pics.add(individualPic);
+        if (isRegisteredPic(individualPic, registeredUserDirectory)) {
+          pics.add(individualPic);
+        }
       });
     });
     return Array.from(pics).sort();
-  }, [sectionProjects]);
+  }, [sectionProjects, registeredUserDirectory]);
 
   useEffect(() => {
     if (selectedPIC !== 'All' && !allPICsList.includes(selectedPIC)) {
@@ -183,9 +191,9 @@ export function Dashboard({
   const activePICs = useMemo(() => {
     const allPICs: string[] = Array.from(
       new Set<string>(filteredProjects.flatMap((p) => extractPICs(p.pic)))
-    ).filter((pic) => pic !== 'TBD');
+    ).filter((pic) => isRegisteredPic(pic, registeredUserDirectory));
     return isManagerOrLead && selectedPIC !== 'All' ? [selectedPIC] : allPICs;
-  }, [filteredProjects, isManagerOrLead, selectedPIC]);
+  }, [filteredProjects, isManagerOrLead, selectedPIC, registeredUserDirectory]);
 
   // Lightweight overview metrics (computed only when overview tab is active)
   const stats = useMemo(

@@ -1,5 +1,10 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
+  STALE_CHUNK_USER_MESSAGE,
+  isDynamicImportError,
+  recoverFromStaleChunk,
+} from '../utils/chunkRecovery';
+import {
   X,
   Upload,
   FileSpreadsheet,
@@ -270,10 +275,16 @@ export function ExcelImportModal({
           setParseError('error' in res ? res.error : 'Gagal membaca file Excel.');
         }
       })
-      .catch(() => {
+      .catch(async (err) => {
         if (!cancelled) {
           setPreview(null);
-          setParseError('Terjadi kesalahan saat membaca file Excel.');
+          if (isDynamicImportError(err)) {
+            const reloading = await recoverFromStaleChunk(err);
+            if (reloading) return;
+            setParseError(STALE_CHUNK_USER_MESSAGE);
+          } else {
+            setParseError('Terjadi kesalahan saat membaca file Excel.');
+          }
         }
       })
       .finally(() => {
@@ -361,6 +372,12 @@ export function ExcelImportModal({
     try {
       const mod = await import('../excelImport');
       await mod.downloadExcelTemplate(targetSection, defaultYear);
+    } catch (err) {
+      if (isDynamicImportError(err)) {
+        const reloading = await recoverFromStaleChunk(err);
+        if (reloading) return;
+        setParseError(STALE_CHUNK_USER_MESSAGE);
+      }
     } finally {
       setIsDownloadingTemplate(false);
     }

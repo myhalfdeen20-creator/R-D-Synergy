@@ -1061,12 +1061,26 @@ test('BOD Executive Audit fixes: zero orphan Watchlist pages, zero Keynote Slide
     ),
   ];
 
+  const testTeamUsers = [
+    ...USER_ACCOUNTS,
+    {
+      id: 'finan',
+      fullName: 'FINAN',
+      picKey: 'FINAN',
+      role: 'PIC / Staff' as const,
+      section: 'IMP' as const,
+      title: 'Staff IMP',
+      initials: 'FN',
+      status: 'active' as const,
+    },
+  ];
+
   const keynoteWithAppendix = buildDashboardPptReportData({
     currentUser: dyah,
     accessibleSections: getAccessibleSections(dyah),
     projects: auditProjects,
     manualKPIs: {}, // 0% support data too
-    teamUsers: USER_ACCOUNTS,
+    teamUsers: testTeamUsers,
     selectedYear: '2026',
     hierarchyLevel: 'BOD',
     targetSection: 'All',

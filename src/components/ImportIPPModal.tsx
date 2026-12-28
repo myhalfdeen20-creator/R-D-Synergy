@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  STALE_CHUNK_USER_MESSAGE,
+  isDynamicImportError,
+  recoverFromStaleChunk,
+} from '../utils/chunkRecovery';
+import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
@@ -413,11 +418,17 @@ export const ImportIPPModal: React.FC<ImportIPPModalProps> = ({
       setRtlStaffParsed(null);
       setRtlShParsed(null);
       setNplStaffParsed(null);
-      setParseError(
-        err instanceof Error
-          ? err.message
-          : 'Gagal membaca file Excel IPP. Pastikan file tidak rusak atau terproteksi sandi.'
-      );
+      if (isDynamicImportError(err)) {
+        const reloading = await recoverFromStaleChunk(err);
+        if (reloading) return;
+        setParseError(STALE_CHUNK_USER_MESSAGE);
+      } else {
+        setParseError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal membaca file Excel IPP. Pastikan file tidak rusak atau terproteksi sandi.'
+        );
+      }
     } finally {
       setIsParsing(false);
     }

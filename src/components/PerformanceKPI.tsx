@@ -3,10 +3,12 @@ import { Layers, RotateCcw, Upload } from 'lucide-react';
 import { Project, EmployeeSupportData, Section, UserAccount } from '../types';
 import { buildCumulativeMonthlyKPI, cn, getMasterPICs } from '../utils';
 import {
+  USER_ACCOUNTS,
   filterEmployeesBySection,
   formatEmployeeLabelWithSection,
   getEmployeeSectionOptions,
   getUserByPicKey,
+  isRegisteredPic,
 } from '../auth/users';
 import { isSectionHeadUser } from '../sectionHeadKpi';
 import { isImpStaffUser } from '../impStaffKpi';
@@ -146,13 +148,11 @@ export function PerformanceKPI({
   const [isClearingSnapshot, setIsClearingSnapshot] = useState(false);
   const [periodRange, setPeriodRange] = useState<KPIPeriodRange>('ALL');
 
-  const allEmployees = useMemo(
-    () =>
-      allowedEmployees && allowedEmployees.length > 0
-        ? allowedEmployees
-        : getMasterPICs(projects),
-    [allowedEmployees, projects]
-  );
+  const allEmployees = useMemo(() => {
+    if (allowedEmployees && allowedEmployees.length > 0) return allowedEmployees;
+    const directory = teamUsers && teamUsers.length > 0 ? teamUsers : USER_ACCOUNTS;
+    return getMasterPICs(projects).filter((pk) => isRegisteredPic(pk, directory));
+  }, [allowedEmployees, projects, teamUsers]);
 
   const sectionOptions = useMemo(
     () => getEmployeeSectionOptions(allEmployees, teamUsers),

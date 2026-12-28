@@ -45,10 +45,12 @@ import {
   toggleProjectSort,
 } from '../utils/projectSorting';
 import {
+  USER_ACCOUNTS,
   formatPicFilterOption,
   getInitialsForPicKey,
   getUserByPicKey,
   hasAllSectionAccess,
+  isRegisteredPic,
 } from '../auth/users';
 import { useIsDesktop } from '../hooks/useIsDesktop';
 import { ProjectModal } from './ProjectModal';
@@ -330,12 +332,15 @@ export function ProjectTracker({
   }, [initialSelectedProjectId, allProjects, projects, onConsumeInitialProject]);
 
   const uniquePics = useMemo(() => {
+    const directory = teamUsers && teamUsers.length > 0 ? teamUsers : USER_ACCOUNTS;
     const pics = new Set<string>();
     projects.forEach((p) => {
-      extractPICs(p.pic).forEach((picName) => pics.add(picName));
+      extractPICs(p.pic).forEach((picName) => {
+        if (isRegisteredPic(picName, directory)) pics.add(picName);
+      });
     });
     return Array.from(pics).sort();
-  }, [projects]);
+  }, [projects, teamUsers]);
 
   // Clear stale PIC filter when switching sections/years so users are never stranded on an empty table
   useEffect(() => {

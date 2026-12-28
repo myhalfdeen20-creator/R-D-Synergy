@@ -4,6 +4,11 @@
  */
 
 import React, { Suspense, lazy, useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import {
+  STALE_CHUNK_USER_MESSAGE,
+  isDynamicImportError,
+  recoverFromStaleChunk,
+} from './utils/chunkRecovery';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { LoginScreen } from './components/LoginScreen';
@@ -1482,8 +1487,14 @@ export default function App() {
           description: `${exportSet.length} proyek · Tahun ${selectedYear}`,
         });
       }
-    } catch {
-      setOperationError('Gagal mengekspor dokumen. Silakan coba lagi.');
+    } catch (err) {
+      if (isDynamicImportError(err)) {
+        const reloading = await recoverFromStaleChunk(err);
+        if (reloading) return;
+        setOperationError(STALE_CHUNK_USER_MESSAGE);
+      } else {
+        setOperationError('Gagal mengekspor dokumen. Silakan coba lagi.');
+      }
     } finally {
       setIsExporting(false);
     }

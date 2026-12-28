@@ -19,7 +19,20 @@ export default {
     }
 
     if (env.ASSETS) {
-      return env.ASSETS.fetch(request);
+      const response = await env.ASSETS.fetch(request);
+      if (pathname.startsWith('/assets/')) {
+        const contentType = response.headers.get('content-type') || '';
+        if (contentType.toLowerCase().includes('text/html')) {
+          return new Response('Asset not found', {
+            status: 404,
+            headers: {
+              'content-type': 'text/plain; charset=utf-8',
+              'cache-control': 'no-store',
+            },
+          });
+        }
+      }
+      return response;
     }
 
     return new Response('Static assets binding (ASSETS) is not configured.', { status: 404 });

@@ -1,4 +1,5 @@
 import React from 'react';
+import { recoverFromStaleChunk } from '../utils/chunkRecovery';
 
 interface AppErrorBoundaryProps {
   children: React.ReactNode;
@@ -21,6 +22,7 @@ export class AppErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     console.error('Unhandled application error:', error, info.componentStack);
+    void recoverFromStaleChunk(error);
   }
 
   render() {

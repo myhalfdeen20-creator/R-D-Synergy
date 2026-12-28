@@ -571,6 +571,22 @@ export function getUserByPicKey(
   return users.find((u) => u.picKey.trim().toUpperCase() === normalized);
 }
 
+/**
+ * Returns `true` if `picKey` matches a registered account in `users`
+ * (including inactive historical accounts, while excluding unregistered intern/helper names).
+ * When `users` is omitted or empty (e.g. directory-less unit tests), falls back to `true`
+ * for any non-empty, non-TBD key.
+ */
+export function isRegisteredPic(
+  picKey: string,
+  users?: UserAccount[]
+): boolean {
+  const clean = picKey.trim().toUpperCase();
+  if (!clean || clean === 'TBD') return false;
+  if (!users || users.length === 0) return true;
+  return Boolean(getUserByPicKey(clean, users));
+}
+
 export function formatEmployeeLabel(
   picKey: string,
   users: UserAccount[] = USER_ACCOUNTS
@@ -710,17 +726,18 @@ export function getVisibleKPIEmployees(
   const keys = new Set<string>();
 
   if (hasAllSectionAccess(user.role)) {
-    // Active team members (including Admin R&D, Section Heads, PICs) + any historical/resigned PIC in projects
+    // Active team members (including Admin R&D, Section Heads, PICs) + any registered historical PIC in projects
+    // (excludes unregistered intern/helper names that have no login account)
     users
       .filter((u) => u.role !== 'Manager R&D' && isUserActive(u))
       .forEach((u) => keys.add(u.picKey));
     scopedProjects.forEach((p) => {
       extractPICs(p.pic).forEach((pic) => {
-        if (pic && pic !== 'TBD') keys.add(pic);
+        if (isRegisteredPic(pic, users)) keys.add(pic);
       });
     });
   } else {
-    // Section Head: active accounts in their section + any PIC in their section's projects
+    // Section Head: active accounts in their section + any registered PIC in their section's projects
     users
       .filter((u) => u.section === user.section && isUserActive(u))
       .forEach((u) => keys.add(u.picKey));
@@ -728,7 +745,7 @@ export function getVisibleKPIEmployees(
       .filter((p) => p.section === user.section)
       .forEach((p) => {
         extractPICs(p.pic).forEach((pic) => {
-          if (pic && pic !== 'TBD') keys.add(pic);
+          if (isRegisteredPic(pic, users)) keys.add(pic);
         });
       });
   }

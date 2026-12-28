@@ -48,6 +48,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2}'],
           globIgnores: [
@@ -60,23 +62,9 @@ export default defineConfig(() => {
             '**/dashboardPpt*-*.js',
             '**/pptExport-*.js',
           ],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/assets\//, /\.[a-zA-Z0-9]+$/],
           maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
           runtimeCaching: [
-            {
-              urlPattern: /\/assets\/(vendor-excel|vendor-pdf|vendor-pptx|exportPdf|exportUtils|ipp.*Export|dashboardPpt.*|pptExport)-[^/]+\.js$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'ondemand-export-chunks',
-                expiration: {
-                  maxEntries: 20,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

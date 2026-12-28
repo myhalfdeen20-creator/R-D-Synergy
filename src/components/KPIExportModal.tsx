@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  STALE_CHUNK_USER_MESSAGE,
+  isDynamicImportError,
+  recoverFromStaleChunk,
+} from '../utils/chunkRecovery';
+import {
   AlertCircle,
   CheckCircle2,
   Download,
@@ -507,11 +512,17 @@ export function KPIExportModal({
         description: `${activeEmployee?.fullName || selectedPic} · Tahun ${resolvedYear}`,
       });
     } catch (err) {
-      setExportError(
-        err instanceof Error
-          ? err.message
-          : 'Gagal membuat file Excel IPP. Silakan coba lagi.'
-      );
+      if (isDynamicImportError(err)) {
+        const reloading = await recoverFromStaleChunk(err);
+        if (reloading) return;
+        setExportError(STALE_CHUNK_USER_MESSAGE);
+      } else {
+        setExportError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal membuat file Excel IPP. Silakan coba lagi.'
+        );
+      }
     } finally {
       setIsExporting(false);
     }

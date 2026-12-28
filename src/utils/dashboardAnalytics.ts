@@ -24,7 +24,7 @@ import {
   normalizeActualDates,
 } from '../utils';
 export { getEffectiveProjectStatus };
-import { WORK_SECTIONS, getUserByPicKey, isUserActive } from '../auth/users';
+import { WORK_SECTIONS, getUserByPicKey, isRegisteredPic, isUserActive } from '../auth/users';
 import { buildUnifiedEmployeeMonthlyKPI } from './unifiedKpi';
 
 export type DashboardScopeFilter = 'ALL' | 'MAIN' | 'ADDITIONAL' | 'ADDITIONAL_PANEL_MI';
@@ -519,7 +519,7 @@ export function buildTeamWorkloadMatrix(
   const picSet = new Set<string>();
   projects.forEach((p) => {
     extractPICs(p.pic).forEach((pic) => {
-      if (pic && pic !== 'TBD') picSet.add(pic);
+      if (isRegisteredPic(pic, teamUsers)) picSet.add(pic);
     });
   });
 
@@ -654,7 +654,7 @@ export function buildLightweightTeamLoadSummary(
   projects.forEach((p) => {
     const status = getEffectiveProjectStatus(p, referenceDate);
     extractPICs(p.pic).forEach((picKey) => {
-      if (!picKey || picKey === 'TBD') return;
+      if (!isRegisteredPic(picKey, teamUsers)) return;
       const entry = byPic.get(picKey) || {
         total: 0,
         active: 0,
@@ -1063,6 +1063,7 @@ export function buildKPIGovernanceAudit(
 
   const missingSupportEmployees: MissingSupportEmployee[] = [];
   activePICs.forEach((picKey) => {
+    if (!isRegisteredPic(picKey, teamUsers)) return;
     const user = getUserByPicKey(picKey, teamUsers);
     if (user && !isUserActive(user)) return;
     const support = getMonthSupportData(manualKPIs, picKey, selectedYear, referenceMonthName);

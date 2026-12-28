@@ -31,7 +31,7 @@ import {
 } from './excelSpec';
 import { classifySheetGroup } from './utils/dashboardAnalytics';
 import { buildUnifiedEmployeeMonthlyKPI } from './utils/unifiedKpi';
-import { getUserByPicKey, isUserActive } from './auth/users';
+import { getUserByPicKey, isRegisteredPic, isUserActive } from './auth/users';
 import { sanitizeWorkbookForExport } from './utils/excelSanitize';
 
 export interface TimelineExportContext {
@@ -1441,15 +1441,16 @@ function resolveScopedPics(
         picSet.add(u.picKey.trim().toUpperCase());
       }
     });
-    // Include PICs referenced by exported projects
+    // Include registered PICs referenced by exported projects (exclude unregistered interns)
     projects.forEach((p) => {
       extractPICs(p.pic).forEach((pk) => {
-        if (pk && pk !== 'TBD') picSet.add(pk);
+        if (isRegisteredPic(pk, teamUsers)) picSet.add(pk);
       });
     });
-    // Include PICs with SLA entries matching section scope (when teamUsers didn't already list them)
+    // Include registered PICs with SLA entries matching section scope
     Object.keys(manualKPIs).forEach((pk) => {
       const clean = pk.trim().toUpperCase();
+      if (!isRegisteredPic(clean, teamUsers)) return;
       const matched = getUserByPicKey(clean, teamUsers);
       if (matched) {
         if (

@@ -23,6 +23,7 @@ import {
   formatEmployeeLabel,
   getUserByPicKey,
   hasAllSectionAccess,
+  isRegisteredPic,
 } from '../auth/users';
 import {
   ActionWatchlistResult,
@@ -1377,7 +1378,7 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
     .filter((p) => preSectionForPicList === 'All' || p.section === preSectionForPicList)
     .forEach((p) => {
       extractPICs(p.pic).forEach((pic) => {
-        if (pic && pic !== 'TBD') picCandidateSet.add(pic);
+        if (isRegisteredPic(pic, input.teamUsers)) picCandidateSet.add(pic);
       });
     });
   input.teamUsers.forEach((u) => {
@@ -1416,7 +1417,7 @@ export function buildDashboardPptReportData(input: DashboardPptBuildInput): Dash
           new Set(
             filteredProjects
               .flatMap((p) => extractPICs(p.pic))
-              .filter((pic) => pic && pic !== 'TBD')
+              .filter((pic) => isRegisteredPic(pic, input.teamUsers))
           )
         ).sort();
 

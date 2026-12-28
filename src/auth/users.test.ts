@@ -19,6 +19,7 @@ import {
   getUserPermissions,
   getUserUsername,
   getVisibleKPIEmployees,
+  isRegisteredPic,
   normalizeUsernameInput,
   normalizeWhatsappNumber,
   suggestUniquePicKey,
@@ -26,6 +27,12 @@ import {
   validateTeamMemberInput,
 } from './users';
 import { Project, SLA_STEPS, UserAccount } from '../types';
+import {
+  buildKPIGovernanceAudit,
+  buildLightweightTeamLoadSummary,
+  buildSectionHealthScorecard,
+  buildTeamWorkloadMatrix,
+} from '../utils/dashboardAnalytics';
 
 function makeProject(overrides: Partial<Project>): Project {
   return {
@@ -359,5 +366,121 @@ test('section filter & label helpers format sections cleanly without duplication
   assert.deepEqual(filterEmployeesBySection(sampleKeys, 'ADM'), ['RADIT']);
   assert.deepEqual(filterEmployeesBySection(sampleKeys, 'LAB'), []);
 });
+
+test('unregistered intern PICs (no login account) are excluded from KPI lists & dashboard analytics while their projects remain in section totals', () => {
+  const usersWithInactiveNaufal: UserAccount[] = USER_ACCOUNTS.map((u) =>
+    u.id === 'naufal' ? { ...u, status: 'inactive', resignedAt: '2026-07-01' } : u
+  );
+
+  // Registered active AND registered inactive accounts remain recognized; unregistered interns & TBD are excluded
+  assert.equal(isRegisteredPic('YUDI', usersWithInactiveNaufal), true);
+  assert.equal(isRegisteredPic('NAUFAL', usersWithInactiveNaufal), true);
+  assert.equal(isRegisteredPic('MAGANG_BUDI', usersWithInactiveNaufal), false);
+  assert.equal(isRegisteredPic('TBD', usersWithInactiveNaufal), false);
+
+  const projectsWithIntern: Project[] = [
+    makeProject({
+      id: 'p-staff-plus-intern',
+      kodeProject: 'MTPP26-01',
+      section: 'MTPP',
+      pic: 'YUDI, MAGANG_BUDI',
+      status: 'Completed',
+      progress: 100,
+      targetPenyelesaian: '2026-03-20',
+      steps: Array(SLA_STEPS.length).fill(true),
+    }),
+    makeProject({
+      id: 'p-intern-only',
+      kodeProject: 'MTPP26-02',
+      section: 'MTPP',
+      pic: 'MAGANG_SITI',
+      status: 'Completed',
+      progress: 100,
+      targetPenyelesaian: '2026-03-25',
+      steps: Array(SLA_STEPS.length).fill(true),
+    }),
+    makeProject({
+      id: 'p-inactive-staff',
+      kodeProject: 'MTPP26-03',
+      section: 'MTPP',
+      pic: 'NAUFAL',
+      status: 'Completed',
+      progress: 100,
+      targetPenyelesaian: '2026-02-15',
+      steps: Array(SLA_STEPS.length).fill(true),
+    }),
+  ];
+
+  // 1. KPI employee lists exclude interns for both Manager and Section Head, while keeping inactive registered staff with projects
+  const dyah = getUserById('dyah-tantri', usersWithInactiveNaufal)!;
+  const melia = getUserById('melia-trirachma', usersWithInactiveNaufal)!;
+  const managerKpiList = getVisibleKPIEmployees(dyah, projectsWithIntern, usersWithInactiveNaufal);
+  const shKpiList = getVisibleKPIEmployees(melia, projectsWithIntern, usersWithInactiveNaufal);
+
+  assert.equal(managerKpiList.includes('MAGANG_BUDI'), false);
+  assert.equal(managerKpiList.includes('MAGANG_SITI'), false);
+  assert.equal(managerKpiList.includes('YUDI'), true);
+  assert.equal(managerKpiList.includes('NAUFAL'), true);
+
+  assert.equal(shKpiList.includes('MAGANG_BUDI'), false);
+  assert.equal(shKpiList.includes('MAGANG_SITI'), false);
+  assert.equal(shKpiList.includes('YUDI'), true);
+  assert.equal(shKpiList.includes('NAUFAL'), true);
+
+  // 2. Dashboard workload matrix, lightweight load, section scorecard, and governance audit exclude interns
+  const refDate = new Date('2026-04-15T00:00:00Z');
+  const workload = buildTeamWorkloadMatrix(
+    projectsWithIntern,
+    {},
+    '2026',
+    usersWithInactiveNaufal,
+    refDate
+  );
+  assert.deepEqual(
+    workload.map((r) => r.picKey).sort(),
+    ['NAUFAL', 'YUDI']
+  );
+
+  const lightLoad = buildLightweightTeamLoadSummary(
+    projectsWithIntern,
+    usersWithInactiveNaufal,
+    refDate
+  );
+  assert.deepEqual(
+    lightLoad.map((r) => r.picKey).sort(),
+    ['NAUFAL', 'YUDI']
+  );
+
+  const scorecard = buildSectionHealthScorecard(
+    projectsWithIntern,
+    {},
+    '2026',
+    ['MTPP'],
+    refDate,
+    'FULL_YEAR',
+    usersWithInactiveNaufal,
+    workload
+  );
+  assert.equal(scorecard.length, 1);
+  // Intern-held project is STILL counted in section project totals!
+  assert.equal(scorecard[0].totalProjects, 3);
+  assert.equal(scorecard[0].completedCount, 3);
+  // Only registered PICs count toward activePicCount & avgKpiYtd denominator
+  assert.equal(scorecard[0].activePicCount, 2);
+
+  const governance = buildKPIGovernanceAudit(
+    projectsWithIntern,
+    {},
+    '2026',
+    ['YUDI', 'NAUFAL', 'MAGANG_BUDI', 'MAGANG_SITI'],
+    usersWithInactiveNaufal,
+    refDate
+  );
+  assert.equal(
+    governance.missingSupportEmployees.some((e) => e.picKey.startsWith('MAGANG_')),
+    false
+  );
+});
+
 
 

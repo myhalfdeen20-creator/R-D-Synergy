@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  STALE_CHUNK_USER_MESSAGE,
+  isDynamicImportError,
+  recoverFromStaleChunk,
+} from '../utils/chunkRecovery';
+import {
   AlertCircle,
   CheckCircle2,
   Download,
@@ -9,7 +14,7 @@ import {
 } from 'lucide-react';
 import { EmployeeSupportData, Project, Section, UserAccount } from '../types';
 import { cn, extractPICs } from '../utils';
-import { formatEmployeeLabel, hasAllSectionAccess } from '../auth/users';
+import { USER_ACCOUNTS, formatEmployeeLabel, hasAllSectionAccess, isRegisteredPic } from '../auth/users';
 import {
   DashboardPeriodFilter,
   DashboardScopeFilter,
@@ -192,11 +197,12 @@ export function DashboardPptExportModal({
         ? currentUser.section
         : targetSection;
 
+    const directory = teamUsers.length > 0 ? teamUsers : USER_ACCOUNTS;
     const picSet = new Set<string>();
     projects.forEach((p) => {
       if (secScope !== 'All' && p.section !== secScope) return;
       extractPICs(p.pic).forEach((pic) => {
-        if (pic && pic !== 'TBD') picSet.add(pic);
+        if (isRegisteredPic(pic, directory)) picSet.add(pic);
       });
     });
     teamUsers.forEach((u) => {
@@ -314,11 +320,17 @@ export function DashboardPptExportModal({
       const fileName = await exportDashboardToPptx(reportPreview);
       setExportedFile(fileName);
     } catch (err) {
-      setExportError(
-        err instanceof Error
-          ? err.message
-          : 'Gagal membuat file PowerPoint (.pptx). Silakan coba lagi.'
-      );
+      if (isDynamicImportError(err)) {
+        const reloading = await recoverFromStaleChunk(err);
+        if (reloading) return;
+        setExportError(STALE_CHUNK_USER_MESSAGE);
+      } else {
+        setExportError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal membuat file PowerPoint (.pptx). Silakan coba lagi.'
+        );
+      }
     } finally {
       setIsExporting(false);
     }
