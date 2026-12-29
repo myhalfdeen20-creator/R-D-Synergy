@@ -456,7 +456,7 @@ test('Section Head RTL KPI engine handles continuous Jan-Des cumulative, On-Goin
   assert.equal(kpi.Oct.sla.actualPct, null);
 });
 
-test('RTL Sr. Staff 5-sheet Lampiran B Excel export (#1D41D5 & #7DF62A, TNR 11, Improvement tab, zero empty Dec slots) generates live formulas and round-trips cleanly', async () => {
+test('RTL Sr. Staff 5-sheet Clean Blue Excel export (#8EB4E3, Arial, Improvement tab, zero empty Dec slots) generates live formulas and round-trips cleanly', async () => {
   const gerry = getUserByPicKey('GERRY', USER_ACCOUNTS)!;
   const projects: Project[] = [
     makeRtlClosedProject('g-1', 1, 1, {
@@ -602,29 +602,29 @@ test('RTL Sr. Staff 5-sheet Lampiran B Excel export (#1D41D5 & #7DF62A, TNR 11, 
     'Formulas must contain zero Excel error tokens'
   );
 
-  // Verify Lampiran B visual styling: #1D41D5 Scorecard headers, #7DF62A detail headers, Times New Roman 11, col widths A=3..N=46
+  // Verify unified Clean Blue visual styling: #8EB4E3 Scorecard & detail headers, Arial font, dark slate header text, col widths A=3..N=46
   const wsStaffScore = workbook.getWorksheet('RTL-Sr Staff')!;
   const staffJanFill = wsStaffScore.getCell('I9').fill as { fgColor?: { argb?: string } } | undefined;
   const staffJulFill = wsStaffScore.getCell('AA9').fill as { fgColor?: { argb?: string } } | undefined;
-  assert.equal(staffJanFill?.fgColor?.argb, 'FF1D41D5', 'RTL Staff Jan header must use Lampiran B blue #1D41D5');
-  assert.equal(staffJulFill?.fgColor?.argb, 'FF1D41D5', 'RTL Staff Jul header must use Lampiran B blue #1D41D5');
-  assert.equal(wsStaffScore.getCell('I9').font?.name, 'Times New Roman');
-  assert.equal(wsStaffScore.getCell('I9').font?.color?.argb, 'FFFFFFFF');
+  assert.equal(staffJanFill?.fgColor?.argb, 'FF8EB4E3', 'RTL Staff Jan header must use unified Clean Blue #8EB4E3');
+  assert.equal(staffJulFill?.fgColor?.argb, 'FF8EB4E3', 'RTL Staff Jul header must use unified Clean Blue #8EB4E3');
+  assert.equal(wsStaffScore.getCell('I9').font?.name, 'Arial');
+  assert.equal(wsStaffScore.getCell('I9').font?.color?.argb, 'FF0F172A');
 
   const wsForm = workbook.getWorksheet('1_Formulation_Sensory')!;
   const expectedWidths = [3, 10, 6, 34, 48, 34, 22, 13, 22, 12, 10, 18, 18, 46];
   expectedWidths.forEach((w, idx) => {
     assert.equal(wsForm.getColumn(idx + 1).width, w, `Detail col ${idx + 1} width must be ${w}`);
   });
-  let foundGreenDetailHeader = false;
+  let foundCleanBlueDetailHeader = false;
   let foundOnGoingPlaceholder = false;
   wsForm.eachRow((row) => {
     const fill = row.getCell(3).fill as { fgColor?: { argb?: string } } | undefined;
-    if (fill?.fgColor?.argb === 'FF7DF62A') foundGreenDetailHeader = true;
+    if (fill?.fgColor?.argb === 'FF8EB4E3') foundCleanBlueDetailHeader = true;
     const text = `${String(row.getCell(4).value || '')} ${String(row.getCell(5).value || '')}`.toUpperCase();
     if (text.includes('ON GOING') || text.includes('ON-GOING')) foundOnGoingPlaceholder = true;
   });
-  assert.equal(foundGreenDetailHeader, true, 'RTL Staff detail table headers must use Lampiran B lime green #7DF62A');
+  assert.equal(foundCleanBlueDetailHeader, true, 'RTL Staff detail table headers must use unified Clean Blue #8EB4E3');
   assert.equal(foundOnGoingPlaceholder, false, 'RTL Staff export must contain filled projects only without On-Going/empty Dec slots');
 
   // Round-trip: Detect -> Re-import
@@ -806,4 +806,16 @@ test('Section Head RTL 1-sheet Excel export generates live formulas + dynamic On
   assert.equal(julHdrFill?.fgColor?.argb, 'FF8EB4E3', 'RTL SH Jul header must match unified MTPP light blue #8EB4E3');
   const totalShFill = wsSh.getCell('B33').fill as { fgColor?: { argb?: string } } | undefined;
   assert.equal(totalShFill?.fgColor?.argb, 'FFD9E1F2', 'RTL SH TOTAL row must use soft accent blue #D9E1F2');
+
+  // Verify RTL SH right-side detail table uses yellow #FFFF00 header, monthly soft pastel on data cols, white summary/notes, and green On-Going slot
+  const detailHdr1aFill = wsSh.getCell('AU8').fill as { fgColor?: { argb?: string } } | undefined;
+  const janRow1aFill = wsSh.getCell('AU9').fill as { fgColor?: { argb?: string } } | undefined;
+  const janSummary1aFill = wsSh.getCell('BF9').fill as { fgColor?: { argb?: string } } | undefined;
+  const janNote1aFill = wsSh.getCell('BH9').fill as { fgColor?: { argb?: string } } | undefined;
+  const ongoingRow1aFill = wsSh.getCell('AU10').fill as { fgColor?: { argb?: string } } | undefined;
+  assert.equal(detailHdr1aFill?.fgColor?.argb, 'FFFFFF00', 'RTL SH detail table header must be yellow #FFFF00');
+  assert.equal(janRow1aFill?.fgColor?.argb, 'FFFDE9D9', 'RTL SH Jan data row must use Jan soft pastel');
+  assert.equal(janSummary1aFill?.fgColor?.argb, 'FFFFFFFF', 'RTL SH summary column Rata-Rata Bulanan must stay white');
+  assert.equal(janNote1aFill?.fgColor?.argb, 'FFFFFFFF', 'RTL SH Keterangan column must stay white');
+  assert.equal(ongoingRow1aFill?.fgColor?.argb, 'FFE2EFDA', 'RTL SH On-Going slot must preserve green pastel #E2EFDA');
 });

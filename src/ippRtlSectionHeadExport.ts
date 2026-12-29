@@ -22,6 +22,8 @@ import {
   CLEAN_THIN_BORDER,
   CLEAN_TOTAL_BORDER,
   MTPP_EXCEL_THEME,
+  SH_DETAIL_HEADER_YELLOW_BG,
+  getShMonthPastelArgb,
   safeMergeCells,
   styleCleanSectionTitleRow,
 } from './ippExcelTheme';
@@ -41,6 +43,7 @@ const FONT_NAME = MTPP_EXCEL_THEME.fontName;
 const FONT_SIZE = 9;
 const COLOR_PRIMARY_HDR = MTPP_EXCEL_THEME.headerBg;
 const COLOR_SECONDARY_HDR = MTPP_EXCEL_THEME.headerBg;
+const COLOR_DETAIL_HDR = SH_DETAIL_HEADER_YELLOW_BG;
 const COLOR_TITLE_TEXT = MTPP_EXCEL_THEME.textTitle;
 const COLOR_DATA_BG = MTPP_EXCEL_THEME.dataWhite;
 const COLOR_RECAP_BG = MTPP_EXCEL_THEME.sectionStripBg;
@@ -195,7 +198,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
       mCell.value = { formula: `IFERROR(AVERAGE(${idxCol}${startRow}:${idxCol}${endRow}),"")` };
       styleDataCell(mCell, {
         align: 'center',
-        bg: isBlank ? COLOR_EMPTY_SLOT_BG : COLOR_RECAP_BG,
+        bg: COLOR_DATA_BG,
         bold: true,
         numFmt: '0.0%',
       });
@@ -205,7 +208,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
       cCell.value = { formula: `IF(${mAddr}="","",AVERAGE(${priorMonthlyCells.join(',')}))` };
       styleDataCell(cCell, {
         align: 'center',
-        bg: isBlank ? COLOR_EMPTY_SLOT_BG : COLOR_RECAP_BG,
+        bg: COLOR_DATA_BG,
         bold: true,
         numFmt: '0.0%',
       });
@@ -253,7 +256,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr1a.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_SECONDARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -279,9 +282,8 @@ export async function buildRtlSectionHeadIPPWorkbook(
 
     const bg = row.isOnGoingSlot
       ? COLOR_ONGOING_BG
-      : row.timelineIndex === 0
-      ? COLOR_DELAY_BG
-      : COLOR_DATA_BG;
+      : getShMonthPastelArgb(effectiveMonthIdx + 1);
+    const delayColor = !row.isOnGoingSlot && row.timelineIndex === 0 ? MTPP_EXCEL_THEME.textRed : undefined;
 
     ws.getCell(`AU${r}`).value = row.seqNo;
     ws.getCell(`AV${r}`).value = row.project.namaProject;
@@ -308,12 +310,12 @@ export async function buildRtlSectionHeadIPPWorkbook(
     styleDataCell(ws.getCell(`AX${r}`), { align: 'center', bg, numFmt: 'dd-mmm-yy' });
     styleDataCell(ws.getCell(`AY${r}`), { align: 'center', bg, numFmt: 'dd-mmm-yy' });
     styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg, numFmt: 'dd-mmm-yy' });
-    styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: 'dd-mmm-yy' });
+    styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: 'dd-mmm-yy', color: delayColor });
     styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg, bold: true });
     styleDataCell(ws.getCell(`BC${r}`), { align: 'center', bg });
-    styleDataCell(ws.getCell(`BD${r}`), { align: 'center', bg, numFmt: '0%' });
-    styleDataCell(ws.getCell(`BE${r}`), { align: 'center', bg, numFmt: '0', bold: true });
-    styleDataCell(ws.getCell(`BH${r}`), { align: 'left', bg });
+    styleDataCell(ws.getCell(`BD${r}`), { align: 'center', bg, numFmt: '0%', color: delayColor });
+    styleDataCell(ws.getCell(`BE${r}`), { align: 'center', bg, numFmt: '0', bold: true, color: delayColor });
+    styleDataCell(ws.getCell(`BH${r}`), { align: 'left', bg: COLOR_DATA_BG });
     cursor++;
   });
 
@@ -350,7 +352,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr1b.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -382,11 +384,8 @@ export async function buildRtlSectionHeadIPPWorkbook(
 
     const bg = row.isOnGoingSlot
       ? COLOR_ONGOING_BG
-      : isBlankSem2
-      ? COLOR_EMPTY_SLOT_BG
-      : row.costIndex === 0
-      ? COLOR_DELAY_BG
-      : COLOR_DATA_BG;
+      : getShMonthPastelArgb(effM + 1);
+    const failColor = !row.isOnGoingSlot && !isBlankSem2 && row.costIndex === 0 ? MTPP_EXCEL_THEME.textRed : undefined;
 
     ws.getCell(`AU${r}`).value = row.seqNo;
     ws.getCell(`AV${r}`).value = { formula: `AV${mRow}` };
@@ -408,10 +407,10 @@ export async function buildRtlSectionHeadIPPWorkbook(
     styleDataCell(ws.getCell(`AW${r}`), { align: 'center', bg });
     styleDataCell(ws.getCell(`AX${r}`), { align: 'right', bg, numFmt: '#,##0' });
     styleDataCell(ws.getCell(`AY${r}`), { align: 'center', bg });
-    styleDataCell(ws.getCell(`AZ${r}`), { align: 'right', bg, numFmt: '#,##0' });
-    styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: '0.0%' });
-    styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg, numFmt: '0' });
-    styleDataCell(ws.getCell(`BE${r}`), { align: 'left', bg });
+    styleDataCell(ws.getCell(`AZ${r}`), { align: 'right', bg, numFmt: '#,##0', color: failColor });
+    styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: '0.0%', color: failColor });
+    styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg, numFmt: '0', color: failColor });
+    styleDataCell(ws.getCell(`BE${r}`), { align: 'left', bg: COLOR_DATA_BG });
     cursor++;
   });
   if (curM1b !== -1) {
@@ -448,7 +447,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr1c.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -477,9 +476,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
     const isNumPair = !row.isOnGoingSlot && stdRaw !== '' && stdRaw !== '-' && actRaw !== '' && actRaw !== '-' && Number.isFinite(stdNum) && Number.isFinite(actNum);
     const bg = row.isOnGoingSlot
       ? COLOR_ONGOING_BG
-      : evalRes.isDefault100
-      ? COLOR_DEFAULT100_BG
-      : COLOR_DATA_BG;
+      : getShMonthPastelArgb(effM + 1);
 
     ws.getCell(`AU${r}`).value = row.seqNo;
     ws.getCell(`AV${r}`).value = { formula: `AV${mRow}` };
@@ -505,7 +502,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
     styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg });
     styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: '0%' });
     styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg, numFmt: '0' });
-    styleDataCell(ws.getCell(`BE${r}`), { align: 'left', bg });
+    styleDataCell(ws.getCell(`BE${r}`), { align: 'left', bg: COLOR_DATA_BG });
     cursor++;
   });
   if (curM1c !== -1) spans1c.push({ monthIndex: curM1c, startRow: curS1c, endRow: cursor - 1 });
@@ -538,7 +535,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr2a.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -593,7 +590,8 @@ export async function buildRtlSectionHeadIPPWorkbook(
         const filled = sr.act !== null && Number.isFinite(sr.act);
         if (filled) anyFilled = true;
         const isFail = filled && (sr.act as number) > sr.std;
-        const bg = !filled ? COLOR_EMPTY_SLOT_BG : isFail ? COLOR_DELAY_BG : COLOR_DATA_BG;
+        const bg = getShMonthPastelArgb(mIdx + 1);
+        const failColor = isFail ? MTPP_EXCEL_THEME.textRed : undefined;
 
         ws.getCell(`AU${r}`).value = mIdx + 1;
         ws.getCell(`AV${r}`).value = sr.ind;
@@ -610,10 +608,10 @@ export async function buildRtlSectionHeadIPPWorkbook(
         styleDataCell(ws.getCell(`AW${r}`), { align: 'left', bg });
         styleDataCell(ws.getCell(`AX${r}`), { align: 'center', bg });
         styleDataCell(ws.getCell(`AY${r}`), { align: 'center', bg });
-        styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg });
-        styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: '0%' });
-        styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg, numFmt: '0' });
-        styleDataCell(ws.getCell(`BE${r}`), { align: 'left', bg });
+        styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg, color: failColor });
+        styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: '0%', color: failColor });
+        styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg, numFmt: '0', color: failColor });
+        styleDataCell(ws.getCell(`BE${r}`), { align: 'left', bg: COLOR_DATA_BG });
         cursor++;
       });
     });
@@ -649,7 +647,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr2b.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -659,6 +657,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
     const r = cursor;
     const kpiM = kpiByMonth[MONTHS[mIdx]];
     const hc = kpiM.headcount || 1.5;
+    const bg = getShMonthPastelArgb(mIdx + 1);
 
     ws.getCell(`AU${r}`).value = mIdx + 1;
     ws.getCell(`AV${r}`).value = 'Productivity Level (Main + Additional)';
@@ -678,17 +677,17 @@ export async function buildRtlSectionHeadIPPWorkbook(
         ? `Auto-update jika ${onGoingRows.length} slot On-Going closed di 1A`
         : 'Target & closed project terpenuhi (Synced Timeline)';
 
-    styleDataCell(ws.getCell(`AU${r}`), { align: 'center' });
-    styleDataCell(ws.getCell(`AV${r}`), { align: 'left' });
-    styleDataCell(ws.getCell(`AW${r}`), { align: 'center' });
-    styleDataCell(ws.getCell(`AX${r}`), { align: 'center', numFmt: '0.0' });
-    styleDataCell(ws.getCell(`AY${r}`), { align: 'center', numFmt: '0.00' });
-    styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bold: true });
-    styleDataCell(ws.getCell(`BA${r}`), { align: 'center', numFmt: '0.00' });
-    styleDataCell(ws.getCell(`BB${r}`), { align: 'center', numFmt: '0.0%' });
-    styleDataCell(ws.getCell(`BC${r}`), { align: 'center', numFmt: '0' });
-    styleDataCell(ws.getCell(`BD${r}`), { align: 'center', bg: COLOR_RECAP_BG, bold: true, numFmt: '0.0%' });
-    styleDataCell(ws.getCell(`BE${r}`), { align: 'left' });
+    styleDataCell(ws.getCell(`AU${r}`), { align: 'center', bg });
+    styleDataCell(ws.getCell(`AV${r}`), { align: 'left', bg });
+    styleDataCell(ws.getCell(`AW${r}`), { align: 'center', bg });
+    styleDataCell(ws.getCell(`AX${r}`), { align: 'center', bg, numFmt: '0.0' });
+    styleDataCell(ws.getCell(`AY${r}`), { align: 'center', bg, numFmt: '0.00' });
+    styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg, bold: true });
+    styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: '0.00' });
+    styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg, numFmt: '0.0%' });
+    styleDataCell(ws.getCell(`BC${r}`), { align: 'center', bg, numFmt: '0' });
+    styleDataCell(ws.getCell(`BD${r}`), { align: 'center', bg: COLOR_DATA_BG, bold: true, numFmt: '0.0%' });
+    styleDataCell(ws.getCell(`BE${r}`), { align: 'left', bg: COLOR_DATA_BG });
 
     scorecardLinks.productivity[mIdx] = `BD${r}`;
     cursor++;
@@ -719,7 +718,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr2c.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -738,7 +737,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
         : kaizenEntries.length > 0
         ? kaizenEntries.length
         : '';
-    const bg = actualVal === '' ? COLOR_EMPTY_SLOT_BG : COLOR_DATA_BG;
+    const bg = getShMonthPastelArgb(mIdx + 1);
 
     ws.getCell(`AU${r}`).value = mIdx + 1;
     ws.getCell(`AV${r}`).value = RTL_MONTHS_ID[mIdx];
@@ -758,8 +757,8 @@ export async function buildRtlSectionHeadIPPWorkbook(
     styleDataCell(ws.getCell(`AY${r}`), { align: 'center', bg });
     styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg, numFmt: '0.0%' });
     styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: '0' });
-    styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg: actualVal === '' ? COLOR_EMPTY_SLOT_BG : COLOR_RECAP_BG, bold: true, numFmt: '0.0%' });
-    styleDataCell(ws.getCell(`BC${r}`), { align: 'left', bg });
+    styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg: COLOR_DATA_BG, bold: true, numFmt: '0.0%' });
+    styleDataCell(ws.getCell(`BC${r}`), { align: 'left', bg: COLOR_DATA_BG });
 
     scorecardLinks.improvement[mIdx] = `BB${r}`;
     cursor++;
@@ -792,7 +791,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr2d.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -805,11 +804,11 @@ export async function buildRtlSectionHeadIPPWorkbook(
     const acts = rtlSh?.slaActivities || [];
     const legacy = (mSup?.slaEntries || []).filter((s) => s.desc.trim().length > 0);
     const startR = cursor;
+    const monthPastel = getShMonthPastelArgb(mIdx + 1);
 
     if (acts.length > 0) {
       acts.forEach((act) => {
         const hasNums = act.standard !== null && act.actual !== null;
-        const bg = hasNums ? COLOR_DATA_BG : COLOR_EMPTY_SLOT_BG;
         ws.getCell(`AU${cursor}`).value = hasNums ? slaSeq++ : '-';
         ws.getCell(`AV${cursor}`).value = RTL_MONTHS_ID[mIdx];
         ws.getCell(`AW${cursor}`).value = act.date ? isoToExcelDate(act.date) : '';
@@ -822,15 +821,15 @@ export async function buildRtlSectionHeadIPPWorkbook(
         };
         ws.getCell(`BE${cursor}`).value = act.note || '';
 
-        styleDataCell(ws.getCell(`AU${cursor}`), { align: 'center', bg });
-        styleDataCell(ws.getCell(`AV${cursor}`), { align: 'left', bg });
-        styleDataCell(ws.getCell(`AW${cursor}`), { align: 'center', bg, numFmt: act.date ? 'dd-mmm-yy' : undefined });
-        styleDataCell(ws.getCell(`AX${cursor}`), { align: 'center', bg });
-        styleDataCell(ws.getCell(`AY${cursor}`), { align: 'left', bg });
-        styleDataCell(ws.getCell(`AZ${cursor}`), { align: 'center', bg });
-        styleDataCell(ws.getCell(`BA${cursor}`), { align: 'center', bg });
-        styleDataCell(ws.getCell(`BB${cursor}`), { align: 'center', bg, numFmt: '0' });
-        styleDataCell(ws.getCell(`BE${cursor}`), { align: 'left', bg });
+        styleDataCell(ws.getCell(`AU${cursor}`), { align: 'center', bg: monthPastel });
+        styleDataCell(ws.getCell(`AV${cursor}`), { align: 'left', bg: monthPastel });
+        styleDataCell(ws.getCell(`AW${cursor}`), { align: 'center', bg: monthPastel, numFmt: act.date ? 'dd-mmm-yy' : undefined });
+        styleDataCell(ws.getCell(`AX${cursor}`), { align: 'center', bg: monthPastel });
+        styleDataCell(ws.getCell(`AY${cursor}`), { align: 'left', bg: monthPastel });
+        styleDataCell(ws.getCell(`AZ${cursor}`), { align: 'center', bg: monthPastel });
+        styleDataCell(ws.getCell(`BA${cursor}`), { align: 'center', bg: monthPastel });
+        styleDataCell(ws.getCell(`BB${cursor}`), { align: 'center', bg: monthPastel, numFmt: '0' });
+        styleDataCell(ws.getCell(`BE${cursor}`), { align: 'left', bg: COLOR_DATA_BG });
         cursor++;
       });
     } else if (legacy.length > 0) {
@@ -848,13 +847,13 @@ export async function buildRtlSectionHeadIPPWorkbook(
         ws.getCell(`BE${cursor}`).value = '';
         for (let c = AU_COL; c <= AU_COL + 10; c++) {
           if (c === AU_COL + 8 || c === AU_COL + 9) continue;
-          styleDataCell(ws.getCell(cursor, c), { align: c === AU_COL + 1 || c === AU_COL + 4 || c === AU_COL + 10 ? 'left' : 'center' });
+          const cellBg = c === AU_COL + 10 ? COLOR_DATA_BG : monthPastel;
+          styleDataCell(ws.getCell(cursor, c), { align: c === AU_COL + 1 || c === AU_COL + 4 || c === AU_COL + 10 ? 'left' : 'center', bg: cellBg });
         }
         cursor++;
       });
     } else {
       const isCarry = Boolean(rtlSh?.slaNoRequestCarryForward);
-      const bg = isCarry ? COLOR_DATA_BG : COLOR_EMPTY_SLOT_BG;
       ws.getCell(`AU${cursor}`).value = '-';
       ws.getCell(`AV${cursor}`).value = RTL_MONTHS_ID[mIdx];
       ws.getCell(`AW${cursor}`).value = '';
@@ -868,7 +867,8 @@ export async function buildRtlSectionHeadIPPWorkbook(
       ws.getCell(`BE${cursor}`).value = isCarry ? 'Kumulatif diteruskan' : `Slot Input SLA ${RTL_MONTHS_ID[mIdx]}`;
       for (let c = AU_COL; c <= AU_COL + 10; c++) {
         if (c === AU_COL + 8 || c === AU_COL + 9) continue;
-        styleDataCell(ws.getCell(cursor, c), { align: c === AU_COL + 1 || c === AU_COL + 4 || c === AU_COL + 10 ? 'left' : 'center', bg });
+        const cellBg = c === AU_COL + 10 ? COLOR_DATA_BG : monthPastel;
+        styleDataCell(ws.getCell(cursor, c), { align: c === AU_COL + 1 || c === AU_COL + 4 || c === AU_COL + 10 ? 'left' : 'center', bg: cellBg });
       }
       cursor++;
     }
@@ -882,7 +882,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
     ws.getCell(bcAddr).value = { formula: `IFERROR(AVERAGE(BB${startR}:BB${endR}),"")` };
     styleDataCell(ws.getCell(bcAddr), {
       align: 'center',
-      bg: hasValues ? COLOR_RECAP_BG : COLOR_EMPTY_SLOT_BG,
+      bg: COLOR_DATA_BG,
       bold: true,
       numFmt: '0.0%',
     });
@@ -894,7 +894,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
         : { formula: `IF(${bcAddr}="","",IFERROR(AVERAGE(${slaMonthlyRefs.join(',')}),""))` };
     styleDataCell(ws.getCell(bdAddr), {
       align: 'center',
-      bg: hasValues || isCarry ? COLOR_RECAP_BG : COLOR_EMPTY_SLOT_BG,
+      bg: COLOR_DATA_BG,
       bold: true,
       numFmt: '0.0%',
     });
@@ -934,7 +934,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr3a.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -958,12 +958,9 @@ export async function buildRtlSectionHeadIPPWorkbook(
       const targetDt = isoToExcelDate(st.targetDate);
       const actualDt = row.isOnGoingSlot ? '' : isoToExcelDate(st.actualDate);
       const hasDates = Boolean(targetDt && actualDt);
-      const isDefault = /default\s*100%/i.test(st.note || '');
       const bg = row.isOnGoingSlot
         ? COLOR_ONGOING_BG
-        : isDefault
-        ? COLOR_DEFAULT100_BG
-        : COLOR_DATA_BG;
+        : getShMonthPastelArgb(effM + 1);
 
       ws.getCell(`AU${r}`).value = row.seqNo;
       ws.getCell(`AV${r}`).value = { formula: `AV${mRow}` };
@@ -990,7 +987,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
       styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: hasDates ? 'dd-mmm-yy' : undefined });
       styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg, numFmt: '0%' });
       styleDataCell(ws.getCell(`BC${r}`), { align: 'center', bg, numFmt: '0' });
-      styleDataCell(ws.getCell(`BF${r}`), { align: 'left', bg });
+      styleDataCell(ws.getCell(`BF${r}`), { align: 'left', bg: COLOR_DATA_BG });
       cursor++;
     });
   });
@@ -1025,7 +1022,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr3b.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -1047,15 +1044,11 @@ export async function buildRtlSectionHeadIPPWorkbook(
     docs.forEach((doc) => {
       const r = cursor;
       const hasRev = !row.isOnGoingSlot && typeof doc.revisions === 'number' && Number.isFinite(doc.revisions);
-      const isDefault = Boolean(doc.isDefault100 || /default\s*100%/i.test(doc.note || ''));
       const isFail = hasRev && (doc.revisions as number) >= 3;
       const bg = row.isOnGoingSlot
         ? COLOR_ONGOING_BG
-        : isFail
-        ? COLOR_DELAY_BG
-        : isDefault
-        ? COLOR_DEFAULT100_BG
-        : COLOR_DATA_BG;
+        : getShMonthPastelArgb(effM + 1);
+      const failColor = isFail ? MTPP_EXCEL_THEME.textRed : undefined;
 
       ws.getCell(`AU${r}`).value = row.seqNo;
       ws.getCell(`AV${r}`).value = { formula: `AV${mRow}` };
@@ -1078,10 +1071,10 @@ export async function buildRtlSectionHeadIPPWorkbook(
       styleDataCell(ws.getCell(`AX${r}`), { align: 'left', bg });
       styleDataCell(ws.getCell(`AY${r}`), { align: 'center', bg });
       styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg });
-      styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg });
-      styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg, numFmt: '0%' });
-      styleDataCell(ws.getCell(`BC${r}`), { align: 'center', bg, numFmt: '0' });
-      styleDataCell(ws.getCell(`BF${r}`), { align: 'left', bg });
+      styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, color: failColor });
+      styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg, numFmt: '0%', color: failColor });
+      styleDataCell(ws.getCell(`BC${r}`), { align: 'center', bg, numFmt: '0', color: failColor });
+      styleDataCell(ws.getCell(`BF${r}`), { align: 'left', bg: COLOR_DATA_BG });
       cursor++;
     });
   });
@@ -1113,7 +1106,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr3c.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -1136,7 +1129,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
       }
     }
     const hasActual = found !== null && found.actual !== null && Number.isFinite(found.actual);
-    const bg = hasActual ? COLOR_DATA_BG : COLOR_EMPTY_SLOT_BG;
+    const bg = getShMonthPastelArgb(qd.months[0] + 1);
 
     ws.getCell(`AU${r}`).value = qd.q;
     ws.getCell(`AV${r}`).value = found?.auditedProject || `Audit Project - ${qd.q} : [Isi Nama Project]`;
@@ -1155,8 +1148,8 @@ export async function buildRtlSectionHeadIPPWorkbook(
     styleDataCell(ws.getCell(`AY${r}`), { align: 'center', bg });
     styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg, numFmt: '0%' });
     styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: '0' });
-    styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg: hasActual ? COLOR_RECAP_BG : COLOR_EMPTY_SLOT_BG, bold: true, numFmt: '0.0%' });
-    styleDataCell(ws.getCell(`BC${r}`), { align: 'left', bg });
+    styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg: COLOR_DATA_BG, bold: true, numFmt: '0.0%' });
+    styleDataCell(ws.getCell(`BC${r}`), { align: 'left', bg: COLOR_DATA_BG });
 
     qd.months.forEach((mIdx) => {
       scorecardLinks.documentation[mIdx] = `BB${r}`;
@@ -1189,7 +1182,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr4.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -1200,7 +1193,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
     const mSup = getMonthSupportData(manualKPIs, shPic, year, MONTHS[mIdx]);
     const cul = mSup?.rtlSectionHead?.culinaryEntry;
     const hasAct = Boolean(cul && cul.actual !== null && Number.isFinite(cul.actual));
-    const bg = hasAct ? COLOR_DATA_BG : COLOR_EMPTY_SLOT_BG;
+    const bg = getShMonthPastelArgb(mIdx + 1);
 
     ws.getCell(`AU${r}`).value = mIdx + 1;
     ws.getCell(`AV${r}`).value = RTL_MONTHS_ID[mIdx];
@@ -1220,8 +1213,8 @@ export async function buildRtlSectionHeadIPPWorkbook(
     styleDataCell(ws.getCell(`AY${r}`), { align: 'center', bg });
     styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg, numFmt: '0.0%' });
     styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: '0' });
-    styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg: hasAct ? COLOR_RECAP_BG : COLOR_EMPTY_SLOT_BG, bold: true, numFmt: '0.0%' });
-    styleDataCell(ws.getCell(`BC${r}`), { align: 'left', bg });
+    styleDataCell(ws.getCell(`BB${r}`), { align: 'center', bg: COLOR_DATA_BG, bold: true, numFmt: '0.0%' });
+    styleDataCell(ws.getCell(`BC${r}`), { align: 'left', bg: COLOR_DATA_BG });
 
     scorecardLinks.culinaryInnovation[mIdx] = `BB${r}`;
     cursor++;
@@ -1253,7 +1246,7 @@ export async function buildRtlSectionHeadIPPWorkbook(
   hdr5.forEach((h, i) => {
     const c = ws.getCell(cursor, AU_COL + i);
     c.value = h;
-    styleHeaderCell(c, COLOR_PRIMARY_HDR);
+    styleHeaderCell(c, COLOR_DETAIL_HDR);
   });
   ws.getRow(cursor).height = 24;
   cursor++;
@@ -1276,17 +1269,12 @@ export async function buildRtlSectionHeadIPPWorkbook(
 
     const startR = cursor;
     let anyScored = false;
+    const monthBg = getShMonthPastelArgb(mIdx + 1);
     subRows.forEach((sr, sIdx) => {
       const r = cursor;
       const isScored = sr.index === 0 || sr.index === 1;
       if (isScored) anyScored = true;
-      const bg = !isScored
-        ? mIdx >= 6
-          ? COLOR_EMPTY_SLOT_BG
-          : COLOR_DATA_BG
-        : sr.index === 0
-        ? COLOR_DELAY_BG
-        : COLOR_DATA_BG;
+      const failColor = isScored && sr.index === 0 ? MTPP_EXCEL_THEME.textRed : undefined;
 
       ws.getCell(`AU${r}`).value = sIdx === 0 ? mIdx + 1 : '';
       ws.getCell(`AV${r}`).value = sr.indicator;
@@ -1299,14 +1287,14 @@ export async function buildRtlSectionHeadIPPWorkbook(
         : { formula: `IF(OR(AY${r}="",AY${r}="-"),"-",IF(ISNUMBER(AY${r}),IF(AY${r}>=1,1,0),0))` };
       ws.getCell(`BD${r}`).value = sr.note || '';
 
-      styleDataCell(ws.getCell(`AU${r}`), { align: 'center', bg });
-      styleDataCell(ws.getCell(`AV${r}`), { align: 'left', bg });
-      styleDataCell(ws.getCell(`AW${r}`), { align: 'center', bg });
-      styleDataCell(ws.getCell(`AX${r}`), { align: 'center', bg });
-      styleDataCell(ws.getCell(`AY${r}`), { align: 'center', bg });
-      styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg, numFmt: '0%' });
-      styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg, numFmt: '0' });
-      styleDataCell(ws.getCell(`BD${r}`), { align: 'left', bg });
+      styleDataCell(ws.getCell(`AU${r}`), { align: 'center', bg: monthBg });
+      styleDataCell(ws.getCell(`AV${r}`), { align: 'left', bg: monthBg });
+      styleDataCell(ws.getCell(`AW${r}`), { align: 'center', bg: monthBg });
+      styleDataCell(ws.getCell(`AX${r}`), { align: 'center', bg: monthBg });
+      styleDataCell(ws.getCell(`AY${r}`), { align: 'center', bg: monthBg, color: failColor });
+      styleDataCell(ws.getCell(`AZ${r}`), { align: 'center', bg: monthBg, numFmt: '0%', color: failColor });
+      styleDataCell(ws.getCell(`BA${r}`), { align: 'center', bg: monthBg, numFmt: '0', color: failColor });
+      styleDataCell(ws.getCell(`BD${r}`), { align: 'left', bg: COLOR_DATA_BG });
       cursor++;
     });
 

@@ -35,6 +35,14 @@ import {
   selectSectionClosedProjects,
 } from './sectionHeadKpi';
 import { SECTION_LABELS } from './auth/users';
+import {
+  CLEAN_THIN_BORDER,
+  CLEAN_TOTAL_BORDER,
+  MTPP_EXCEL_THEME,
+  SH_DETAIL_HEADER_YELLOW_BG,
+  cleanSolidFill,
+  getShMonthPastelFill,
+} from './ippExcelTheme';
 
 export interface SectionHeadIPPExportOptions {
   projects: Project[];
@@ -55,37 +63,13 @@ interface DetailBandRefs {
   q4DocRef?: string;
 }
 
-const FONT_NAME = 'Arial';
-const THIN_BORDER: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: 'FF475569' } },
-  left: { style: 'thin', color: { argb: 'FF475569' } },
-  bottom: { style: 'thin', color: { argb: 'FF475569' } },
-  right: { style: 'thin', color: { argb: 'FF475569' } },
-};
+const FONT_NAME = MTPP_EXCEL_THEME.fontName;
+const THIN_BORDER: Partial<ExcelJS.Borders> = CLEAN_THIN_BORDER;
 
-const HEADER_BLUE_FILL: ExcelJS.Fill = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FF9BC2E6' },
-};
-
-const DETAIL_YELLOW_FILL: ExcelJS.Fill = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FFFFFF00' },
-};
-
-const TOTAL_PEACH_FILL: ExcelJS.Fill = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FFF8CBAD' },
-};
-
-const SUBHEADER_GRAY_FILL: ExcelJS.Fill = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FFF1F5F9' },
-};
+const HEADER_BLUE_FILL: ExcelJS.Fill = cleanSolidFill(MTPP_EXCEL_THEME.headerBg);
+const DETAIL_YELLOW_FILL: ExcelJS.Fill = cleanSolidFill(SH_DETAIL_HEADER_YELLOW_BG);
+const TOTAL_PEACH_FILL: ExcelJS.Fill = cleanSolidFill(MTPP_EXCEL_THEME.totalBg);
+const SUBHEADER_GRAY_FILL: ExcelJS.Fill = cleanSolidFill(MTPP_EXCEL_THEME.sectionStripBg);
 
 const COMPLIANCE_SHORT_NAMES: Record<number, string> = {
   0: 'a. Briefing PRF & Timeline',
@@ -208,8 +192,12 @@ interface DetailRowStyleOptions {
   rightOffsets?: number[];
   /** Column offsets (0..10) that should be bold */
   boldOffsets?: number[];
-  /** Optional subtle fill for header/group rows */
+  /** Optional subtle fill for header/group rows (overrides all columns) */
   rowFill?: ExcelJS.Fill;
+  /** Optional 1-based month number (1..12) to apply soft pastel shading on data columns (No..Indeks) */
+  monthNum?: number;
+  /** Last column offset (inclusive) to receive monthly pastel fill (default: 7 = Indeks) */
+  pastelMaxOffset?: number;
   /** Minimum row height */
   minHeight?: number;
 }
@@ -225,6 +213,8 @@ function styleDetailDataRow(
   const boldSet = new Set(opts.boldOffsets ?? []);
   const colWidths = [5, 42, 14, 15, 13, 15, 9, 8, 12, 14, 18];
   const wrapCandidates: Array<{ value: unknown; colWidth: number }> = [];
+  const monthFill = opts.monthNum ? getShMonthPastelFill(opts.monthNum) : undefined;
+  const pastelMaxOffset = opts.pastelMaxOffset ?? 7;
 
   for (let offset = 0; offset <= 10; offset++) {
     const cell = ws.getCell(r, startCol + offset);
@@ -244,6 +234,8 @@ function styleDetailDataRow(
     cell.border = THIN_BORDER;
     if (opts.rowFill) {
       cell.fill = opts.rowFill;
+    } else if (monthFill && offset <= pastelMaxOffset) {
+      cell.fill = monthFill;
     }
     if (typeof cell.value === 'string' && cell.value.length > 0) {
       wrapCandidates.push({ value: cell.value, colWidth: colWidths[offset] || 14 });
@@ -611,6 +603,11 @@ function writeScorecardBlock(
   });
 
   applyBoxBorder(ws, goalsStartRow, 2, totalRow, 26);
+  for (let c = 2; c <= 26; c++) {
+    const cell = ws.getCell(totalRow, c);
+    cell.fill = TOTAL_PEACH_FILL;
+    cell.border = CLEAN_TOTAL_BORDER;
+  }
 }
 
 interface DetailBandContext {
@@ -807,6 +804,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
       styleDetailDataRow(ws, r, startCol, {
         leftOffsets: [1, 10],
         boldOffsets: idx === 0 ? [8, 9] : [],
+        monthNum: grp.mNum,
       });
       r += 1;
     });
@@ -907,6 +905,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
         leftOffsets: [1, 9],
         rightOffsets: [3, 5],
         boldOffsets: idx === 0 ? [8, 10] : [],
+        monthNum: mNum,
       });
       r += 1;
     });
@@ -998,6 +997,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
       styleDetailDataRow(ws, r, startCol, {
         leftOffsets: [1, 10],
         boldOffsets: idx === 0 ? [8, 9] : [],
+        monthNum: grp.mNum,
       });
       r += 1;
     });
@@ -1119,6 +1119,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
       styleDetailDataRow(ws, r, startCol, {
         leftOffsets: [10],
         boldOffsets: idx === 0 ? [1, 8, 9] : [],
+        monthNum: mNum,
       });
       r += 1;
     });
@@ -1170,6 +1171,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
       styleDetailDataRow(ws, r, startCol, {
         leftOffsets: [10],
         boldOffsets: idx === 0 ? [1, 8] : [],
+        monthNum: mNum,
       });
       r += 1;
     });
@@ -1266,6 +1268,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
     styleDetailDataRow(ws, r, startCol, {
       leftOffsets: [1, 10],
       boldOffsets: [8, 9],
+      monthNum: mNum,
     });
     r += 1;
   });
@@ -1367,6 +1370,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
       styleDetailDataRow(ws, r, startCol, {
         leftOffsets: [1, 9],
         boldOffsets: idx === 0 ? [8, 10] : [],
+        monthNum: mNum,
       });
       r += 1;
     });
@@ -1451,6 +1455,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
       styleDetailDataRow(ws, r, startCol, {
         leftOffsets: [1, 9],
         boldOffsets: idx === 0 ? [8, 10] : [],
+        monthNum: mNum,
       });
       r += 1;
     });
@@ -1510,7 +1515,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
       styleDetailDataRow(ws, r, startCol, {
         leftOffsets: [1, 9],
         boldOffsets: [0, 1, 8, 10],
-        rowFill: SUBHEADER_GRAY_FILL,
+        monthNum: grp.mNum,
       });
       r += 1;
 
@@ -1556,6 +1561,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
 
         styleDetailDataRow(ws, r, startCol, {
           leftOffsets: [1, 9],
+          monthNum: grp.mNum,
         });
         r += 1;
       }
@@ -1634,7 +1640,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
       styleDetailDataRow(ws, r, startCol, {
         leftOffsets: [1, 9],
         boldOffsets: pIdx === 0 ? [0, 1, 8, 10] : [0, 1],
-        rowFill: SUBHEADER_GRAY_FILL,
+        monthNum: grp.mNum,
       });
       r += 1;
 
@@ -1664,6 +1670,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
         setFormulaCell(ws.getCell(r, startCol + 7), `IF(${pctRef}="","",${pctRef})`, pass);
         styleDetailDataRow(ws, r, startCol, {
           leftOffsets: [1, 9],
+          monthNum: grp.mNum,
         });
         r += 1;
       }
@@ -1866,6 +1873,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
       styleDetailDataRow(ws, r, startCol, {
         leftOffsets: [1, 9],
         boldOffsets: idx === 0 ? [8, 10] : [],
+        monthNum: q.monthNums[0],
       });
       r += 1;
     });
@@ -1965,9 +1973,11 @@ function createDetailBandWriters(ctx: DetailBandContext) {
     if (idx === 0) {
       repFirstActRef = cellAddr(startCol + 10, r1);
     }
+    const repPastelMonth = semester === 'H1' ? (idx % 6) + 1 : (idx % 6) + 7;
     styleDetailDataRow(ws, r1, startCol, {
       leftOffsets: [1, 9],
       boldOffsets: idx === 0 ? [8, 10] : [8],
+      monthNum: repPastelMonth,
       minHeight: 20,
     });
 
@@ -1985,6 +1995,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
     setFormulaCell(ws.getCell(r2, startCol + 7), `IF(${pctRef2}="","",${pctRef2})`, sysPass);
     styleDetailDataRow(ws, r2, startCol, {
       leftOffsets: [1, 4, 9],
+      monthNum: repPastelMonth,
       minHeight: 112,
     });
 
@@ -2116,6 +2127,7 @@ function createDetailBandWriters(ctx: DetailBandContext) {
       styleDetailDataRow(ws, r, startCol, {
         leftOffsets: [1, 9],
         boldOffsets: idx === 0 ? [8, 10] : [],
+        monthNum: mNum,
       });
       r += 1;
     });
@@ -2366,6 +2378,14 @@ export async function buildSectionHeadIPPWorkbook(
   [62, 63, 67].forEach((rNum) => {
     ws.getRow(rNum).height = Math.max(ws.getRow(rNum).height || 0, 18);
   });
+
+  ws.pageSetup = {
+    orientation: 'landscape',
+    paperSize: 9,
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+  };
 
   const cleanName = shUser.fullName
     .toUpperCase()

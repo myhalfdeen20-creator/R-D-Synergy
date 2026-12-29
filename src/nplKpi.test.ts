@@ -276,19 +276,19 @@ test('NPL Sr. Staff KPI engine handles Esa/Jafar scoring, Dec blank input slots 
     'Cost Trial',
   ]);
 
-  // Verify Lampiran B visual styling: Tab 1 yellow #FFFF00 header + Times New Roman 14
+  // Verify unified Clean Blue visual styling: Tab 1 #8EB4E3 header + Arial typography
   const wsTab1 = wb.getWorksheet('1. NPL Dev Project')!;
   const tab1TitleFont = wsTab1.getCell('B1').font;
-  assert.equal(tab1TitleFont?.name, 'Times New Roman');
-  assert.equal(tab1TitleFont?.size, 14);
-  let foundYellowHeaderTab1 = false;
+  assert.equal(tab1TitleFont?.name, 'Arial');
+  assert.equal(tab1TitleFont?.size, 10.5);
+  let foundCleanBlueHeaderTab1 = false;
   wsTab1.eachRow((row) => {
     const fill = row.getCell(2).fill as { fgColor?: { argb?: string } } | undefined;
-    if (fill?.fgColor?.argb === 'FFFFFF00') foundYellowHeaderTab1 = true;
+    if (fill?.fgColor?.argb === 'FF8EB4E3') foundCleanBlueHeaderTab1 = true;
   });
-  assert.equal(foundYellowHeaderTab1, true, 'Tab 1 headers must use Lampiran B #FFFF00 yellow fill');
+  assert.equal(foundCleanBlueHeaderTab1, true, 'Tab 1 headers must use unified Clean Blue #8EB4E3 fill');
 
-  // Verify Cost Trial sheet uses Calibri 10 and sums ALL 20 rows dynamically to 1,423,809!
+  // Verify Cost Trial sheet uses unified Arial 9.5pt and sums ALL 20 rows dynamically to 1,423,809!
   const wsCost = wb.getWorksheet('Cost Trial')!;
   let foundDynamicSum1423809 = false;
   wsCost.eachRow((row) => {
@@ -297,8 +297,8 @@ test('NPL Sr. Staff KPI engine handles Esa/Jafar scoring, Dec blank input slots 
       if (v && typeof v === 'object' && typeof v.formula === 'string' && v.formula.startsWith('SUM(')) {
         if (v.result === 1423809) {
           foundDynamicSum1423809 = true;
-          assert.equal(cell.font?.name, 'Calibri');
-          assert.equal(cell.font?.size, 10);
+          assert.equal(cell.font?.name, 'Arial');
+          assert.equal(cell.font?.size, 9.5);
         }
       }
     });

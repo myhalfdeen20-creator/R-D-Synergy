@@ -15,7 +15,13 @@ import {
   selectRtlStaffClosedProjects,
 } from './rtlStaffKpi';
 import { writeSynergyMetaSheet } from './ippHelpers';
-import { CLEAN_THIN_BORDER, CLEAN_TOTAL_BORDER, safeMergeCells } from './ippExcelTheme';
+import {
+  CLEAN_THIN_BORDER,
+  CLEAN_TOTAL_BORDER,
+  MTPP_EXCEL_THEME,
+  estimateAdaptiveRowHeight,
+  safeMergeCells,
+} from './ippExcelTheme';
 import { sanitizeWorkbookForExport } from './utils/excelSanitize';
 
 export interface RtlStaffExportOptions {
@@ -30,25 +36,26 @@ export interface RtlStaffExportOptions {
   managerName?: string;
 }
 
-// Lampiran B visual specification (RTL Sr. Staff — Gerry Sandy Yudita 2026)
-const FONT_NAME = 'Times New Roman';
-const FONT_SIZE = 11;
+// Unified MTPP Clean Blue visual specification (RTL Sr. Staff)
+const FONT_NAME = MTPP_EXCEL_THEME.fontName;
+const FONT_SIZE = 9.5;
 
-const COLOR_SCORECARD_HDR = 'FF1D41D5'; // #1D41D5 bold white
-const COLOR_DETAIL_HDR = 'FF7DF62A'; // #7DF62A bold black
-const COLOR_WHITE = 'FFFFFFFF';
-const COLOR_BLACK = 'FF000000';
-const COLOR_TITLE_TEXT = 'FF0F172A';
-const COLOR_MUTED_TEXT = 'FF475569';
-const COLOR_SUB_BANNER = 'FFE8EEFC';
-const COLOR_RECAP_BG = 'FFF1F5F9';
-const COLOR_DEFAULT100_BG = 'FFFFF7ED';
-const COLOR_EMPTY_SLOT_BG = 'FFF8FAFC';
-const COLOR_DELAY_BG = 'FFFFE4E6';
+const COLOR_SCORECARD_HDR = MTPP_EXCEL_THEME.headerBg; // #8EB4E3 soft blue
+const COLOR_DETAIL_HDR = MTPP_EXCEL_THEME.headerBg; // #8EB4E3 soft blue
+const COLOR_TOTAL_BG = MTPP_EXCEL_THEME.totalBg; // #D9E1F2 soft accent blue
+const COLOR_WHITE = MTPP_EXCEL_THEME.dataWhite;
+const COLOR_BLACK = MTPP_EXCEL_THEME.textDark;
+const COLOR_TITLE_TEXT = MTPP_EXCEL_THEME.textTitle;
+const COLOR_MUTED_TEXT = MTPP_EXCEL_THEME.textMuted;
+const COLOR_SUB_BANNER = MTPP_EXCEL_THEME.sectionStripBg;
+const COLOR_RECAP_BG = MTPP_EXCEL_THEME.subGroupBg;
+const COLOR_DEFAULT100_BG = MTPP_EXCEL_THEME.default100Bg;
+const COLOR_EMPTY_SLOT_BG = MTPP_EXCEL_THEME.emptySlotBg;
+const COLOR_DELAY_BG = MTPP_EXCEL_THEME.delayBg;
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = CLEAN_THIN_BORDER;
 
-// Exact Lampiran B detail tab column widths (A=3..N=46)
+// Exact detail tab column widths (A=3..N=46)
 const DETAIL_COL_WIDTHS = [3, 10, 6, 34, 48, 34, 22, 13, 22, 12, 10, 18, 18, 46];
 
 function colLetter(colIdx: number): string {
@@ -70,10 +77,11 @@ function isoToExcelDate(iso?: string): Date | string {
 
 function styleScorecardHeaderCell(
   cell: ExcelJS.Cell,
-  border: Partial<ExcelJS.Borders> = THIN_BORDER
+  border: Partial<ExcelJS.Borders> = THIN_BORDER,
+  bgArgb: string = COLOR_SCORECARD_HDR
 ) {
-  cell.font = { name: FONT_NAME, size: FONT_SIZE, bold: true, color: { argb: COLOR_WHITE } };
-  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLOR_SCORECARD_HDR } };
+  cell.font = { name: FONT_NAME, size: FONT_SIZE, bold: true, color: { argb: MTPP_EXCEL_THEME.headerText } };
+  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgArgb } };
   cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
   cell.border = border;
 }
@@ -82,7 +90,7 @@ function styleDetailHeaderCell(
   cell: ExcelJS.Cell,
   border: Partial<ExcelJS.Borders> = THIN_BORDER
 ) {
-  cell.font = { name: FONT_NAME, size: FONT_SIZE, bold: true, color: { argb: COLOR_BLACK } };
+  cell.font = { name: FONT_NAME, size: FONT_SIZE, bold: true, color: { argb: MTPP_EXCEL_THEME.headerText } };
   cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLOR_DETAIL_HDR } };
   cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
   cell.border = border;
@@ -1767,7 +1775,7 @@ export async function buildRtlStaffIPPWorkbook(
   // Total Row 33 — Header #1D41D5 bold white
   wsScore.mergeCells('B33:H33');
   wsScore.getCell('B33').value = 'TOTAL SCORE (Goals 80% + Behavior 20%)';
-  for (let c = 2; c <= 8; c++) styleScorecardHeaderCell(wsScore.getCell(33, c), CLEAN_TOTAL_BORDER);
+  for (let c = 2; c <= 8; c++) styleScorecardHeaderCell(wsScore.getCell(33, c), CLEAN_TOTAL_BORDER, COLOR_TOTAL_BG);
   wsScore.getCell('B33').alignment = { vertical: 'middle', horizontal: 'left' };
   for (let mIdx = 0; mIdx < 12; mIdx++) {
     const cAct = 9 + mIdx * 3;
@@ -1776,12 +1784,12 @@ export async function buildRtlStaffIPPWorkbook(
     wsScore.mergeCells(33, cAct, 33, cVal);
     const tCell = wsScore.getCell(33, cAct);
     tCell.value = { formula: `SUM(${valL}13:${valL}32)` };
-    styleScorecardHeaderCell(tCell, CLEAN_TOTAL_BORDER);
+    styleScorecardHeaderCell(tCell, CLEAN_TOTAL_BORDER, COLOR_TOTAL_BG);
     tCell.numFmt = '0.00';
-    styleScorecardHeaderCell(wsScore.getCell(33, cAct + 1), CLEAN_TOTAL_BORDER);
-    styleScorecardHeaderCell(wsScore.getCell(33, cVal), CLEAN_TOTAL_BORDER);
+    styleScorecardHeaderCell(wsScore.getCell(33, cAct + 1), CLEAN_TOTAL_BORDER, COLOR_TOTAL_BG);
+    styleScorecardHeaderCell(wsScore.getCell(33, cVal), CLEAN_TOTAL_BORDER, COLOR_TOTAL_BG);
   }
-  wsScore.getRow(33).height = 26;
+  wsScore.getRow(33).height = 25;
 
   // 3-party approval block (rows 36–41)
   const sigRow = 36;
@@ -1833,10 +1841,24 @@ export async function buildRtlStaffIPPWorkbook(
     wsScore.getColumn(Number(c)).width = w;
   });
 
-  // Exact Lampiran B detail tab column widths (A=3..N=46)
+  // Detail tab column widths (A=3..N=46) + adaptive row height pass so long text never clips
   [wsForm, wsProd, wsStd].forEach((ws) => {
     DETAIL_COL_WIDTHS.forEach((w, idx) => {
       ws.getColumn(idx + 1).width = w;
+    });
+    ws.eachRow((row, rowNum) => {
+      if (rowNum <= 4) return;
+      const adaptiveH = estimateAdaptiveRowHeight(
+        [
+          { value: row.getCell(4).value, colWidth: DETAIL_COL_WIDTHS[3] },
+          { value: row.getCell(5).value, colWidth: DETAIL_COL_WIDTHS[4] },
+          { value: row.getCell(6).value, colWidth: DETAIL_COL_WIDTHS[5] },
+          { value: row.getCell(14).value, colWidth: DETAIL_COL_WIDTHS[13] },
+        ],
+        20,
+        13.5
+      );
+      row.height = Math.max(row.height || 0, adaptiveH);
     });
   });
 

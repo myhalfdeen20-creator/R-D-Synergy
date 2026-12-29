@@ -49,6 +49,37 @@ export function cleanSolidFill(argb: string): ExcelJS.Fill {
   return { type: 'pattern', pattern: 'solid', fgColor: { argb } };
 }
 
+/** Crisp yellow detail table header for Section Head exports (Scorecard remains Clean Blue). */
+export const SH_DETAIL_HEADER_YELLOW_BG = 'FFFFFF00';
+
+/**
+ * 12-month soft pastel palette for Section Head detail table data columns (`No`..`Indeks`).
+ * Summary columns (`Achievement per bulan`, `Act Performance`, `Keterangan`) stay clean white.
+ */
+export const SH_MONTH_PASTEL_BG: readonly string[] = [
+  'FFFDE9D9', // 1. Januari  — Soft Peach
+  'FFDDEBF7', // 2. Februari — Soft Ice Blue
+  'FFEDE7F6', // 3. Maret    — Soft Lavender
+  'FFE2EFDA', // 4. April    — Soft Mint Green
+  'FFFCE4EC', // 5. Mei      — Soft Rose Blush
+  'FFE3F2FD', // 6. Juni     — Soft Powder Blue
+  'FFF3E5F5', // 7. Juli     — Soft Orchid Pink
+  'FFFFF9C4', // 8. Agustus  — Soft Butter Yellow
+  'FFE0F7FA', // 9. September— Soft Aqua Cyan
+  'FFDCEDC8', // 10. Oktober — Soft Sage Green
+  'FFFFE0B2', // 11. November— Soft Warm Apricot
+  'FFD9E2F3', // 12. Desember— Soft Periwinkle Blue
+] as const;
+
+export function getShMonthPastelArgb(month1Based: number): string {
+  const clamped = Math.max(1, Math.min(12, Math.round(month1Based || 1)));
+  return SH_MONTH_PASTEL_BG[clamped - 1];
+}
+
+export function getShMonthPastelFill(month1Based: number): ExcelJS.Fill {
+  return cleanSolidFill(getShMonthPastelArgb(month1Based));
+}
+
 export function safeMergeCells(
   ws: ExcelJS.Worksheet,
   r1: number,

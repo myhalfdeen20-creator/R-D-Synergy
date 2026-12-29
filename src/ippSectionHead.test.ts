@@ -643,8 +643,11 @@ test('SH side-by-side H1 & H2 detail tables align top rows across all 12 tables 
     `All 12 H1 and H2 table header rows must match identically: H1=${JSON.stringify(h1Headers)} vs H2=${JSON.stringify(h2Headers)}`
   );
 
-  // Verify every section title row (row right above header + BUSINESS PROCESS/INITIATIVES above BP-1A) matches across H1 and H2,
-  // and yellow header fill (#FFFF00) is preserved on all 12 headers on both sides!
+  // Verify Scorecard header stays Clean Blue (#8EB4E3), while all 12 H1 & H2 detail table headers
+  // use crisp yellow (#FFFF00) and monthly pastel fills appear on cols No..Indeks only (leaving summary cols white)!
+  const scorecardHdrFill = ws.getCell('B9').fill as ExcelJS.FillPattern | undefined;
+  assert.equal(scorecardHdrFill?.fgColor?.argb, 'FF8EB4E3', 'Scorecard header must remain Clean Blue #8EB4E3');
+
   for (let i = 0; i < 12; i++) {
     const hr = h1Headers[i];
     const h1Title = String(ws.getCell(hr - 1, H1_COL).value || '').trim();
@@ -653,9 +656,20 @@ test('SH side-by-side H1 & H2 detail tables align top rows across all 12 tables 
 
     const h1Fill = ws.getCell(hr, H1_COL).fill as ExcelJS.FillPattern | undefined;
     const h2Fill = ws.getCell(hr, H2_COL).fill as ExcelJS.FillPattern | undefined;
-    assert.equal(h1Fill?.fgColor?.argb, 'FFFFFF00', `H1 table #${i + 1} yellow header must be preserved`);
-    assert.equal(h2Fill?.fgColor?.argb, 'FFFFFF00', `H2 table #${i + 1} yellow header must be preserved`);
+    assert.equal(h1Fill?.fgColor?.argb, 'FFFFFF00', `H1 table #${i + 1} detail header must be yellow #FFFF00`);
+    assert.equal(h2Fill?.fgColor?.argb, 'FFFFFF00', `H2 table #${i + 1} detail header must be yellow #FFFF00`);
   }
+
+  // Verify 1A Timeline first data row (Jan on H1, Aug on H2) gets monthly soft pastel on cols 0..7 and stays white on cols 8..10
+  const tlDataRow = h1Headers[0] + 1;
+  const h1JanDataFill = ws.getCell(tlDataRow, H1_COL).fill as ExcelJS.FillPattern | undefined;
+  const h1JanIdxFill = ws.getCell(tlDataRow, H1_COL + 7).fill as ExcelJS.FillPattern | undefined;
+  const h1JanSummaryFill = ws.getCell(tlDataRow, H1_COL + 8).fill as ExcelJS.FillPattern | undefined;
+  const h2AugDataFill = ws.getCell(tlDataRow, H2_COL).fill as ExcelJS.FillPattern | undefined;
+  assert.equal(h1JanDataFill?.fgColor?.argb, 'FFFDE9D9', 'H1 Jan detail data col No must use Jan soft pastel');
+  assert.equal(h1JanIdxFill?.fgColor?.argb, 'FFFDE9D9', 'H1 Jan detail data col Indeks must use Jan soft pastel');
+  assert.equal(h1JanSummaryFill?.fgColor?.argb, undefined, 'Summary col Achievement per bulan must remain clean white');
+  assert.equal(h2AugDataFill?.fgColor?.argb, 'FFFFF9C4', 'H2 Aug detail data col No must use Aug soft pastel');
 
   // Verify BUSINESS PROCESS/INITIATIVES banner sits on the exact same row (hr - 2 of BP-1A, index 7)
   const bp1aHeaderRow = h1Headers[7];

@@ -924,6 +924,8 @@ export async function parseNplStaffIPPWorkbook(
       const launchDate = cellText(wsLaunch, r, launchCols.launchDate);
       if (!menuName) continue;
       if (noTxt.toLowerCase() === 'no' || menuName.toLowerCase() === 'nama menu') continue;
+      // Skip merged title banner rows (e.g. B2:D2 "NPL LAUNCH 2026 — ...")
+      if (noTxt && noTxt === menuName && menuName === launchDate) continue;
       if (!/^\d+$/.test(noTxt) && !launchDate) continue;
       launchEntries.push({
         id: `npl-launch-${detectedYear}-${launchEntries.length + 1}`,

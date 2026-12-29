@@ -15,6 +15,13 @@ import {
 import { MONTHS, getMonthSupportData } from './utils';
 import { sanitizeWorkbookForExport } from './utils/excelSanitize';
 import {
+  CLEAN_THIN_BORDER,
+  CLEAN_TOTAL_BORDER,
+  MTPP_EXCEL_THEME,
+  cleanSolidFill,
+  estimateAdaptiveRowHeight,
+} from './ippExcelTheme';
+import {
   NPL_AUDIT_PERIODS,
   NPL_DEFAULT_WORKING_DAYS,
   NPL_MAX_REPORT_REVISIONS,
@@ -41,45 +48,34 @@ export interface BuildNplStaffIPPWorkbookParams {
   managerName?: string;
 }
 
-const THIN_BORDER: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: 'FF000000' } },
-  left: { style: 'thin', color: { argb: 'FF000000' } },
-  bottom: { style: 'thin', color: { argb: 'FF000000' } },
-  right: { style: 'thin', color: { argb: 'FF000000' } },
-};
+const THIN_BORDER: Partial<ExcelJS.Borders> = CLEAN_THIN_BORDER;
 
-const YELLOW_FILL: ExcelJS.Fill = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FFFFFF00' },
-};
+const HEADER_BLUE_FILL: ExcelJS.Fill = cleanSolidFill(MTPP_EXCEL_THEME.headerBg);
+const SECTION_STRIP_FILL: ExcelJS.Fill = cleanSolidFill(MTPP_EXCEL_THEME.sectionStripBg);
+const TOTAL_FILL: ExcelJS.Fill = cleanSolidFill(MTPP_EXCEL_THEME.totalBg);
+const META_FILL: ExcelJS.Fill = cleanSolidFill(MTPP_EXCEL_THEME.metaBg);
 
-const THEME_BLUE_FILL: ExcelJS.Fill = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FF4F81BD' },
-};
+const FONT_NAME = MTPP_EXCEL_THEME.fontName;
+const BODY_FONT: Partial<ExcelJS.Font> = { name: FONT_NAME, size: 9.5, color: { argb: MTPP_EXCEL_THEME.textDark } };
+const BOLD_FONT: Partial<ExcelJS.Font> = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: MTPP_EXCEL_THEME.textTitle } };
+const HEADER_FONT: Partial<ExcelJS.Font> = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: MTPP_EXCEL_THEME.headerText } };
+const SECTION_TITLE_FONT: Partial<ExcelJS.Font> = { name: FONT_NAME, size: 10.5, bold: true, color: { argb: MTPP_EXCEL_THEME.textTitle } };
+const SHEET_TITLE_FONT: Partial<ExcelJS.Font> = { name: FONT_NAME, size: 12, bold: true, color: { argb: MTPP_EXCEL_THEME.textTitle } };
+const TOTAL_FONT: Partial<ExcelJS.Font> = { name: FONT_NAME, size: 10, bold: true, color: { argb: MTPP_EXCEL_THEME.textTitle } };
+const MUTED_FONT: Partial<ExcelJS.Font> = { name: FONT_NAME, size: 9, color: { argb: MTPP_EXCEL_THEME.textMuted } };
 
-const THEME_SUB_FILL: ExcelJS.Fill = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FFDCE6F1' },
-};
-
-const TOTAL_FILL: ExcelJS.Fill = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FFF2F2F2' },
-};
-
-const TNR_BODY: Partial<ExcelJS.Font> = { name: 'Times New Roman', size: 11, color: { argb: 'FF000000' } };
-const TNR_BOLD: Partial<ExcelJS.Font> = { name: 'Times New Roman', size: 11, bold: true, color: { argb: 'FF000000' } };
-const TNR_HEADER_14: Partial<ExcelJS.Font> = { name: 'Times New Roman', size: 14, bold: true, color: { argb: 'FF000000' } };
-const TNR_HEADER_14_WHITE: Partial<ExcelJS.Font> = { name: 'Times New Roman', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
-const CALIBRI_12_BOLD_WHITE: Partial<ExcelJS.Font> = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
-const CALIBRI_11: Partial<ExcelJS.Font> = { name: 'Calibri', size: 11, color: { argb: 'FF000000' } };
-const CALIBRI_10_BOLD: Partial<ExcelJS.Font> = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF000000' } };
-const CALIBRI_10: Partial<ExcelJS.Font> = { name: 'Calibri', size: 10, color: { argb: 'FF000000' } };
+// Aliases kept concise for all 7 sheets (unified Arial Clean Blue typography)
+const TNR_BODY = BODY_FONT;
+const TNR_BOLD = BOLD_FONT;
+const TNR_HEADER_14 = SECTION_TITLE_FONT;
+const TNR_HEADER_14_WHITE = HEADER_FONT;
+const CALIBRI_12_BOLD_WHITE = HEADER_FONT;
+const CALIBRI_11 = BODY_FONT;
+const CALIBRI_10_BOLD = BOLD_FONT;
+const CALIBRI_10 = BODY_FONT;
+const YELLOW_FILL = HEADER_BLUE_FILL;
+const THEME_BLUE_FILL = HEADER_BLUE_FILL;
+const THEME_SUB_FILL = SECTION_STRIP_FILL;
 
 const COL_LETTERS_CACHE: string[] = [];
 function colLetter(colNum: number): string {
@@ -101,10 +97,10 @@ function isoToExcelDateOrString(iso: string): Date | string {
   return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
 }
 
+const DETAIL_COL_WIDTHS = [3, 6, 32, 46, 30, 20, 14, 20, 11, 10, 16, 16, 40];
+
 function setDetailSheetColumns(ws: ExcelJS.Worksheet) {
-  // Exact Lampiran B widths: A=6, B=7, C=38, D=52, E=36, F=24, G=16, H=24, I=12, J=12, K=18, L=18, M=48
-  const widths = [6, 7, 38, 52, 36, 24, 16, 24, 12, 12, 18, 18, 48];
-  widths.forEach((w, idx) => {
+  DETAIL_COL_WIDTHS.forEach((w, idx) => {
     ws.getColumn(idx + 1).width = w;
   });
 }
@@ -114,22 +110,28 @@ function writeDetailTableHeader(
   startRow: number,
   sectionTitle: string,
   headers: string[],
-  useYellowFill: boolean
+  useHeaderFill: boolean
 ): number {
+  const endCol = 2 + headers.length - 1;
+  safeMerge(ws, startRow, 2, startRow, endCol);
   const titleCell = ws.getCell(startRow, 2);
   titleCell.value = sectionTitle;
-  titleCell.font = TNR_HEADER_14;
-  ws.getRow(startRow).height = 24;
+  for (let c = 2; c <= endCol; c++) {
+    const cur = ws.getCell(startRow, c);
+    cur.font = SECTION_TITLE_FONT;
+    cur.fill = SECTION_STRIP_FILL;
+    cur.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+    cur.border = THIN_BORDER;
+  }
+  ws.getRow(startRow).height = 22;
 
   const hdrRow = startRow + 1;
-  ws.getRow(hdrRow).height = 30;
+  ws.getRow(hdrRow).height = 26;
   headers.forEach((label, idx) => {
     const cell = ws.getCell(hdrRow, 2 + idx);
     cell.value = label;
-    cell.font = TNR_HEADER_14;
-    if (useYellowFill) {
-      cell.fill = YELLOW_FILL;
-    }
+    cell.font = HEADER_FONT;
+    cell.fill = useHeaderFill ? HEADER_BLUE_FILL : SECTION_STRIP_FILL;
     cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
     cell.border = THIN_BORDER;
   });
@@ -142,8 +144,18 @@ function styleDetailDataRow(
   rowNum: number,
   alignOverrides?: Record<number, Partial<ExcelJS.Alignment>>
 ) {
+  const adaptiveH = estimateAdaptiveRowHeight(
+    [
+      { value: ws.getCell(rowNum, 3).value, colWidth: DETAIL_COL_WIDTHS[2] },
+      { value: ws.getCell(rowNum, 4).value, colWidth: DETAIL_COL_WIDTHS[3] },
+      { value: ws.getCell(rowNum, 5).value, colWidth: DETAIL_COL_WIDTHS[4] },
+      { value: ws.getCell(rowNum, 13).value, colWidth: DETAIL_COL_WIDTHS[12] },
+    ],
+    20,
+    13.5
+  );
   const row = ws.getRow(rowNum);
-  if (!row.height || row.height < 20) row.height = 22;
+  row.height = Math.max(row.height || 0, adaptiveH);
   for (let c = 2; c <= 13; c++) {
     const cell = ws.getCell(rowNum, c);
     if (!cell.font) cell.font = TNR_BODY;
@@ -217,26 +229,34 @@ export async function buildNplStaffIPPWorkbook(
   wb.created = new Date();
   wb.calcProperties.fullCalcOnLoad = true;
 
-  // Create the 7 visible worksheets in exact Lampiran B order
+  // Create the 7 visible worksheets in official order with clean tab accents
   const wsScorecard = wb.addWorksheet('Scorecard', {
     views: [{ state: 'frozen', xSplit: 9, ySplit: 10 }],
+    properties: { tabColor: { argb: MTPP_EXCEL_THEME.headerBg } },
   });
   const wsDevProj = wb.addWorksheet('1. NPL Dev Project', {
     views: [{ state: 'frozen', xSplit: 0, ySplit: 4 }],
+    properties: { tabColor: { argb: MTPP_EXCEL_THEME.sectionStripBg } },
   });
   const wsDevOp = wb.addWorksheet('2. NPL Dev Operation', {
     views: [{ state: 'frozen', xSplit: 0, ySplit: 4 }],
+    properties: { tabColor: { argb: MTPP_EXCEL_THEME.sectionStripBg } },
   });
   const wsSensRep = wb.addWorksheet('3. Sensory & Report', {
     views: [{ state: 'frozen', xSplit: 0, ySplit: 4 }],
+    properties: { tabColor: { argb: MTPP_EXCEL_THEME.sectionStripBg } },
   });
   const wsMaintStd = wb.addWorksheet('4. Maintaining NPL System Std.', {
     views: [{ state: 'frozen', xSplit: 0, ySplit: 4 }],
+    properties: { tabColor: { argb: MTPP_EXCEL_THEME.sectionStripBg } },
   });
   const wsLaunch = wb.addWorksheet('NPL Launch', {
-    views: [{ state: 'frozen', xSplit: 0, ySplit: 5 }],
+    views: [{ state: 'frozen', xSplit: 0, ySplit: 4 }],
+    properties: { tabColor: { argb: MTPP_EXCEL_THEME.sectionStripBg } },
   });
-  const wsCostTrial = wb.addWorksheet('Cost Trial');
+  const wsCostTrial = wb.addWorksheet('Cost Trial', {
+    properties: { tabColor: { argb: MTPP_EXCEL_THEME.sectionStripBg } },
+  });
 
   const refs: DetailSheetRefs = {
     br1aYtdCells: Array(12).fill(null),
@@ -1259,24 +1279,25 @@ export async function buildNplStaffIPPWorkbook(
   }
 
   // ============================================================================
-  // SHEET 1: Scorecard (Times New Roman 14 bold headers, theme color, A..I + Jan..Des)
+  // SHEET 1: Scorecard (Unified MTPP Clean Blue theme, Arial, A..I + Jan..Des)
   // ============================================================================
-  // Lampiran B widths: A=9, B=5, C=28, D=16, E=4, F=86, G=19, H=23, I=14
-  const scWidths = [9, 5, 28, 16, 4, 86, 19, 23, 14];
+  const scWidths = [5, 8, 28, 10, 2, 52, 9, 9, 11];
   scWidths.forEach((w, idx) => {
     wsScorecard.getColumn(idx + 1).width = w;
   });
   for (let mIdx = 0; mIdx < 12; mIdx++) {
     const baseC = 10 + mIdx * 3;
-    wsScorecard.getColumn(baseC).width = 12;
-    wsScorecard.getColumn(baseC + 1).width = 11;
-    wsScorecard.getColumn(baseC + 2).width = 11;
+    wsScorecard.getColumn(baseC).width = 10;
+    wsScorecard.getColumn(baseC + 1).width = 9.5;
+    wsScorecard.getColumn(baseC + 2).width = 9;
   }
 
-  // Header Identity Block (Rows 1..7)
+  // Header Identity Block (Rows 1..6)
+  safeMerge(wsScorecard, 1, 2, 1, 9);
   wsScorecard.getCell(1, 2).value = 'PT. EKA BOGAINTI — INDIVIDUAL PERFORMANCE PLAN (IPP)';
-  wsScorecard.getCell(1, 2).font = { name: 'Times New Roman', size: 16, bold: true, color: { argb: 'FF1F4E78' } };
-  wsScorecard.getRow(1).height = 26;
+  wsScorecard.getCell(1, 2).font = SHEET_TITLE_FONT;
+  wsScorecard.getCell(1, 2).alignment = { horizontal: 'left', vertical: 'middle' };
+  wsScorecard.getRow(1).height = 24;
 
   const metaRows: [string, string, string, string][] = [
     ['Nama', fullName, 'Periode', year],
@@ -1286,43 +1307,55 @@ export async function buildNplStaffIPPWorkbook(
   ];
   metaRows.forEach(([k1, v1, k2, v2], idx) => {
     const r = 3 + idx;
-    wsScorecard.getRow(r).height = 20;
+    wsScorecard.getRow(r).height = 19;
+    safeMerge(wsScorecard, r, 2, r, 3);
+    safeMerge(wsScorecard, r, 4, r, 6);
+    safeMerge(wsScorecard, r, 8, r, 9);
+
     wsScorecard.getCell(r, 2).value = k1;
-    wsScorecard.getCell(r, 2).font = TNR_BOLD;
     wsScorecard.getCell(r, 4).value = `: ${v1}`;
-    wsScorecard.getCell(r, 4).font = TNR_BODY;
     wsScorecard.getCell(r, 7).value = k2;
-    wsScorecard.getCell(r, 7).font = TNR_BOLD;
     wsScorecard.getCell(r, 8).value = `: ${v2}`;
-    wsScorecard.getCell(r, 8).font = TNR_BODY;
+
+    for (let c = 2; c <= 9; c++) {
+      const cell = wsScorecard.getCell(r, c);
+      const isLabel = c === 2 || c === 3 || c === 7;
+      cell.font = isLabel ? TNR_BOLD : TNR_BODY;
+      cell.fill = isLabel ? META_FILL : cleanSolidFill(MTPP_EXCEL_THEME.dataWhite);
+      cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+      cell.border = THIN_BORDER;
+    }
   });
 
-  // Table Headers (Rows 9..10)
+  // Table Headers (Rows 9..10) — D:E merged seamlessly so there is zero awkward blank column
   const scHdrTop = 9;
   const scHdrSub = 10;
-  wsScorecard.getRow(scHdrTop).height = 28;
-  wsScorecard.getRow(scHdrSub).height = 24;
+  wsScorecard.getRow(scHdrTop).height = 24;
+  wsScorecard.getRow(scHdrSub).height = 21;
 
-  const leftHeaders: [number, string][] = [
-    [1, 'No'],
-    [2, 'Kode'],
-    [3, 'Kelompok'],
-    [4, 'Kategori'],
-    [5, ''],
-    [6, 'Parameter / KPI Indicator'],
-    [7, 'Bobot'],
-    [8, 'Target'],
-    [9, 'Kategori %'],
+  const leftHeaderSpans: Array<{ c1: number; c2: number; label: string }> = [
+    { c1: 1, c2: 1, label: 'No' },
+    { c1: 2, c2: 2, label: 'Kode' },
+    { c1: 3, c2: 3, label: 'Kelompok' },
+    { c1: 4, c2: 5, label: 'Kategori' },
+    { c1: 6, c2: 6, label: 'Parameter / KPI Indicator' },
+    { c1: 7, c2: 7, label: 'Bobot' },
+    { c1: 8, c2: 8, label: 'Target' },
+    { c1: 9, c2: 9, label: 'Kategori %' },
   ];
-  leftHeaders.forEach(([c, label]) => {
-    safeMerge(wsScorecard, scHdrTop, c, scHdrSub, c);
-    const cell = wsScorecard.getCell(scHdrTop, c);
+  leftHeaderSpans.forEach(({ c1, c2, label }) => {
+    safeMerge(wsScorecard, scHdrTop, c1, scHdrSub, c2);
+    const cell = wsScorecard.getCell(scHdrTop, c1);
     cell.value = label;
-    cell.font = TNR_HEADER_14_WHITE;
-    cell.fill = THEME_BLUE_FILL;
-    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-    cell.border = THIN_BORDER;
-    wsScorecard.getCell(scHdrSub, c).border = THIN_BORDER;
+    for (let r = scHdrTop; r <= scHdrSub; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cur = wsScorecard.getCell(r, c);
+        cur.font = TNR_HEADER_14_WHITE;
+        cur.fill = THEME_BLUE_FILL;
+        cur.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        cur.border = THIN_BORDER;
+      }
+    }
   });
 
   for (let mIdx = 0; mIdx < 12; mIdx++) {
@@ -1330,11 +1363,13 @@ export async function buildNplStaffIPPWorkbook(
     safeMerge(wsScorecard, scHdrTop, baseC, scHdrTop, baseC + 2);
     const mCell = wsScorecard.getCell(scHdrTop, baseC);
     mCell.value = NPL_MONTHS_ID[mIdx];
-    mCell.font = TNR_HEADER_14_WHITE;
-    mCell.fill = THEME_BLUE_FILL;
-    mCell.alignment = { horizontal: 'center', vertical: 'middle' };
     for (let k = 0; k < 3; k++) {
-      wsScorecard.getCell(scHdrTop, baseC + k).border = THIN_BORDER;
+      const topC = wsScorecard.getCell(scHdrTop, baseC + k);
+      topC.font = TNR_HEADER_14_WHITE;
+      topC.fill = THEME_BLUE_FILL;
+      topC.alignment = { horizontal: 'center', vertical: 'middle' };
+      topC.border = THIN_BORDER;
+
       const subCell = wsScorecard.getCell(scHdrSub, baseC + k);
       subCell.value = k === 0 ? 'Actual' : k === 1 ? '% Ach' : 'Value';
       subCell.font = TNR_BOLD;
@@ -1361,13 +1396,22 @@ export async function buildNplStaffIPPWorkbook(
     documentation: refs.bp1cYtdCells,
   };
 
+  const goalsGroupSpans: Array<{ group: string; startR: number; endR: number }> = [];
+
   NPL_STAFF_INDICATOR_SPECS.forEach((spec, idx) => {
-    wsScorecard.getRow(scRow).height = 24;
+    wsScorecard.getRow(scRow).height = estimateAdaptiveRowHeight(
+      [
+        { value: spec.label, colWidth: scWidths[5] },
+        { value: spec.groupTitle, colWidth: scWidths[2] },
+      ],
+      21,
+      13.5
+    );
     wsScorecard.getCell(scRow, 1).value = idx + 1;
     wsScorecard.getCell(scRow, 2).value = spec.code;
     wsScorecard.getCell(scRow, 3).value = spec.groupTitle;
+    safeMerge(wsScorecard, scRow, 4, scRow, 5);
     wsScorecard.getCell(scRow, 4).value = 'Goals';
-    wsScorecard.getCell(scRow, 5).value = '';
     wsScorecard.getCell(scRow, 6).value = spec.label;
     wsScorecard.getCell(scRow, 7).value = spec.weightPct / 100;
     wsScorecard.getCell(scRow, 7).numFmt = '0%';
@@ -1376,10 +1420,20 @@ export async function buildNplStaffIPPWorkbook(
     wsScorecard.getCell(scRow, 9).value = 0.8;
     wsScorecard.getCell(scRow, 9).numFmt = '0%';
 
+    const lastSpan = goalsGroupSpans[goalsGroupSpans.length - 1];
+    if (lastSpan && lastSpan.group === spec.groupTitle) {
+      lastSpan.endR = scRow;
+    } else {
+      goalsGroupSpans.push({ group: spec.groupTitle, startR: scRow, endR: scRow });
+    }
+
     for (let c = 1; c <= 9; c++) {
       const cell = wsScorecard.getCell(scRow, c);
-      cell.font = c === 2 ? TNR_BOLD : TNR_BODY;
+      cell.font = c === 2 || c === 3 ? TNR_BOLD : TNR_BODY;
       cell.border = THIN_BORDER;
+      if (c === 3 || c === 4 || c === 5) {
+        cell.fill = META_FILL;
+      }
       cell.alignment = {
         horizontal: c === 3 || c === 6 ? 'left' : 'center',
         vertical: 'middle',
@@ -1428,6 +1482,11 @@ export async function buildNplStaffIPPWorkbook(
     scRow++;
   });
 
+  // Merge identical consecutive Kelompok cells for clean vertical grouping
+  goalsGroupSpans.forEach(({ startR, endR }) => {
+    safeMerge(wsScorecard, startR, 3, endR, 3);
+  });
+
   // Behavior Review Rows (5 indicators x 20% of 20%)
   const behaviorSpecs: { key: 'resp' | 'pos' | 'exc' | 'compas' | 'team'; code: string; label: string }[] = [
     { key: 'resp', code: 'BH1', label: 'Responsiveness' },
@@ -1437,13 +1496,14 @@ export async function buildNplStaffIPPWorkbook(
     { key: 'team', code: 'BH5', label: 'Teamwork' },
   ];
 
+  const behaviorStartRow = scRow;
   behaviorSpecs.forEach((bSpec, bIdx) => {
-    wsScorecard.getRow(scRow).height = 22;
+    wsScorecard.getRow(scRow).height = 20;
     wsScorecard.getCell(scRow, 1).value = 12 + bIdx;
     wsScorecard.getCell(scRow, 2).value = bSpec.code;
     wsScorecard.getCell(scRow, 3).value = 'Behavior Review';
+    safeMerge(wsScorecard, scRow, 4, scRow, 5);
     wsScorecard.getCell(scRow, 4).value = 'Behavior';
-    wsScorecard.getCell(scRow, 5).value = '';
     wsScorecard.getCell(scRow, 6).value = bSpec.label;
     wsScorecard.getCell(scRow, 7).value = 0.2;
     wsScorecard.getCell(scRow, 7).numFmt = '0%';
@@ -1454,11 +1514,15 @@ export async function buildNplStaffIPPWorkbook(
 
     for (let c = 1; c <= 9; c++) {
       const cell = wsScorecard.getCell(scRow, c);
-      cell.font = TNR_BODY;
+      cell.font = c === 2 || c === 3 ? TNR_BOLD : TNR_BODY;
       cell.border = THIN_BORDER;
+      if (c === 3 || c === 4 || c === 5) {
+        cell.fill = META_FILL;
+      }
       cell.alignment = {
         horizontal: c === 3 || c === 6 ? 'left' : 'center',
         vertical: 'middle',
+        wrapText: true,
       };
     }
 
@@ -1499,14 +1563,14 @@ export async function buildNplStaffIPPWorkbook(
     }
     scRow++;
   });
+  safeMerge(wsScorecard, behaviorStartRow, 3, scRow - 1, 3);
 
   const lastScoreRow = scRow - 1;
 
-  // TOTAL Row
-  wsScorecard.getRow(scRow).height = 26;
+  // TOTAL Row (Clean Blue accent #D9E1F2 + CLEAN_TOTAL_BORDER)
+  wsScorecard.getRow(scRow).height = 24;
   safeMerge(wsScorecard, scRow, 1, scRow, 6);
   wsScorecard.getCell(scRow, 1).value = 'TOTAL SCORE';
-  wsScorecard.getCell(scRow, 1).font = TNR_HEADER_14;
   wsScorecard.getCell(scRow, 7).value = 1;
   wsScorecard.getCell(scRow, 7).numFmt = '0%';
   wsScorecard.getCell(scRow, 8).value = 1;
@@ -1516,9 +1580,9 @@ export async function buildNplStaffIPPWorkbook(
   for (let c = 1; c <= 9; c++) {
     const cell = wsScorecard.getCell(scRow, c);
     cell.fill = TOTAL_FILL;
-    cell.border = THIN_BORDER;
-    if (c > 1) cell.font = TNR_BOLD;
-    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.border = CLEAN_TOTAL_BORDER;
+    cell.font = TOTAL_FONT;
+    cell.alignment = { horizontal: c === 1 ? 'left' : 'center', vertical: 'middle' };
   }
 
   for (let mIdx = 0; mIdx < 12; mIdx++) {
@@ -1536,23 +1600,55 @@ export async function buildNplStaffIPPWorkbook(
     totCell.numFmt = '0.00';
     for (let k = 0; k < 3; k++) {
       const cell = wsScorecard.getCell(scRow, baseC + k);
-      cell.font = TNR_BOLD;
+      cell.font = TOTAL_FONT;
       cell.fill = TOTAL_FILL;
-      cell.border = THIN_BORDER;
+      cell.border = CLEAN_TOTAL_BORDER;
       cell.alignment = { horizontal: 'center', vertical: 'middle' };
     }
   }
 
-  // ============================================================================
-  // SHEET 6: NPL Launch (Calibri 12 bold header, theme color, A=4, B=8, C=56, D=26)
-  // ============================================================================
-  wsLaunch.getColumn(1).width = 4;
-  wsLaunch.getColumn(2).width = 8;
-  wsLaunch.getColumn(3).width = 56;
-  wsLaunch.getColumn(4).width = 26;
+  // Clean 3-party approval block below Scorecard
+  const sigRow = scRow + 3;
+  const sigBlocks: Array<{ c1: number; c2: number; title: string; name: string; role: string }> = [
+    { c1: 2, c2: 4, title: 'Dibuat Oleh,', name: fullName, role: position },
+    { c1: 6, c2: 6, title: 'Diperiksa Oleh,', name: sectionHeadName, role: 'Section Head NPL' },
+    { c1: 8, c2: 12, title: 'Disetujui Oleh,', name: managerName, role: 'Manager Product Research' },
+  ];
+  sigBlocks.forEach(({ c1, c2, title, name, role }) => {
+    safeMerge(wsScorecard, sigRow, c1, sigRow, c2);
+    safeMerge(wsScorecard, sigRow + 4, c1, sigRow + 4, c2);
+    safeMerge(wsScorecard, sigRow + 5, c1, sigRow + 5, c2);
+    const tCell = wsScorecard.getCell(sigRow, c1);
+    tCell.value = title;
+    tCell.font = TNR_BOLD;
+    tCell.alignment = { horizontal: 'center', vertical: 'middle' };
 
+    const nCell = wsScorecard.getCell(sigRow + 4, c1);
+    nCell.value = name;
+    nCell.font = { ...TNR_BOLD, underline: true };
+    nCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const rCell = wsScorecard.getCell(sigRow + 5, c1);
+    rCell.value = role;
+    rCell.font = MUTED_FONT;
+    rCell.alignment = { horizontal: 'center', vertical: 'middle' };
+  });
+  wsScorecard.getRow(sigRow).height = 20;
+  wsScorecard.getRow(sigRow + 4).height = 20;
+  wsScorecard.getRow(sigRow + 5).height = 18;
+
+  // ============================================================================
+  // SHEET 6: NPL Launch (Unified MTPP Clean Blue theme, Arial)
+  // ============================================================================
+  wsLaunch.getColumn(1).width = 3;
+  wsLaunch.getColumn(2).width = 7;
+  wsLaunch.getColumn(3).width = 52;
+  wsLaunch.getColumn(4).width = 24;
+
+  safeMerge(wsLaunch, 2, 2, 2, 4);
   wsLaunch.getCell(2, 2).value = `NPL LAUNCH ${year} — ${fullName}`;
-  wsLaunch.getCell(2, 2).font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FF1F4E78' } };
+  wsLaunch.getCell(2, 2).font = SHEET_TITLE_FONT;
+  wsLaunch.getCell(2, 2).alignment = { horizontal: 'left', vertical: 'middle' };
   wsLaunch.getRow(2).height = 24;
 
   const launchHeaders = ['No', 'Nama Menu', 'Tanggal Launch'];
@@ -1560,8 +1656,8 @@ export async function buildNplStaffIPPWorkbook(
   launchHeaders.forEach((h, idx) => {
     const cell = wsLaunch.getCell(4, 2 + idx);
     cell.value = h;
-    cell.font = CALIBRI_12_BOLD_WHITE;
-    cell.fill = THEME_BLUE_FILL;
+    cell.font = HEADER_FONT;
+    cell.fill = HEADER_BLUE_FILL;
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
     cell.border = THIN_BORDER;
   });
@@ -1569,13 +1665,17 @@ export async function buildNplStaffIPPWorkbook(
   const launchEntries: NplLaunchEntry[] = collectNplLaunchEntries(manualKPIs, normPic, year);
   let lRow = 5;
   launchEntries.forEach((item, idx) => {
-    wsLaunch.getRow(lRow).height = 20;
+    wsLaunch.getRow(lRow).height = estimateAdaptiveRowHeight(
+      [{ value: item.menuName, colWidth: 52 }],
+      20,
+      13.5
+    );
     wsLaunch.getCell(lRow, 2).value = idx + 1;
     wsLaunch.getCell(lRow, 3).value = item.menuName;
     wsLaunch.getCell(lRow, 4).value = item.launchDate;
     for (let c = 2; c <= 4; c++) {
       const cell = wsLaunch.getCell(lRow, c);
-      cell.font = CALIBRI_11;
+      cell.font = BODY_FONT;
       cell.border = THIN_BORDER;
       cell.alignment = {
         horizontal: c === 3 ? 'left' : 'center',
@@ -1587,22 +1687,29 @@ export async function buildNplStaffIPPWorkbook(
   });
 
   // ============================================================================
-  // SHEET 7: Cost Trial (Calibri 10 bold, no fill, Main E..J & Additional O..T)
+  // SHEET 7: Cost Trial (Unified MTPP Clean Blue theme, Main E..J & Additional O..T)
   // ============================================================================
-  // Exact Lampiran B widths: E=23, F=46, G=19, H=23, I=53, J=27; mirror for O..T
+  // Narrow unused spacer cols A..D and K..N so Main (E..J) & Additional (O..T) sit neatly while
+  // preserving exact column coordinates for lossless import round-trip.
+  [1, 2, 3, 4].forEach((colIdx) => {
+    wsCostTrial.getColumn(colIdx).width = 2;
+  });
+  [11, 12, 13, 14].forEach((colIdx) => {
+    wsCostTrial.getColumn(colIdx).width = 3;
+  });
   const costMainWidths: [number, number][] = [
-    [5, 23],
-    [6, 46],
-    [7, 19],
-    [8, 23],
-    [9, 53],
-    [10, 27],
-    [15, 23],
-    [16, 46],
-    [17, 19],
-    [18, 23],
-    [19, 53],
-    [20, 27],
+    [5, 18],
+    [6, 40],
+    [7, 16],
+    [8, 19],
+    [9, 42],
+    [10, 20],
+    [15, 18],
+    [16, 40],
+    [17, 16],
+    [18, 19],
+    [19, 42],
+    [20, 20],
   ];
   costMainWidths.forEach(([colIdx, w]) => {
     wsCostTrial.getColumn(colIdx).width = w;
@@ -1630,14 +1737,18 @@ export async function buildNplStaffIPPWorkbook(
     const costColLetter = colLetter(baseCol + 3); // H or R
 
     forms.forEach((form) => {
-      // Title
+      // Title banner
       safeMerge(wsCostTrial, r, baseCol, r, baseCol + 5);
       const tCell = wsCostTrial.getCell(r, baseCol);
       tCell.value = `FORM COST TRIAL — ${formLabel.toUpperCase()}`;
-      tCell.font = CALIBRI_10_BOLD;
-      tCell.alignment = { horizontal: 'center', vertical: 'middle' };
-      for (let c = baseCol; c <= baseCol + 5; c++) wsCostTrial.getCell(r, c).border = THIN_BORDER;
-      wsCostTrial.getRow(r).height = 20;
+      for (let c = baseCol; c <= baseCol + 5; c++) {
+        const cur = wsCostTrial.getCell(r, c);
+        cur.font = SECTION_TITLE_FONT;
+        cur.fill = SECTION_STRIP_FILL;
+        cur.alignment = { horizontal: 'center', vertical: 'middle' };
+        cur.border = THIN_BORDER;
+      }
+      wsCostTrial.getRow(r).height = 22;
       r++;
 
       // Metadata lines
@@ -1648,28 +1759,32 @@ export async function buildNplStaffIPPWorkbook(
       ];
       formMeta.forEach(([label, val]) => {
         wsCostTrial.getCell(r, baseCol).value = label;
-        wsCostTrial.getCell(r, baseCol).font = CALIBRI_10_BOLD;
+        wsCostTrial.getCell(r, baseCol).font = BOLD_FONT;
+        wsCostTrial.getCell(r, baseCol).fill = META_FILL;
+        wsCostTrial.getCell(r, baseCol).alignment = { horizontal: 'left', vertical: 'middle' };
         safeMerge(wsCostTrial, r, baseCol + 1, r, baseCol + 5);
         wsCostTrial.getCell(r, baseCol + 1).value = val;
-        wsCostTrial.getCell(r, baseCol + 1).font = CALIBRI_10;
+        wsCostTrial.getCell(r, baseCol + 1).font = BODY_FONT;
+        wsCostTrial.getCell(r, baseCol + 1).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
         for (let c = baseCol; c <= baseCol + 5; c++) wsCostTrial.getCell(r, c).border = THIN_BORDER;
-        wsCostTrial.getRow(r).height = 18;
+        wsCostTrial.getRow(r).height = Math.max(wsCostTrial.getRow(r).height || 0, 19);
         r++;
       });
 
-      // Column headers (no fill per Lampiran B)
+      // Column headers (MTPP Clean Blue)
       const cHeaders = ['No', 'Aktivitas', 'Tanggal', 'Cost', 'Keterangan', 'Status'];
       cHeaders.forEach((h, idx) => {
         const cell = wsCostTrial.getCell(r, baseCol + idx);
         cell.value = h;
-        cell.font = CALIBRI_10_BOLD;
-        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        cell.font = HEADER_FONT;
+        cell.fill = HEADER_BLUE_FILL;
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
         cell.border = THIN_BORDER;
       });
-      wsCostTrial.getRow(r).height = 20;
+      wsCostTrial.getRow(r).height = Math.max(wsCostTrial.getRow(r).height || 0, 22);
       r++;
 
-      // Activity rows: minimum 16 rows per Lampiran B, expands dynamically so ZERO rows are ever truncated!
+      // Activity rows: minimum 16 rows, expands dynamically so ZERO rows are ever truncated
       const rows = form.rows || [];
       const rowCount = Math.max(16, rows.length);
       const firstActRow = r;
@@ -1688,7 +1803,7 @@ export async function buildNplStaffIPPWorkbook(
 
         for (let c = 0; c < 6; c++) {
           const cell = wsCostTrial.getCell(r, baseCol + c);
-          cell.font = CALIBRI_10;
+          cell.font = BODY_FONT;
           cell.border = THIN_BORDER;
           cell.alignment = {
             horizontal: c === 0 || c === 2 || c === 5 ? 'center' : c === 3 ? 'right' : 'left',
@@ -1696,16 +1811,23 @@ export async function buildNplStaffIPPWorkbook(
             wrapText: true,
           };
         }
-        wsCostTrial.getRow(r).height = 18;
+        const actH = estimateAdaptiveRowHeight(
+          [
+            { value: item?.activity, colWidth: 40 },
+            { value: item?.note, colWidth: 42 },
+          ],
+          19,
+          13
+        );
+        wsCostTrial.getRow(r).height = Math.max(wsCostTrial.getRow(r).height || 0, actH);
         r++;
       }
       const lastActRow = r - 1;
 
-      // Total row with dynamic SUM covering ALL rows (fixes Bento 17 H261 bug!)
+      // Total row with dynamic SUM covering ALL rows
       const totalVal = computeCostTrialFormTotal(form);
       safeMerge(wsCostTrial, r, baseCol, r, baseCol + 2);
       wsCostTrial.getCell(r, baseCol).value = 'Total';
-      wsCostTrial.getCell(r, baseCol).font = CALIBRI_10_BOLD;
       wsCostTrial.getCell(r, baseCol).alignment = { horizontal: 'center', vertical: 'middle' };
 
       const totCell = wsCostTrial.getCell(r, baseCol + 3);
@@ -1713,14 +1835,16 @@ export async function buildNplStaffIPPWorkbook(
         formula: `SUM(${costColLetter}${firstActRow}:${costColLetter}${lastActRow})`,
         result: totalVal,
       };
-      totCell.font = CALIBRI_10_BOLD;
       totCell.numFmt = '"Rp "#,##0';
       totCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
       for (let c = baseCol; c <= baseCol + 5; c++) {
-        wsCostTrial.getCell(r, c).border = THIN_BORDER;
+        const cur = wsCostTrial.getCell(r, c);
+        cur.font = BOLD_FONT;
+        cur.fill = TOTAL_FILL;
+        cur.border = CLEAN_TOTAL_BORDER;
       }
-      wsCostTrial.getRow(r).height = 20;
+      wsCostTrial.getRow(r).height = Math.max(wsCostTrial.getRow(r).height || 0, 21);
 
       rekapRefs.push({
         projectName: form.projectName,
@@ -1734,10 +1858,10 @@ export async function buildNplStaffIPPWorkbook(
 
       // Signature block
       wsCostTrial.getCell(r, baseCol).value = `Dibuat oleh: ${sectionHeadName} (NPL Sect Head)`;
-      wsCostTrial.getCell(r, baseCol).font = CALIBRI_10;
+      wsCostTrial.getCell(r, baseCol).font = MUTED_FONT;
       wsCostTrial.getCell(r, baseCol + 3).value = `Diperiksa oleh: ${managerName} (Product Research Manager)`;
-      wsCostTrial.getCell(r, baseCol + 3).font = CALIBRI_10;
-      wsCostTrial.getRow(r).height = 18;
+      wsCostTrial.getCell(r, baseCol + 3).font = MUTED_FONT;
+      wsCostTrial.getRow(r).height = Math.max(wsCostTrial.getRow(r).height || 0, 18);
       r += 3;
     });
 
@@ -1749,18 +1873,28 @@ export async function buildNplStaffIPPWorkbook(
 
   // Rekap Cost Summary table beneath the forms (cols E..I)
   let rekRow = Math.max(mainEndRow, addEndRow, 4) + 1;
+  safeMerge(wsCostTrial, rekRow, 5, rekRow, 9);
   wsCostTrial.getCell(rekRow, 5).value = `REKAP COST TRIAL ${year} — ${fullName}`;
-  wsCostTrial.getCell(rekRow, 5).font = CALIBRI_10_BOLD;
+  for (let c = 5; c <= 9; c++) {
+    const cur = wsCostTrial.getCell(rekRow, c);
+    cur.font = SECTION_TITLE_FONT;
+    cur.fill = SECTION_STRIP_FILL;
+    cur.alignment = { horizontal: 'left', vertical: 'middle' };
+    cur.border = THIN_BORDER;
+  }
+  wsCostTrial.getRow(rekRow).height = 22;
   rekRow++;
 
   const rekHeaders = ['Project', 'Form', 'Target Selesai', 'PIC', 'Total Cost'];
   rekHeaders.forEach((h, idx) => {
     const cell = wsCostTrial.getCell(rekRow, 5 + idx);
     cell.value = h;
-    cell.font = CALIBRI_10_BOLD;
+    cell.font = HEADER_FONT;
+    cell.fill = HEADER_BLUE_FILL;
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
     cell.border = THIN_BORDER;
   });
+  wsCostTrial.getRow(rekRow).height = 22;
   rekRow++;
 
   const rekFirstData = rekRow;
@@ -1774,20 +1908,28 @@ export async function buildNplStaffIPPWorkbook(
     costCell.numFmt = '"Rp "#,##0';
     for (let c = 5; c <= 9; c++) {
       const cell = wsCostTrial.getCell(rekRow, c);
-      cell.font = CALIBRI_10;
+      cell.font = BODY_FONT;
       cell.border = THIN_BORDER;
       cell.alignment = {
         horizontal: c === 9 ? 'right' : c === 7 || c === 8 ? 'center' : 'left',
         vertical: 'middle',
+        wrapText: true,
       };
     }
+    wsCostTrial.getRow(rekRow).height = estimateAdaptiveRowHeight(
+      [
+        { value: item.projectName, colWidth: 18 },
+        { value: item.formLabel, colWidth: 40 },
+      ],
+      20,
+      13
+    );
     rekRow++;
   });
   const rekLastData = rekRow - 1;
 
   safeMerge(wsCostTrial, rekRow, 5, rekRow, 8);
   wsCostTrial.getCell(rekRow, 5).value = 'Total Semua';
-  wsCostTrial.getCell(rekRow, 5).font = CALIBRI_10_BOLD;
   wsCostTrial.getCell(rekRow, 5).alignment = { horizontal: 'center', vertical: 'middle' };
   const grandTotalVal = rekapRefs.reduce((sum, x) => sum + x.totalVal, 0);
   const grandCell = wsCostTrial.getCell(rekRow, 9);
@@ -1795,10 +1937,28 @@ export async function buildNplStaffIPPWorkbook(
     rekapRefs.length > 0
       ? { formula: `SUM(I${rekFirstData}:I${rekLastData})`, result: grandTotalVal }
       : 0;
-  grandCell.font = CALIBRI_10_BOLD;
   grandCell.numFmt = '"Rp "#,##0';
   grandCell.alignment = { horizontal: 'right', vertical: 'middle' };
-  for (let c = 5; c <= 9; c++) wsCostTrial.getCell(rekRow, c).border = THIN_BORDER;
+  for (let c = 5; c <= 9; c++) {
+    const cur = wsCostTrial.getCell(rekRow, c);
+    cur.font = BOLD_FONT;
+    cur.fill = TOTAL_FILL;
+    cur.border = CLEAN_TOTAL_BORDER;
+  }
+  wsCostTrial.getRow(rekRow).height = 22;
+
+  // Print-ready landscape setup for all 7 visible sheets
+  [wsScorecard, wsDevProj, wsDevOp, wsSensRep, wsMaintStd, wsLaunch, wsCostTrial].forEach(
+    (sheet) => {
+      sheet.pageSetup = {
+        orientation: 'landscape',
+        paperSize: 9,
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+      };
+    }
+  );
 
   // ============================================================================
   // Hidden metadata sheet `_SYNERGY_META` for lossless round-trip identification
